@@ -49,6 +49,33 @@ final RegExp _pathCanonicalSeparators = RegExp(r'[>\[\]():\s]+');
 final RegExp _pathSlashRuns = RegExp(r'/+');
 final RegExp _digitsOnlyPattern = RegExp(r'^\d+$');
 
+// Depth cap for the layer-tree walk below. Real layer trees stay far under
+// this bound; the cap only stops a malformed tree from walking unbounded.
+const int _layerTraversalMaxDepth = 64;
+
+/// Whether [root]'s subtree contains a [PlatformViewLayer].
+///
+/// `RenderRepaintBoundary.toImage` rasterizes only Flutter-drawn layers, so a
+/// platform view layer in this tree is the deterministic signal that the
+/// captured image silently excludes native content. The walk is a pure
+/// traversal of already-built layers: it runs on the UI thread, allocates
+/// nothing but sibling links, and never waits for a frame.
+bool cockpitLayerTreeHasPlatformView(Layer? root) {
+  return _layerTreeHasPlatformView(root, 0);
+}
+
+bool _layerTreeHasPlatformView(Layer? layer, int depth) {
+  if (layer == null || depth > _layerTraversalMaxDepth) return false;
+  if (layer is PlatformViewLayer) return true;
+  if (layer is! ContainerLayer) return false;
+  var child = layer.firstChild;
+  while (child != null) {
+    if (_layerTreeHasPlatformView(child, depth + 1)) return true;
+    child = child.nextSibling;
+  }
+  return false;
+}
+
 final class CockpitSurface extends StatefulWidget {
   const CockpitSurface({
     required this.routeName,
@@ -421,6 +448,21 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
     );
   }
 
+  /// Whether the surface's current layer tree contains a platform view.
+  ///
+  /// This is the deterministic signal that hybrid composition is active and
+  /// that a `toImage` capture of the surface boundary would silently drop the
+  /// native view content. See [cockpitLayerTreeHasPlatformView].
+  bool hasPlatformViewLayers() {
+    final renderObject = _boundaryKey.currentContext?.findRenderObject();
+    if (renderObject is! RenderRepaintBoundary) return false;
+    // `layer` is @protected, but reading a repaint boundary's compositing
+    // layer is the only production path to its layer tree; `debugLayer`
+    // returns null outside debug builds. The read is side-effect free.
+    // ignore: invalid_use_of_protected_member
+    return cockpitLayerTreeHasPlatformView(renderObject.layer);
+  }
+
   Future<CockpitCapturedScreenshot> captureScreenshot(
     CockpitScreenshotRequest request, {
     double pixelRatio = 1.0,
@@ -461,6 +503,7 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
       request: request,
       pixelRatio: pixelRatio,
       cropRect: cropRect,
+      platformViewExcluded: hasPlatformViewLayers(),
     );
     if (!request.includeSnapshot) return screenshot;
 

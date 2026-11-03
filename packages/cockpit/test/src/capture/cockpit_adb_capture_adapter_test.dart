@@ -72,6 +72,40 @@ void main() {
     expect(process.killSignals, contains(ProcessSignal.sigkill));
   });
 
+  test('adb capture rejects a near-all-black stdout PNG', () async {
+    final tempDir = await Directory.systemTemp.createTemp(
+      'cockpit_adb_capture_adapter_blackout',
+    );
+    addTearDown(() async {
+      if (tempDir.existsSync()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+    final process = _OpenStdoutProcess(
+      stdoutPayload: _secureLikePng,
+      exitCode: Future<int>.value(0),
+    );
+    addTearDown(process.close);
+    final adapter = CockpitAdbCaptureAdapter(
+      deviceId: 'emulator-5554',
+      processStarter: (_, _) async => process,
+      tempFileFactory: (basename) async => File(p.join(tempDir.path, basename)),
+    );
+
+    final execution = await adapter.capture(_captureCommand());
+
+    expect(execution.result.success, isFalse);
+    expect(
+      execution.result.error?.message,
+      'adb screencap produced a blacked-out PNG artifact.',
+    );
+    expect(
+      execution.result.error?.details['validationCode'],
+      'screenshotBlackout',
+    );
+    expect(execution.artifactSourcePaths, isEmpty);
+  });
+
   for (final scenario
       in <
         ({
@@ -382,5 +416,10 @@ final class _DelayedStdoutProcess implements Process {
 }
 
 final List<int> _opaquePng = base64Decode(
-  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVQI12O8rmb7n4GBgQEADj0CO1/m6EIAAAAASUVORK5CYII=',
+  'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAALElEQVR4nO3NMQEAAAQAQYM8SigqqhJs9wH+sqbjs3y9AwAAAAAAAAAAgMMWGTkBktn2aS0AAAAASUVORK5CYII=',
+);
+// 64x64 near-all-black frame: one light status-bar row above an opaque
+// black body, the shape `screencap` emits over a secure window.
+final List<int> _secureLikePng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAaUlEQVR4nO3PMQ3AMBDAwA4PJfwRPZiCyHCK5ENgz+5+L5tzjm64MjrgVgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oD2vMDPyM7BAHMHFMIAAAAAElFTkSuQmCC',
 );

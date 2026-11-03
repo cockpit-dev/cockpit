@@ -11,6 +11,12 @@ import '../runtime/cockpit_snapshot.dart';
 import 'cockpit_captured_screenshot.dart';
 import 'cockpit_capture_paths.dart';
 
+/// Degradation reason recorded when the caller confirmed the layer tree
+/// contains a platform view: `RenderRepaintBoundary.toImage` cannot rasterize
+/// native content, so the captured image silently excludes it.
+const String cockpitPlatformViewExcludedDegradationReason =
+    'platformViewExcluded';
+
 final class FlutterViewCapture {
   const FlutterViewCapture();
 
@@ -20,6 +26,7 @@ final class FlutterViewCapture {
     CockpitSnapshot? snapshot,
     double pixelRatio = 1.0,
     ui.Rect? cropRect,
+    bool platformViewExcluded = false,
   }) async {
     final binding = WidgetsBinding.instance;
     final frameWait = await waitForPendingCockpitFrame(
@@ -27,10 +34,15 @@ final class FlutterViewCapture {
       hasScheduledFrame: binding.hasScheduledFrame,
       waitForEndOfFrame: () => binding.endOfFrame,
     );
-    final degradationReason =
-        frameWait == CockpitPendingFrameWaitResult.timedOut
+    var degradationReason = frameWait == CockpitPendingFrameWaitResult.timedOut
         ? cockpitFrameTimeoutDegradationReason
         : null;
+    if (platformViewExcluded) {
+      degradationReason = _mergeDegradationReasons(
+        degradationReason,
+        cockpitPlatformViewExcludedDegradationReason,
+      );
+    }
 
     final context = repaintBoundaryKey.currentContext;
     if (context == null) {

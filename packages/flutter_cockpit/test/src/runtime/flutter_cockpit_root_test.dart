@@ -1,4 +1,7 @@
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show PlatformViewLayer;
 import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1288,6 +1291,192 @@ void main() {
       expect(networkObserver.lastQuery?.onlyFailures, isTrue);
     },
   );
+
+  testWidgets(
+    'FlutterCockpitRoot reroutes the default chain to native when platform views are present',
+    (tester) async {
+      // The override is restored before the binding verifies foundation
+      // debug variables, so it resets in a finally block rather than a
+      // tear-down.
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      try {
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        const channel = MethodChannel('dev.cockpit.flutter_cockpit/capture');
+
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'queryNativeCaptureAvailability') {
+            return true;
+          }
+          if (call.method == 'captureAcceptanceScreenshot') {
+            return <String, Object?>{
+              'bytes': Uint8List.fromList(<int>[137, 80, 78, 71]),
+            };
+          }
+          fail('unexpected native capture call: ${call.method}');
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+        FlutterCockpit.initialize(
+          FlutterCockpitConfiguration(
+            initialRouteName: '/',
+            nativeCapture: const CockpitNativeCapture(channel: channel),
+          ),
+        );
+        final rootKey = GlobalKey<FlutterCockpitRootState>();
+        await tester.pumpWidget(
+          FlutterCockpitRoot(
+            key: rootKey,
+            child: const MaterialApp(
+              home: Scaffold(body: Center(child: _PlatformViewLeaf())),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final capture = await tester.runAsync(() {
+          return rootKey.currentState!.captureScreenshot(
+            const CockpitScreenshotRequest(
+              reason: CockpitScreenshotReason.baseline,
+              name: 'root-platform-view-native',
+            ),
+          );
+        });
+
+        expect(capture?.resolvedCaptureKind, CockpitCaptureKind.appNative);
+        expect(capture?.usedFallback, isFalse);
+        expect(capture?.requestedProfile, CockpitCaptureProfile.diagnostic);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+
+  testWidgets(
+    'FlutterCockpitRoot honors an explicit flutterPreferred profile over platform view detection',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      try {
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        const channel = MethodChannel('dev.cockpit.flutter_cockpit/capture');
+
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          fail('native capture must not run for an explicit profile');
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+        FlutterCockpit.initialize(
+          FlutterCockpitConfiguration(
+            initialRouteName: '/',
+            nativeCapture: const CockpitNativeCapture(channel: channel),
+          ),
+        );
+        final rootKey = GlobalKey<FlutterCockpitRootState>();
+        await tester.pumpWidget(
+          FlutterCockpitRoot(
+            key: rootKey,
+            child: const MaterialApp(
+              home: Scaffold(body: Center(child: _PlatformViewLeaf())),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final capture = await tester.runAsync(() {
+          return rootKey.currentState!.captureScreenshot(
+            const CockpitScreenshotRequest(
+              reason: CockpitScreenshotReason.baseline,
+              name: 'root-platform-view-explicit-flutter',
+              profile: CockpitCaptureProfile.flutterPreferred,
+            ),
+          );
+        });
+
+        expect(capture?.resolvedCaptureKind, CockpitCaptureKind.flutterView);
+        expect(capture?.usedFallback, isFalse);
+        expect(capture?.degradationReason, 'platformViewExcluded');
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+
+  testWidgets(
+    'FlutterCockpitRoot keeps a locked default chain on the Flutter view despite platform views',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      try {
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        const channel = MethodChannel('dev.cockpit.flutter_cockpit/capture');
+
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          fail('native capture must not run when fallback is disallowed');
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+        FlutterCockpit.initialize(
+          FlutterCockpitConfiguration(
+            initialRouteName: '/',
+            nativeCapture: const CockpitNativeCapture(channel: channel),
+          ),
+        );
+        final rootKey = GlobalKey<FlutterCockpitRootState>();
+        await tester.pumpWidget(
+          FlutterCockpitRoot(
+            key: rootKey,
+            child: const MaterialApp(
+              home: Scaffold(body: Center(child: _PlatformViewLeaf())),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final capture = await tester.runAsync(() {
+          return rootKey.currentState!.captureScreenshot(
+            const CockpitScreenshotRequest(
+              reason: CockpitScreenshotReason.baseline,
+              name: 'root-platform-view-locked',
+              allowFallback: false,
+            ),
+          );
+        });
+
+        expect(capture?.resolvedCaptureKind, CockpitCaptureKind.flutterView);
+        expect(capture?.usedFallback, isFalse);
+        expect(capture?.degradationReason, 'platformViewExcluded');
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+}
+
+/// Paints a real [PlatformViewLayer] inside the surface repaint boundary, the
+/// deterministic signal that hybrid composition is active.
+class _PlatformViewLeaf extends LeafRenderObjectWidget {
+  const _PlatformViewLeaf();
+
+  @override
+  RenderObject createRenderObject(BuildContext context) {
+    return _RenderPlatformViewLeaf();
+  }
+}
+
+class _RenderPlatformViewLeaf extends RenderBox {
+  @override
+  bool get alwaysNeedsCompositing => true;
+
+  @override
+  void performLayout() {
+    size = constraints.constrain(const Size(20, 20));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    context.addLayer(PlatformViewLayer(rect: offset & size, viewId: 7));
+  }
 }
 
 final class _TrackingNetworkObserver implements CockpitNetworkObserver {

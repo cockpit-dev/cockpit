@@ -15,6 +15,13 @@ typedef CockpitCaptureProcessRunner =
     Future<ProcessResult> Function(String executable, List<String> arguments);
 typedef CockpitCaptureTempFileFactory = Future<File> Function(String basename);
 
+/// Minimum width and height a host-produced screenshot must reach to count
+/// as a real screen artifact. This only rejects degenerate 1x1/2x1-class
+/// outputs (empty desktops, broken pipe stubs); it stays far below real
+/// device dimensions so round watch faces and other unusual form factors
+/// keep passing.
+const int cockpitMinimumHostScreenshotDimension = 16;
+
 abstract interface class CockpitHostCaptureAdapter
     implements CockpitCaptureAdapter {}
 
@@ -127,15 +134,22 @@ Future<CockpitCommandExecution> cockpitValidateHostCaptureOutput({
       requireVisiblePixels:
           command.screenshotRequest?.reason ==
           CockpitScreenshotReason.acceptance,
+      minimumWidth: cockpitMinimumHostScreenshotDimension,
+      minimumHeight: cockpitMinimumHostScreenshotDimension,
+      requireNonBlackout: true,
     );
   } on CockpitScreenshotValidationException catch (error) {
     await _deleteInvalidCaptureOutput(outputFile);
     return cockpitFailedCaptureExecution(
       command: command,
       durationMs: durationMs,
-      message: error.code == 'screenshotEmpty'
-          ? '$captureDescription produced an empty PNG artifact.'
-          : '$captureDescription produced an invalid PNG artifact.',
+      message: switch (error.code) {
+        'screenshotEmpty' =>
+          '$captureDescription produced an empty PNG artifact.',
+        'screenshotBlackout' =>
+          '$captureDescription produced a blacked-out PNG artifact.',
+        _ => '$captureDescription produced an invalid PNG artifact.',
+      },
       details: <String, Object?>{
         ...details,
         'validationCode': error.code,

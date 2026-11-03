@@ -6,9 +6,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
-import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import io.flutter.embedding.android.FlutterImageView
+import io.flutter.embedding.android.FlutterSurfaceView
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -104,7 +105,12 @@ class FlutterCockpitPlugin : FlutterPlugin, ActivityAware {
             }
 
         val flutterSurface = findFlutterSurface(decorView)
-        val surface = flutterSurface?.holder?.surface
+        val validSurface = flutterSurface?.holder?.surface?.takeIf { it.isValid }
+        val surfaceMode =
+            selectSurfaceMode(
+                flutterSurfaceValid = validSurface != null,
+                hybridCompositionActive = hasActiveFlutterImageView(decorView),
+            )
         try {
             val callback = PixelCopy.OnPixelCopyFinishedListener { copyResult ->
                 try {
@@ -143,8 +149,8 @@ class FlutterCockpitPlugin : FlutterPlugin, ActivityAware {
                     bitmap.recycle()
                 }
             }
-            if (surface?.isValid == true) {
-                PixelCopy.request(surface, bitmap, callback, Handler(Looper.getMainLooper()))
+            if (surfaceMode == CockpitCaptureSurfaceMode.Surface && validSurface != null) {
+                PixelCopy.request(validSurface, bitmap, callback, Handler(Looper.getMainLooper()))
             } else {
                 PixelCopy.request(currentActivity.window, bitmap, callback, Handler(Looper.getMainLooper()))
             }
@@ -158,8 +164,15 @@ class FlutterCockpitPlugin : FlutterPlugin, ActivityAware {
         }
     }
 
-    private fun findFlutterSurface(view: View): SurfaceView? {
-        if (view is SurfaceView && view.holder.surface.isValid) {
+    /**
+     * Finds the engine-owned Flutter surface view. The exact-type match
+     * matters: matching any [android.view.SurfaceView] can grab an app-owned
+     * media or map surface, and a paused Flutter surface still reports valid
+     * while holding a stale frame, so callers must pair this with
+     * [hasActiveFlutterImageView] before copying.
+     */
+    private fun findFlutterSurface(view: View): FlutterSurfaceView? {
+        if (view is FlutterSurfaceView && view.holder.surface.isValid) {
             return view
         }
         if (view is ViewGroup) {
@@ -168,6 +181,22 @@ class FlutterCockpitPlugin : FlutterPlugin, ActivityAware {
             }
         }
         return null
+    }
+
+    /** Whether hybrid composition is currently rendering through an image view. */
+    private fun hasActiveFlutterImageView(view: View): Boolean {
+        if (view is FlutterImageView &&
+            view.visibility == View.VISIBLE &&
+            view.isAttachedToWindow
+        ) {
+            return true
+        }
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                if (hasActiveFlutterImageView(view.getChildAt(index))) return true
+            }
+        }
+        return false
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {

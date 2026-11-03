@@ -47,4 +47,71 @@ void main() {
     },
     timeout: const Timeout(Duration(seconds: 30)),
   );
+
+  testWidgets('view capture records platform view exclusion as degradation', (
+    tester,
+  ) async {
+    final boundaryKey = GlobalKey();
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: RepaintBoundary(
+          key: boundaryKey,
+          child: const SizedBox(width: 32, height: 32),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final shot = await tester.runAsync(() {
+      return const FlutterViewCapture().capture(
+        repaintBoundaryKey: boundaryKey,
+        request: const CockpitScreenshotRequest(
+          reason: CockpitScreenshotReason.afterAction,
+          name: 'platform-view-excluded',
+        ),
+        platformViewExcluded: true,
+      );
+    });
+
+    expect(shot, isNotNull);
+    expect(shot!.bytes, isNotEmpty);
+    expect(shot.degradationReason, 'platformViewExcluded');
+  });
+
+  testWidgets(
+    'view capture merges frame timeout with platform view exclusion',
+    (tester) async {
+      final boundaryKey = GlobalKey();
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: RepaintBoundary(
+            key: boundaryKey,
+            child: const SizedBox(width: 32, height: 32),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final shot = await tester.runAsync(() async {
+        final binding = tester.binding;
+        binding.handleBeginFrame(binding.currentSystemFrameTimeStamp);
+        final captured = await const FlutterViewCapture().capture(
+          repaintBoundaryKey: boundaryKey,
+          request: const CockpitScreenshotRequest(
+            reason: CockpitScreenshotReason.afterAction,
+            name: 'wedged-frame-platform-view',
+          ),
+          platformViewExcluded: true,
+        );
+        binding.handleDrawFrame();
+        return captured;
+      });
+
+      expect(shot, isNotNull);
+      expect(shot!.degradationReason, 'frameTimeout; platformViewExcluded');
+    },
+    timeout: const Timeout(Duration(seconds: 30)),
+  );
 }

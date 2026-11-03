@@ -667,7 +667,8 @@ _operationHelp = <String, ({String title, String description})>{
   ),
   'evidence.screenshot.capture': (
     title: 'Capture screenshot evidence',
-    description: 'Capture current UI using the requested source policy.',
+    description:
+        'Capture current UI using the requested source policy; an unspecified profile uses the platform default chain with signal-aware fallback, while explicit profiles force the requested chain.',
   ),
   'command.run': (
     title: 'Run interactive command',

@@ -26,17 +26,35 @@ abstract interface class CockpitScreenshotInspector {
   Future<CockpitScreenshotInspection> inspect(
     Uint8List bytes, {
     required bool requireVisiblePixels,
+    int minimumWidth,
+    int minimumHeight,
+    bool requireNonBlackout,
   });
 }
 
 final class CockpitImageScreenshotInspector
     implements CockpitScreenshotInspector {
-  const CockpitImageScreenshotInspector();
+  const CockpitImageScreenshotInspector({
+    this.blackoutDarkPixelRatio = _defaultBlackoutDarkPixelRatio,
+  });
+
+  /// Fraction of opaque pure-black pixels at or above which a capture is
+  /// judged a blackout frame. A secure window renders as a black rectangle in
+  /// compositor captures, but the system status bar above it stays visible,
+  /// so the threshold must sit below 100% to catch the common
+  /// status-bar-plus-black-body form; ordinary dark UI still spreads well
+  /// under it.
+  static const double _defaultBlackoutDarkPixelRatio = 0.98;
+
+  final double blackoutDarkPixelRatio;
 
   @override
   Future<CockpitScreenshotInspection> inspect(
     Uint8List bytes, {
     required bool requireVisiblePixels,
+    int minimumWidth = 1,
+    int minimumHeight = 1,
+    bool requireNonBlackout = false,
   }) async {
     if (bytes.isEmpty) {
       throw const CockpitScreenshotValidationException(
@@ -59,11 +77,35 @@ final class CockpitImageScreenshotInspector
           'Screenshot dimensions must be positive.',
         );
       }
+      if (image.width < minimumWidth || image.height < minimumHeight) {
+        throw CockpitScreenshotValidationException(
+          'screenshotTooSmall',
+          'Screenshot is ${image.width}x${image.height} but the capture '
+              'chain requires at least ${minimumWidth}x$minimumHeight.',
+        );
+      }
       if (requireVisiblePixels && !image.any((pixel) => pixel.a != 0)) {
         throw const CockpitScreenshotValidationException(
           'screenshotFullyTransparent',
           'Screenshot contains no visible pixels.',
         );
+      }
+      if (requireNonBlackout) {
+        final totalPixels = image.width * image.height;
+        var darkPixels = 0;
+        for (final pixel in image) {
+          if (pixel.a == 255 && pixel.r == 0 && pixel.g == 0 && pixel.b == 0) {
+            darkPixels += 1;
+          }
+        }
+        if (darkPixels / totalPixels >= blackoutDarkPixelRatio) {
+          throw const CockpitScreenshotValidationException(
+            'screenshotBlackout',
+            'Screenshot is almost entirely opaque black, which means the '
+                'capture chain was denied the real screen content (secure '
+                'screen or display off).',
+          );
+        }
       }
 
       return CockpitScreenshotInspection(

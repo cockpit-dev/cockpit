@@ -38,7 +38,7 @@ void main() {
       processRunner: (executable, arguments) async {
         commands.add(<String>[executable, ...arguments]);
         final outputPath = arguments.last;
-        File(outputPath).writeAsBytesSync(_opaqueBlackPng);
+        File(outputPath).writeAsBytesSync(_opaquePng);
         return ProcessResult(0, 0, '', '');
       },
       tempFileFactory: (fileName) async => File('${tempDir.path}/$fileName'),
@@ -192,7 +192,7 @@ void main() {
       timeout: const Duration(milliseconds: 1),
       processRunner: (executable, arguments) async {
         await Future<void>.delayed(const Duration(milliseconds: 20));
-        File(arguments.last).writeAsBytesSync(_opaqueBlackPng);
+        File(arguments.last).writeAsBytesSync(_opaquePng);
         return ProcessResult(0, 0, '', '');
       },
       tempFileFactory: (fileName) async => File('${tempDir.path}/$fileName'),
@@ -204,16 +204,10 @@ void main() {
   });
 }
 
-final Uint8List _opaqueBlackPng = base64Decode(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQI12NgYGD4DwABBAEApOCsMQAAAABJRU5ErkJggg==',
+final Uint8List _opaquePng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAALElEQVR4nO3NMQEAAAQAQYM8SigqqhJs9wH+sqbjs3y9AwAAAAAAAAAAgMMWGTkBktn2aS0AAAAASUVORK5CYII=',
 );
 final Uint8List _transparentPng = base64Decode(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVQI12NgAAIAAAUAAeImBZsAAAAASUVORK5CYII=',
+  'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAKklEQVR4nO3OIQEAAAACIIP/NzvDAgtoziogICAgICAgICAgICAgIPAODDicAIG62TAzAAAAAElFTkSuQmCC',
 );
-final Uint8List _truncatedPng = Uint8List.sublistView(
-  base64Decode(
-    'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVQI12O8rmb7n4GBgQEADj0CO1/m6EIAAAAASUVORK5CYII=',
-  ),
-  0,
-  50,
-);
+final Uint8List _truncatedPng = Uint8List.sublistView(_opaquePng, 0, 50);

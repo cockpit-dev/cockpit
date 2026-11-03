@@ -399,7 +399,26 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       isWeb: kIsWeb,
       platform: defaultTargetPlatform,
     );
-    if (prefersNativeCapture) {
+    // Platform-view reroute for the default chain only: `toImage` silently
+    // drops native content, so when the caller left the profile unspecified,
+    // allows fallback, and the running platform is a mobile one, a detected
+    // PlatformViewLayer upgrades the capture into the native branch below
+    // (which still checks availability and falls back to the Flutter view on
+    // failure, with the platformViewExcluded annotation applied by the
+    // surface capture). Explicit profiles always force the requested chain;
+    // desktop and web never reroute and rely on the annotation instead.
+    final preferNativeForPlatformViews =
+        profile == null &&
+        request.profile == null &&
+        effectiveAllowFallback &&
+        !prefersNativeCapture &&
+        !kIsWeb &&
+        switch (defaultTargetPlatform) {
+          TargetPlatform.android || TargetPlatform.iOS => true,
+          _ => false,
+        } &&
+        surfaceState.hasPlatformViewLayers() as bool;
+    if (prefersNativeCapture || preferNativeForPlatformViews) {
       if (effectiveRequest.cropLocator != null) {
         if (!effectiveAllowFallback) {
           throw PlatformException(

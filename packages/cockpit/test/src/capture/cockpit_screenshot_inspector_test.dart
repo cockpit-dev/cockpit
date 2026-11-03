@@ -71,6 +71,108 @@ void main() {
         'screenshotDecodeFailed',
       );
     });
+
+    test('1x1 PNG passes by default without a minimum dimension', () async {
+      final inspection = await inspector.inspect(
+        _opaqueBlackPng,
+        requireVisiblePixels: false,
+      );
+
+      expect(inspection.width, 1);
+      expect(inspection.height, 1);
+    });
+
+    test(
+      'fully opaque black PNG reports screenshotBlackout when required',
+      () async {
+        await _expectValidationFailure(
+          inspector.inspect(
+            _blackPng,
+            requireVisiblePixels: false,
+            requireNonBlackout: true,
+          ),
+          'screenshotBlackout',
+        );
+      },
+    );
+
+    test('status-bar-plus-black-body PNG reports screenshotBlackout when '
+        'required', () async {
+      await _expectValidationFailure(
+        inspector.inspect(
+          _secureLikePng,
+          requireVisiblePixels: true,
+          requireNonBlackout: true,
+        ),
+        'screenshotBlackout',
+      );
+    });
+
+    test('mostly black PNG with more than 2% bright pixels passes', () async {
+      final inspection = await inspector.inspect(
+        _darkUiPng,
+        requireVisiblePixels: true,
+        requireNonBlackout: true,
+      );
+
+      expect(inspection.width, 64);
+      expect(inspection.height, 64);
+    });
+
+    test('blackout is skipped unless requested', () async {
+      final inspection = await inspector.inspect(
+        _blackPng,
+        requireVisiblePixels: false,
+      );
+
+      expect(inspection.width, 64);
+      expect(inspection.height, 64);
+    });
+
+    for (final fixture
+        in <({String name, Uint8List bytes, int width, int height})>[
+          (name: '1x1', bytes: _opaqueBlackPng, width: 1, height: 1),
+          (name: '2x1', bytes: _tinyPng, width: 2, height: 1),
+        ]) {
+      test(
+        '${fixture.name} PNG reports screenshotTooSmall below the minimum',
+        () async {
+          await _expectValidationFailure(
+            inspector.inspect(
+              fixture.bytes,
+              requireVisiblePixels: false,
+              minimumWidth: 16,
+              minimumHeight: 16,
+            ),
+            'screenshotTooSmall',
+          );
+        },
+      );
+    }
+
+    test('blackoutDarkPixelRatio injection changes the threshold', () async {
+      const strictInspector = CockpitImageScreenshotInspector(
+        blackoutDarkPixelRatio: 0.5,
+      );
+
+      // Half-black content stays acceptable under the default threshold...
+      final inspection = await inspector.inspect(
+        _halfBlackPng,
+        requireVisiblePixels: false,
+        requireNonBlackout: true,
+      );
+      expect(inspection.width, 64);
+
+      // ...and is rejected once the threshold drops to 0.5.
+      await _expectValidationFailure(
+        strictInspector.inspect(
+          _halfBlackPng,
+          requireVisiblePixels: false,
+          requireNonBlackout: true,
+        ),
+        'screenshotBlackout',
+      );
+    });
   });
 }
 
@@ -113,3 +215,23 @@ final Uint8List _malformedBytes = Uint8List.fromList(const <int>[
   6,
   7,
 ]);
+final Uint8List _tinyPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGPRW+DMwMAAAAVjARZYmtCZAAAAAElFTkSuQmCC',
+);
+// 64x64 fully opaque black.
+final Uint8List _blackPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAXklEQVR4nO3PMQ0AMAzAsB3lj3kgeliVYgTJvONGB2w1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oH2yKAEBJLptCAAAAABJRU5ErkJggg==',
+);
+// 64x64 FLAG_SECURE form: one light status-bar row above an opaque black
+// body (98.4% black pixels).
+final Uint8List _secureLikePng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAaUlEQVR4nO3PMQ3AMBDAwA4PJfwRPZiCyHCK5ENgz+5+L5tzjm64MjrgVgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oD2vMDPyM7BAHMHFMIAAAAAElFTkSuQmCC',
+);
+// 64x64 dark UI: two light rows above a black body (96.9% black pixels).
+final Uint8List _darkUiPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAbklEQVR4nO3RMQ0AMRAEsS8C5fgjCpgHcYUVaYxgR3vuvd/Ljh6wdWZGb1h5/wE9YKsArQCtAK0ArQCtAK0ArQCtAK0ArQCtAK0ArQCtAK0ArQCtAK0ArQCtAK0ArQCtAK0ArQCtAK0ArQDt+YAf0cAEAbev+6cAAAAASUVORK5CYII=',
+);
+// 64x64 half colorful, half opaque black (50% black pixels).
+final Uint8List _halfBlackPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAcUlEQVR4nO3RMQ3AMBAEwRTGYRzhXwWHkQSEi9FLOwhudWvv75ls6QG3CtAK0ArQCtAK0ArQCtAK0ArQCtAK0ArQCtAK0ArQ1jmv3nBl/gN6wK0CtAK0ArQCtAK0ArQCtAK0ArQCtAK0ArQCtAK08QE/klcEAU7P3y8AAAAASUVORK5CYII=',
+);
