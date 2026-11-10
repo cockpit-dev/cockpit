@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.14.3
+
+- Synchronized the Flutter bridge package with the Cockpit 4.14.3 release.
+
 ## 4.14.2
 
 - `CockpitStepRecorder` now caps retained steps at 120 with a

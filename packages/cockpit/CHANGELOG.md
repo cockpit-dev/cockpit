@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.14.3
+
+- `cockpit dev start` now accepts `--flutter-command` so other CLIs can wrap
+  the Flutter toolchain: repeat the option or quote a multi-word prefix
+  (`fvm flutter`, `mise exec -- flutter`, `dartq flutter`) and Cockpit uses
+  that argv prefix for every dev-launch step — `devices --machine`,
+  `--version --machine`, `run --machine`, `attach --machine`, and macOS
+  `clean` recovery. Launch stops now reap the whole descendant tree so
+  wrapper processes don't orphan the real `flutter_tools`.
+
 ## 4.14.2
 
 - Synchronized the CLI package with the Cockpit 4.14.2 release.
