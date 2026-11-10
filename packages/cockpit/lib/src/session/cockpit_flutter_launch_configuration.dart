@@ -35,6 +35,7 @@ final class CockpitFlutterLaunchConfiguration {
     Iterable<String> dartDefines = const <String>[],
     Iterable<String> dartDefineFromFiles = const <String>[],
     Iterable<String> flutterArgs = const <String>[],
+    Iterable<String> flutterCommand = const <String>[],
     Map<String, String> environment = const <String, String>{},
     bool enableInteractionRecorder = false,
   }) {
@@ -44,11 +45,16 @@ final class CockpitFlutterLaunchConfiguration {
       fieldName: 'dartDefineFromFiles',
     );
     final normalizedFlutterArgs = _normalizeFlutterArgs(flutterArgs);
+    final normalizedFlutterCommand = _normalizeNonEmptyList(
+      flutterCommand,
+      fieldName: 'flutterCommand',
+    );
     final normalizedEnvironment = _normalizeEnvironment(environment);
     return CockpitFlutterLaunchConfiguration._(
       dartDefines: normalizedDartDefines,
       dartDefineFromFiles: normalizedDartDefineFromFiles,
       flutterArgs: normalizedFlutterArgs,
+      flutterCommand: normalizedFlutterCommand,
       environment: normalizedEnvironment,
       enableInteractionRecorder: enableInteractionRecorder,
     );
@@ -58,6 +64,7 @@ final class CockpitFlutterLaunchConfiguration {
     required this.dartDefines,
     required this.dartDefineFromFiles,
     required this.flutterArgs,
+    required this.flutterCommand,
     required this.environment,
     required this.enableInteractionRecorder,
   });
@@ -67,6 +74,7 @@ final class CockpitFlutterLaunchConfiguration {
         dartDefines: <String>[],
         dartDefineFromFiles: <String>[],
         flutterArgs: <String>[],
+        flutterCommand: <String>[],
         environment: <String, String>{},
         enableInteractionRecorder: false,
       );
@@ -79,6 +87,7 @@ final class CockpitFlutterLaunchConfiguration {
         'dartDefines',
         'dartDefineFromFiles',
         'flutterArgs',
+        'flutterCommand',
         'environment',
         'enableInteractionRecorder',
       };
@@ -94,6 +103,7 @@ final class CockpitFlutterLaunchConfiguration {
         dartDefines: _readStringList(json, 'dartDefines'),
         dartDefineFromFiles: _readStringList(json, 'dartDefineFromFiles'),
         flutterArgs: _readStringList(json, 'flutterArgs'),
+        flutterCommand: _readStringList(json, 'flutterCommand'),
         environment: _readStringMap(json, 'environment'),
         enableInteractionRecorder: _readBoolean(
           json,
@@ -117,6 +127,7 @@ final class CockpitFlutterLaunchConfiguration {
   final List<String> dartDefines;
   final List<String> dartDefineFromFiles;
   final List<String> flutterArgs;
+  final List<String> flutterCommand;
   final Map<String, String> environment;
   final bool enableInteractionRecorder;
 
@@ -124,6 +135,7 @@ final class CockpitFlutterLaunchConfiguration {
       dartDefines.isEmpty &&
       dartDefineFromFiles.isEmpty &&
       flutterArgs.isEmpty &&
+      flutterCommand.isEmpty &&
       environment.isEmpty &&
       !enableInteractionRecorder;
 
@@ -160,6 +172,7 @@ final class CockpitFlutterLaunchConfiguration {
       dartDefines: dartDefines,
       dartDefineFromFiles: dartDefineFromFiles,
       flutterArgs: flutterArgs,
+      flutterCommand: flutterCommand,
       enableInteractionRecorder: enableInteractionRecorder,
       environment: Map<String, String>.unmodifiable(<String, String>{
         ...environment,
@@ -237,12 +250,22 @@ final class CockpitFlutterLaunchConfiguration {
     ...flutterArgs,
   ];
 
+  /// Resolves the flutter invocation as an argv prefix. When [flutterCommand]
+  /// is empty the single-element fallback executable is used; otherwise the
+  /// custom prefix replaces the bare `flutter` call entirely (for example
+  /// `["fvm", "flutter"]` or `["mise", "exec", "--", "flutter"]`).
+  List<String> resolveFlutterCommand(String fallbackExecutable) =>
+      flutterCommand.isEmpty
+      ? <String>[fallbackExecutable]
+      : List<String>.unmodifiable(flutterCommand);
+
   Map<String, Object?> toJson({bool includeEnvironmentValues = false}) =>
       <String, Object?>{
         if (dartDefines.isNotEmpty) 'dartDefines': dartDefines,
         if (dartDefineFromFiles.isNotEmpty)
           'dartDefineFromFiles': dartDefineFromFiles,
         if (flutterArgs.isNotEmpty) 'flutterArgs': flutterArgs,
+        if (flutterCommand.isNotEmpty) 'flutterCommand': flutterCommand,
         if (environment.isNotEmpty)
           if (includeEnvironmentValues)
             'environment': environment

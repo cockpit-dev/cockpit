@@ -26,6 +26,8 @@ typedef CockpitRemoteSessionStatusReader =
 typedef CockpitFlutterVersionReader = Future<String> Function();
 typedef CockpitFlutterExecutableVersionReader =
     Future<String> Function(String flutterExecutable);
+typedef CockpitFlutterCommandVersionReader =
+    Future<String> Function(List<String> flutterCommand);
 typedef CockpitFlutterCommandRunner =
     Future<ProcessResult> Function(String executable, List<String> arguments);
 typedef CockpitExecutableLookupRunner =
@@ -204,19 +206,42 @@ Future<String> cockpitReadFlutterVersion(
   String flutterExecutable, {
   CockpitFlutterCommandRunner? processRunner,
   String? workingDirectory,
+}) {
+  return cockpitReadFlutterVersionForCommand(
+    <String>[flutterExecutable],
+    processRunner: processRunner,
+    workingDirectory: workingDirectory,
+  );
+}
+
+Future<String> cockpitReadFlutterVersionForCommand(
+  List<String> flutterCommand, {
+  CockpitFlutterCommandRunner? processRunner,
+  String? workingDirectory,
 }) async {
-  final arguments = <String>['--version', '--machine'];
+  if (flutterCommand.isEmpty) {
+    throw ArgumentError.value(
+      flutterCommand,
+      'flutterCommand',
+      'Flutter command cannot be empty.',
+    );
+  }
+  final arguments = <String>[
+    ...flutterCommand.skip(1),
+    '--version',
+    '--machine',
+  ];
   final processDirectory =
       workingDirectory != null && Directory(workingDirectory).existsSync()
       ? workingDirectory
       : null;
   final result = processRunner == null
       ? await cockpitRunIsolatedProcess(
-          flutterExecutable,
+          flutterCommand.first,
           arguments,
           workingDirectory: processDirectory,
         )
-      : await processRunner(flutterExecutable, arguments);
+      : await processRunner(flutterCommand.first, arguments);
   if (result.exitCode != 0) {
     throw StateError(
       'Unable to resolve Flutter version: ${result.stderr ?? result.stdout}',

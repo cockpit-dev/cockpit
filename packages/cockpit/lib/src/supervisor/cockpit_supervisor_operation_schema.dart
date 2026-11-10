@@ -131,6 +131,11 @@ const Map<String, Object?> _launchConfiguration = <String, Object?>{
       'items': <String, Object?>{'type': 'string', 'minLength': 1},
       'maxItems': 1024,
     },
+    'flutterCommand': <String, Object?>{
+      'type': 'array',
+      'items': <String, Object?>{'type': 'string', 'minLength': 1},
+      'maxItems': 64,
+    },
     'environment': <String, Object?>{
       'type': 'object',
       'additionalProperties': <String, Object?>{'type': 'string'},

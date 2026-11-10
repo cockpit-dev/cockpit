@@ -93,15 +93,16 @@ final class CockpitFlutterRunMachineClient {
     required String target,
     required String deviceId,
     String? flavor,
-    String? flutterExecutable,
+    List<String>? flutterCommand,
     List<String> extraArgs = const <String>[],
     Map<String, String>? environment,
   }) async {
-    final resolvedFlutterExecutable =
-        flutterExecutable ?? cockpitFlutterExecutable();
+    final resolvedCommand =
+        flutterCommand ?? <String>[cockpitFlutterExecutable()];
     final process = await cockpitStartIsolatedProcess(
-      resolvedFlutterExecutable,
+      resolvedCommand.first,
       <String>[
+        ...resolvedCommand.skip(1),
         'run',
         '--machine',
         // Skip the implicit `pub get` resolution; the worker already resolved
@@ -120,7 +121,7 @@ final class CockpitFlutterRunMachineClient {
       ],
       workingDirectory: projectDir,
       environment: environment,
-      runInShell: cockpitShouldRunExecutableInShell(resolvedFlutterExecutable),
+      runInShell: cockpitShouldRunExecutableInShell(resolvedCommand.first),
     );
 
     return CockpitFlutterRunMachineClient(
@@ -146,15 +147,16 @@ final class CockpitFlutterRunMachineClient {
     String? platformAppId,
     Uri? debugUrl,
     String? flavor,
-    String? flutterExecutable,
+    List<String>? flutterCommand,
     List<String> extraArgs = const <String>[],
     Map<String, String>? environment,
   }) async {
-    final resolvedFlutterExecutable =
-        flutterExecutable ?? cockpitFlutterExecutable();
+    final resolvedCommand =
+        flutterCommand ?? <String>[cockpitFlutterExecutable()];
     final process = await cockpitStartIsolatedProcess(
-      resolvedFlutterExecutable,
+      resolvedCommand.first,
       <String>[
+        ...resolvedCommand.skip(1),
         'attach',
         '--machine',
         '--target',
@@ -173,7 +175,7 @@ final class CockpitFlutterRunMachineClient {
       ],
       workingDirectory: projectDir,
       environment: environment,
-      runInShell: cockpitShouldRunExecutableInShell(resolvedFlutterExecutable),
+      runInShell: cockpitShouldRunExecutableInShell(resolvedCommand.first),
     );
 
     return CockpitFlutterRunMachineClient(
@@ -369,6 +371,10 @@ final class CockpitFlutterRunMachineClient {
         Future<Object?>.delayed(const Duration(milliseconds: 400)),
       ]);
     }
+    // A custom `flutterCommand` can wrap the real flutter tool behind another
+    // CLI (fvm, mise, a shell script). Signaling only the direct child would
+    // orphan the wrapped toolchain, so reap descendants before the hard kill.
+    await cockpitKillLocalProcessDescendants(process.pid);
     if (!process.kill(ProcessSignal.sigkill)) {
       return;
     }

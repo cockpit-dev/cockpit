@@ -23,7 +23,7 @@ typedef CockpitDevelopmentMachineClientStarter =
       required String target,
       required String deviceId,
       String? flavor,
-      String? flutterExecutable,
+      List<String>? flutterCommand,
       List<String> extraArgs,
       Map<String, String>? environment,
     });
@@ -62,7 +62,7 @@ final class CockpitLaunchDevelopmentMachineSessionRequest {
     required this.launchTimeout,
     required this.flutterVersion,
     this.flavor,
-    this.flutterExecutable,
+    this.flutterCommand,
     this.launchId,
     this.authToken = '',
     this.authTokenDartDefineFile,
@@ -78,7 +78,7 @@ final class CockpitLaunchDevelopmentMachineSessionRequest {
   final Duration launchTimeout;
   final String flutterVersion;
   final String? flavor;
-  final String? flutterExecutable;
+  final List<String>? flutterCommand;
   final String? launchId;
   final String authToken;
   final String? authTokenDartDefineFile;
@@ -237,18 +237,18 @@ final class CockpitDevelopmentSessionMachineLauncher {
     CockpitLaunchDevelopmentMachineSessionRequest request, {
     required Duration timeout,
   }) async {
-    final flutterExecutable =
-        request.flutterExecutable ?? cockpitFlutterExecutable();
+    final flutterCommand =
+        request.flutterCommand ?? <String>[cockpitFlutterExecutable()];
     final result = await _recoveryProcessRunner(
-      flutterExecutable,
-      const <String>['clean'],
+      flutterCommand.first,
+      <String>[...flutterCommand.skip(1), 'clean'],
       workingDirectory: request.projectDir,
       timeout: timeout,
     );
     if (result.exitCode != 0) {
       throw StateError(
-        '$flutterExecutable clean failed while recovering macOS Swift module '
-        'cache: ${_processOutputText(result)}',
+        '${flutterCommand.join(' ')} clean failed while recovering macOS '
+        'Swift module cache: ${_processOutputText(result)}',
       );
     }
   }
@@ -270,7 +270,7 @@ final class CockpitDevelopmentSessionMachineLauncher {
       target: request.target,
       deviceId: request.deviceId,
       flavor: request.flavor,
-      flutterExecutable: request.flutterExecutable,
+      flutterCommand: request.flutterCommand,
       extraArgs: _buildRemoteSessionExtraArgs(request, endpoint: endpoint),
       environment: request.launchConfiguration.processEnvironment,
     );
@@ -293,7 +293,7 @@ final class CockpitDevelopmentSessionMachineLauncher {
             deviceId: request.deviceId,
             preferredHostPort: request.hostPort,
             devicePort: request.sessionPort,
-            flutterExecutable: request.flutterExecutable,
+            flutterExecutable: request.flutterCommand?.last,
           )
         : request.hostPort;
     final publicHost = endpoint.publicHost;

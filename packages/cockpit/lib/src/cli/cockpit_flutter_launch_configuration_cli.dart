@@ -24,6 +24,15 @@ void cockpitAddFlutterLaunchConfigurationOptions(ArgParser parser) {
       splitCommas: false,
     )
     ..addMultiOption(
+      'flutter-command',
+      help:
+          'Repeatable Flutter invocation prefix that replaces the bare '
+          'flutter executable for every development launch call '
+          '(devices, --version, run, attach). Quote multi-word prefixes '
+          'such as "fvm flutter" or "mise exec -- flutter".',
+      splitCommas: false,
+    )
+    ..addMultiOption(
       'env',
       help:
           'Repeatable non-secret child-process environment override as '
@@ -45,6 +54,10 @@ Map<String, Object?>? cockpitReadFlutterLaunchConfiguration(
     dartDefineFromFiles: arguments.multiOption('dart-define-from-file'),
     flutterArgs: <String>[
       for (final value in arguments.multiOption('flutter-arg'))
+        ...cockpitParseFlutterArgumentString(value),
+    ],
+    flutterCommand: <String>[
+      for (final value in arguments.multiOption('flutter-command'))
         ...cockpitParseFlutterArgumentString(value),
     ],
     environment: _environment(arguments.multiOption('env')),

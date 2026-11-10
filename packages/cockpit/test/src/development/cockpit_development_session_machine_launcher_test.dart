@@ -26,7 +26,7 @@ void main() {
               required target,
               required deviceId,
               flavor,
-              flutterExecutable,
+              flutterCommand,
               extraArgs = const <String>[],
               environment,
             }) async {
@@ -35,7 +35,7 @@ void main() {
                 'target': target,
                 'deviceId': deviceId,
                 'flavor': flavor,
-                'flutterExecutable': flutterExecutable,
+                'flutterCommand': flutterCommand,
                 'extraArgs': extraArgs,
               });
               final client = CockpitFlutterRunMachineClient(
@@ -77,7 +77,7 @@ void main() {
           hostPort: 57331,
           launchTimeout: Duration(seconds: 10),
           flutterVersion: '3.39.0',
-          flutterExecutable: '/opt/flutter/bin/flutter',
+          flutterCommand: <String>['/opt/flutter/bin/flutter'],
         ),
       );
 
@@ -124,7 +124,7 @@ void main() {
               required target,
               required deviceId,
               flavor,
-              flutterExecutable,
+              flutterCommand,
               extraArgs = const <String>[],
               environment,
             }) async {
@@ -165,7 +165,7 @@ void main() {
           hostPort: 57331,
           launchTimeout: const Duration(seconds: 10),
           flutterVersion: '3.39.0',
-          flutterExecutable: '/opt/flutter/bin/flutter',
+          flutterCommand: <String>['/opt/flutter/bin/flutter'],
           launchConfiguration: CockpitFlutterLaunchConfiguration(
             dartDefines: const <String>['API_URL=https://example.test'],
             dartDefineFromFiles: const <String>['config/dev.json'],
@@ -211,7 +211,7 @@ void main() {
               required target,
               required deviceId,
               flavor,
-              flutterExecutable,
+              flutterCommand,
               extraArgs = const <String>[],
               environment,
             }) async {
@@ -220,7 +220,7 @@ void main() {
                 'target': target,
                 'deviceId': deviceId,
                 'flavor': flavor,
-                'flutterExecutable': flutterExecutable,
+                'flutterCommand': flutterCommand,
                 'extraArgs': extraArgs,
               });
               final client = CockpitFlutterRunMachineClient(
@@ -258,7 +258,7 @@ void main() {
           hostPort: 57331,
           launchTimeout: Duration(seconds: 10),
           flutterVersion: '3.39.0',
-          flutterExecutable: '/opt/flutter/bin/flutter',
+          flutterCommand: <String>['/opt/flutter/bin/flutter'],
         ),
       );
 
@@ -301,7 +301,7 @@ void main() {
               required target,
               required deviceId,
               flavor,
-              flutterExecutable,
+              flutterCommand,
               extraArgs = const <String>[],
               environment,
             }) async {
@@ -310,7 +310,7 @@ void main() {
                 'target': target,
                 'deviceId': deviceId,
                 'flavor': flavor,
-                'flutterExecutable': flutterExecutable,
+                'flutterCommand': flutterCommand,
                 'extraArgs': extraArgs,
               });
               final client = CockpitFlutterRunMachineClient(
@@ -344,7 +344,7 @@ void main() {
           hostPort: 59331,
           launchTimeout: Duration(seconds: 10),
           flutterVersion: '3.39.0',
-          flutterExecutable: '/opt/flutter/bin/flutter',
+          flutterCommand: <String>['/opt/flutter/bin/flutter'],
         ),
       );
 
@@ -383,7 +383,7 @@ void main() {
               required target,
               required deviceId,
               flavor,
-              flutterExecutable,
+              flutterCommand,
               extraArgs = const <String>[],
               environment,
             }) async {
@@ -425,7 +425,7 @@ void main() {
           hostPort: 57331,
           launchTimeout: Duration(seconds: 10),
           flutterVersion: '3.39.0',
-          flutterExecutable: '/opt/flutter/bin/flutter',
+          flutterCommand: <String>['/opt/flutter/bin/flutter'],
           launchId: 'launch-macos-1',
         ),
       );
@@ -465,7 +465,7 @@ void main() {
               required target,
               required deviceId,
               flavor,
-              flutterExecutable,
+              flutterCommand,
               extraArgs = const <String>[],
               environment,
             }) async {
@@ -533,7 +533,7 @@ void main() {
           hostPort: 57331,
           launchTimeout: Duration(seconds: 30),
           flutterVersion: '3.39.0',
-          flutterExecutable: '/opt/flutter/bin/flutter',
+          flutterCommand: <String>['/opt/flutter/bin/flutter'],
         ),
         onMachineClientStarted: boundClients.add,
       );
@@ -545,6 +545,111 @@ void main() {
       ]);
       expect(result.remoteSessionHandle.appId, 'machine-macos-app');
       expect(result.remoteSessionHandle.platformAppId, 'dev.example.macos');
+
+      for (final controller in stdoutControllers) {
+        await controller.close();
+      }
+      for (final controller in stderrControllers) {
+        await controller.close();
+      }
+      if (!exitCodes.last.isCompleted) {
+        exitCodes.last.complete(0);
+      }
+      await result.machineClient.dispose();
+    },
+  );
+
+  test(
+    'custom flutter command prefixes run, attach recovery, and clean invocations',
+    () async {
+      final stdoutControllers = <StreamController<String>>[];
+      final stderrControllers = <StreamController<String>>[];
+      final exitCodes = <Completer<int>>[];
+      final capturedCommands = <List<String>?>[];
+      final cleanInvocations = <String>[];
+
+      final launcher = CockpitDevelopmentSessionMachineLauncher(
+        machineClientStarter:
+            ({
+              required projectDir,
+              required target,
+              required deviceId,
+              flavor,
+              flutterCommand,
+              extraArgs = const <String>[],
+              environment,
+            }) async {
+              capturedCommands.add(flutterCommand);
+              final stdoutController = StreamController<String>();
+              final stderrController = StreamController<String>();
+              final exitCode = Completer<int>();
+              stdoutControllers.add(stdoutController);
+              stderrControllers.add(stderrController);
+              exitCodes.add(exitCode);
+              final client = CockpitFlutterRunMachineClient(
+                stdoutLines: stdoutController.stream,
+                stderrLines: stderrController.stream,
+                exitCode: exitCode.future,
+                requestWriter: (_) async {},
+              );
+              if (capturedCommands.length == 1) {
+                Future<void>.microtask(() {
+                  stderrController.add(
+                    "file 'FlutterPluginRegistrarMacOS.h' has been modified "
+                    "since the module file 'flutter_cockpit.pcm' was built",
+                  );
+                  exitCode.complete(1);
+                });
+              } else {
+                Future<void>.microtask(() {
+                  stdoutController.add(
+                    '[{"event":"app.start","params":{"appId":"machine-macos-app"}}]',
+                  );
+                });
+              }
+              return client;
+            },
+        recoveryProcessRunner:
+            (
+              executable,
+              arguments, {
+              workingDirectory,
+              required timeout,
+            }) async {
+              cleanInvocations.add(
+                '$executable ${arguments.join(' ')} cwd=$workingDirectory',
+              );
+              return ProcessResult(321, 0, '', '');
+            },
+        statusReader: (_, {String authToken = ''}) async =>
+            _readyStatus('macos'),
+        platformAppIdResolver:
+            ({required projectDir, required platform, flavor}) async =>
+                'dev.example.macos',
+        now: () => DateTime.utc(2026, 4, 4, 17, 30),
+      );
+
+      final result = await launcher.launchWithLifecycle(
+        const CockpitLaunchDevelopmentMachineSessionRequest(
+          projectDir: '/workspace/examples/cockpit_demo',
+          target: 'cockpit/main.dart',
+          platform: 'macos',
+          deviceId: 'macos',
+          sessionPort: 57331,
+          hostPort: 57331,
+          launchTimeout: Duration(seconds: 30),
+          flutterVersion: '3.39.0',
+          flutterCommand: <String>['fvm', 'flutter'],
+        ),
+      );
+
+      expect(capturedCommands, hasLength(2));
+      expect(capturedCommands.first, <String>['fvm', 'flutter']);
+      expect(capturedCommands.last, <String>['fvm', 'flutter']);
+      expect(cleanInvocations, <String>[
+        'fvm flutter clean cwd=/workspace/examples/cockpit_demo',
+      ]);
+      expect(result.remoteSessionHandle.appId, 'machine-macos-app');
 
       for (final controller in stdoutControllers) {
         await controller.close();
@@ -572,7 +677,7 @@ void main() {
             required target,
             required deviceId,
             flavor,
-            flutterExecutable,
+            flutterCommand,
             extraArgs = const <String>[],
             environment,
           }) async {
@@ -657,7 +762,7 @@ void main() {
             required target,
             required deviceId,
             flavor,
-            flutterExecutable,
+            flutterCommand,
             extraArgs = const <String>[],
             environment,
           }) async {
@@ -666,7 +771,7 @@ void main() {
               'target': target,
               'deviceId': deviceId,
               'flavor': flavor,
-              'flutterExecutable': flutterExecutable,
+              'flutterCommand': flutterCommand,
               'extraArgs': extraArgs,
             });
             final client = CockpitFlutterRunMachineClient(
@@ -700,7 +805,7 @@ void main() {
         hostPort: 57331,
         launchTimeout: Duration(seconds: 10),
         flutterVersion: '3.39.0',
-        flutterExecutable: '/opt/flutter/bin/flutter',
+        flutterCommand: <String>['/opt/flutter/bin/flutter'],
       ),
     );
 
@@ -728,7 +833,7 @@ void main() {
               required target,
               required deviceId,
               flavor,
-              flutterExecutable,
+              flutterCommand,
               extraArgs = const <String>[],
               environment,
             }) async {
@@ -737,7 +842,7 @@ void main() {
                 'target': target,
                 'deviceId': deviceId,
                 'flavor': flavor,
-                'flutterExecutable': flutterExecutable,
+                'flutterCommand': flutterCommand,
                 'extraArgs': extraArgs,
               });
               final client = CockpitFlutterRunMachineClient(
@@ -778,7 +883,7 @@ void main() {
           hostPort: 57331,
           launchTimeout: Duration(seconds: 10),
           flutterVersion: '3.39.0',
-          flutterExecutable: '/opt/flutter/bin/flutter',
+          flutterCommand: <String>['/opt/flutter/bin/flutter'],
         ),
       );
 
@@ -822,7 +927,7 @@ void main() {
               required target,
               required deviceId,
               flavor,
-              flutterExecutable,
+              flutterCommand,
               extraArgs = const <String>[],
               environment,
             }) async {
@@ -855,7 +960,7 @@ void main() {
             hostPort: 57331,
             launchTimeout: Duration(seconds: 10),
             flutterVersion: '3.39.0',
-            flutterExecutable: '/opt/flutter/bin/flutter',
+            flutterCommand: <String>['/opt/flutter/bin/flutter'],
           ),
         ),
         throwsA(
@@ -886,7 +991,7 @@ void main() {
               required target,
               required deviceId,
               flavor,
-              flutterExecutable,
+              flutterCommand,
               extraArgs = const <String>[],
               environment,
             }) async {
@@ -922,7 +1027,7 @@ void main() {
             hostPort: 57331,
             launchTimeout: Duration(seconds: 10),
             flutterVersion: '3.39.0',
-            flutterExecutable: '/opt/flutter/bin/flutter',
+            flutterCommand: <String>['/opt/flutter/bin/flutter'],
           ),
         ),
         throwsA(
@@ -961,7 +1066,7 @@ void main() {
               required target,
               required deviceId,
               flavor,
-              flutterExecutable,
+              flutterCommand,
               extraArgs = const <String>[],
               environment,
             }) async {
@@ -1006,7 +1111,7 @@ void main() {
             hostPort: 57331,
             launchTimeout: Duration(seconds: 10),
             flutterVersion: '3.39.0',
-            flutterExecutable: '/opt/flutter/bin/flutter',
+            flutterCommand: <String>['/opt/flutter/bin/flutter'],
           ),
         ),
         throwsA(
@@ -1044,7 +1149,7 @@ void main() {
               required target,
               required deviceId,
               flavor,
-              flutterExecutable,
+              flutterCommand,
               extraArgs = const <String>[],
               environment,
             }) async {
@@ -1084,7 +1189,7 @@ void main() {
             hostPort: 57331,
             launchTimeout: Duration(seconds: 10),
             flutterVersion: '3.39.0',
-            flutterExecutable: '/opt/flutter/bin/flutter',
+            flutterCommand: <String>['/opt/flutter/bin/flutter'],
           ),
         ),
         throwsA(
@@ -1128,7 +1233,7 @@ void main() {
               required target,
               required deviceId,
               flavor,
-              flutterExecutable,
+              flutterCommand,
               extraArgs = const <String>[],
               environment,
             }) async {
@@ -1172,7 +1277,7 @@ void main() {
             hostPort: 57331,
             launchTimeout: Duration(milliseconds: 120),
             flutterVersion: '3.39.0',
-            flutterExecutable: '/opt/flutter/bin/flutter',
+            flutterCommand: <String>['/opt/flutter/bin/flutter'],
           ),
         ),
         throwsA(isA<TimeoutException>()),
@@ -1195,7 +1300,7 @@ void main() {
               required target,
               required deviceId,
               flavor,
-              flutterExecutable,
+              flutterCommand,
               extraArgs = const <String>[],
               environment,
             }) async => CockpitFlutterRunMachineClient(
@@ -1221,7 +1326,7 @@ void main() {
                 hostPort: 57331,
                 launchTimeout: Duration(milliseconds: 50),
                 flutterVersion: '3.39.0',
-                flutterExecutable: '/opt/flutter/bin/flutter',
+                flutterCommand: <String>['/opt/flutter/bin/flutter'],
               ),
             )
             .timeout(
@@ -1245,7 +1350,7 @@ void main() {
               required target,
               required deviceId,
               flavor,
-              flutterExecutable,
+              flutterCommand,
               extraArgs = const <String>[],
               environment,
             }) async => CockpitFlutterRunMachineClient(
@@ -1271,7 +1376,7 @@ void main() {
                 hostPort: 57331,
                 launchTimeout: Duration(milliseconds: 50),
                 flutterVersion: '3.39.0',
-                flutterExecutable: '/opt/flutter/bin/flutter',
+                flutterCommand: <String>['/opt/flutter/bin/flutter'],
               ),
             )
             .timeout(

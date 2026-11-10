@@ -50,7 +50,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
     CockpitIosPortForwarder? iosPortForwarder,
     CockpitEntrypointResolver? entrypointResolver,
     CockpitSdkEnvironment? sdkEnvironment,
-    CockpitFlutterExecutableVersionReader? flutterVersionReader,
+    CockpitFlutterCommandVersionReader? flutterVersionReader,
     CockpitTokenGenerator? tokenGenerator,
     CockpitDevelopmentMachineDiagnosticLogger? logger,
     void Function(String value)? sensitiveValueRegistrar,
@@ -97,7 +97,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
   final CockpitIosPortForwarder _iosPortForwarder;
   final CockpitEntrypointResolver _entrypointResolver;
   final CockpitSdkEnvironment _sdkEnvironment;
-  final CockpitFlutterExecutableVersionReader? _flutterVersionReader;
+  final CockpitFlutterCommandVersionReader? _flutterVersionReader;
   final CockpitTokenGenerator _tokenGenerator;
   final CockpitDevelopmentMachineDiagnosticLogger? _logger;
   final void Function(String value)? _sensitiveValueRegistrar;
@@ -152,13 +152,15 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         'launch requested platform=${request.platform} '
         'device=${request.deviceId} target=$target',
       );
-      final flutterExecutable = _sdkEnvironment.flutterExecutable;
+      final flutterCommand = request.launchConfiguration.resolveFlutterCommand(
+        _sdkEnvironment.flutterExecutable,
+      );
       final flutterVersion = await (_flutterVersionReader == null
-          ? cockpitReadFlutterVersion(
-              flutterExecutable,
+          ? cockpitReadFlutterVersionForCommand(
+              flutterCommand,
               workingDirectory: projectDir,
             )
-          : _flutterVersionReader(flutterExecutable));
+          : _flutterVersionReader(flutterCommand));
       if (request.platform == 'android') {
         try {
           await cockpitRequireAndroidDeviceReady(
@@ -197,7 +199,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         sessionPort: request.sessionPort,
         hostPort: hostPort,
         launchTimeout: request.launchTimeout,
-        flutterExecutable: flutterExecutable,
+        flutterCommand: flutterCommand,
         flutterVersion: flutterVersion,
         launchId: developmentSessionId,
         authToken: authToken,
@@ -213,7 +215,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
             deviceId: request.deviceId,
             preferredHostPort: hostPort,
             devicePort: request.sessionPort,
-            flutterExecutable: flutterExecutable,
+            flutterExecutable: flutterCommand.last,
           );
           iosPortForwarded = true;
         } on Object catch (error) {
@@ -233,7 +235,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         sessionPort: request.sessionPort,
         hostPort: hostPort,
         launchTimeout: request.launchTimeout,
-        flutterExecutable: flutterExecutable,
+        flutterCommand: flutterCommand,
         flutterVersion: flutterVersion,
         launchId: developmentSessionId,
         authToken: authToken,
@@ -611,7 +613,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         platformAppId: platformAppId,
         debugUrl: debugUrl,
         flavor: handle.flavor,
-        flutterExecutable: _sdkEnvironment.flutterExecutable,
+        flutterCommand: <String>[_sdkEnvironment.flutterExecutable],
         extraArgs: extraArgs,
         environment: environment,
       );
@@ -649,14 +651,15 @@ final class CockpitWorkerDevelopmentSessionRuntime {
       return const <String>[];
     }
     final remote = handle.remoteSessionHandle!;
+    final flutterCommand = <String>[_sdkEnvironment.flutterExecutable];
     final flutterVersion =
         handle.flutterVersion ??
         await (_flutterVersionReader == null
-            ? cockpitReadFlutterVersion(
-                _sdkEnvironment.flutterExecutable,
+            ? cockpitReadFlutterVersionForCommand(
+                flutterCommand,
                 workingDirectory: handle.projectDir,
               )
-            : _flutterVersionReader(_sdkEnvironment.flutterExecutable));
+            : _flutterVersionReader(flutterCommand));
     final bindHost =
         handle.bindHost ?? cockpitRemoteBindHostForPlatform(handle.platform);
     final disableIpv6UnsafeObservers =

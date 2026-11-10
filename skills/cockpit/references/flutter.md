@@ -226,6 +226,23 @@ cockpit dev start \
   --env LOG_LEVEL=debug
 ```
 
+When another CLI wraps the Flutter tool (version managers such as `fvm`,
+environment launchers such as `mise exec --`, or a resident-compiler SDK
+binary), replace the whole invocation prefix instead of wrapping the command
+yourself:
+
+```bash
+cockpit dev start --flutter-command "fvm flutter"
+cockpit dev start --flutter-command "mise exec -- flutter"
+```
+
+`--flutter-command` replaces the bare `flutter` call for every development
+launch step (device discovery, version read, `run --machine`, `attach`, and
+macOS cache recovery), so the entire launch uses one consistent toolchain.
+Quote multi-word prefixes or repeat the option to append tokens. It counts as
+a custom launch value: a session started this way cannot be recovered or
+auto-relaunched without repeating the same option.
+
 Cockpit refreshes the entrypoint index, reuses an identical development target,
 removes orphaned duplicate or stale registrations, launches the process,
 authenticates the bridge, and binds one short base-36 handle. Do not manually register workspace,

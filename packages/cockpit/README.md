@@ -374,12 +374,18 @@ For a launched Flutter or mixed-stack target, `cockpit target inspect` returns
 the secondary native driver profile as `system`.
 
 Flutter target launches accept repeatable `--dart-define`,
-`--dart-define-from-file`, `--flutter-arg`, and `--env KEY=VALUE` options plus a
+`--dart-define-from-file`, `--flutter-arg`, `--flutter-command`, and
+`--env KEY=VALUE` options plus a
 `--timeout` budget (20 minutes by default, 31 minutes maximum). MCP and generic
 operations use the
 same nested `launchConfiguration` fields: `dartDefines`,
-`dartDefineFromFiles`, `flutterArgs`, and `environment`. Cockpit-managed launch
+`dartDefineFromFiles`, `flutterArgs`, `flutterCommand`, and `environment`.
+Cockpit-managed launch
 arguments cannot be overridden, and configuration values are not returned.
+`--flutter-command` replaces the bare `flutter` invocation for every
+development launch call (devices, `--version`, `run`, `attach`); quote
+multi-word prefixes such as `--flutter-command "fvm flutter"` or repeat the
+option to append tokens, and it stays unset for ordinary launches.
 On Android and iOS, `environment` configures the Flutter build process; mobile
 application processes do not inherit arbitrary host variables. Use Dart defines
 or an application-owned configuration channel for values the app must read.

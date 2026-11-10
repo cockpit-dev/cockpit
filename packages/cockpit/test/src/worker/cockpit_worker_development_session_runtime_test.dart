@@ -14,6 +14,7 @@ import 'package:cockpit/src/foundation/cockpit_ids.dart';
 import 'package:cockpit/src/foundation/cockpit_permissions.dart';
 import 'package:cockpit/src/foundation/cockpit_locked_json_store.dart';
 import 'package:cockpit/src/remote/cockpit_android_port_forwarder.dart';
+import 'package:cockpit/src/session/cockpit_flutter_launch_configuration.dart';
 import 'package:cockpit/src/session/cockpit_remote_session_handle.dart';
 import 'package:cockpit/src/worker/cockpit_worker_development_session_runtime.dart';
 import 'package:cockpit/src/worker/cockpit_worker_logger.dart';
@@ -202,7 +203,7 @@ void main() {
             required target,
             required deviceId,
             flavor,
-            flutterExecutable,
+            flutterCommand,
             extraArgs = const <String>[],
             environment,
           }) async {
@@ -247,6 +248,79 @@ void main() {
     expect(launchEnvironment!['TMP'], appTempPath);
     expect(launchEnvironment!['TEMP'], appTempPath);
     expect(await Directory(appTempPath).exists(), isFalse);
+  });
+
+  test('launch forwards the custom flutter command to the machine client and '
+      'version reader', () async {
+    final project = await Directory.systemTemp.createTemp(
+      'cockpit-worker-flutter-command-',
+    );
+    addTearDown(() => project.delete(recursive: true));
+    final entrypoint = File(p.join(project.path, 'cockpit', 'main.dart'));
+    await entrypoint.parent.create(recursive: true);
+    await entrypoint.writeAsString('void main() {}');
+
+    final stdoutController = StreamController<String>();
+    final stderrController = StreamController<String>();
+    final exitCode = Completer<int>();
+    final machineClient = CockpitFlutterRunMachineClient(
+      stdoutLines: stdoutController.stream,
+      stderrLines: stderrController.stream,
+      exitCode: exitCode.future,
+      requestWriter: (_) async {},
+    );
+    addTearDown(() async {
+      await stdoutController.close();
+      await stderrController.close();
+      if (!exitCode.isCompleted) exitCode.complete(0);
+      await machineClient.dispose(terminateProcess: false);
+    });
+
+    final versionCommands = <List<String>>[];
+    final starterCommands = <List<String>?>[];
+    final launcher = CockpitDevelopmentSessionMachineLauncher(
+      machineClientStarter:
+          ({
+            required projectDir,
+            required target,
+            required deviceId,
+            flavor,
+            flutterCommand,
+            extraArgs = const <String>[],
+            environment,
+          }) async {
+            starterCommands.add(flutterCommand);
+            scheduleMicrotask(() => exitCode.complete(1));
+            return machineClient;
+          },
+    );
+    final runtime = CockpitWorkerDevelopmentSessionRuntime(
+      appTempStore: _appTempStore(project),
+      machineLauncher: launcher,
+      flutterVersionReader: (command) async {
+        versionCommands.add(command);
+        return '3.44.0';
+      },
+    );
+
+    await expectLater(
+      runtime.launch(
+        CockpitLaunchDevelopmentSessionRequest(
+          projectDir: project.path,
+          target: 'cockpit/main.dart',
+          platform: 'macos',
+          deviceId: 'macos',
+          sessionPort: 47331,
+          launchConfiguration: CockpitFlutterLaunchConfiguration(
+            flutterCommand: const <String>['fvm', 'flutter'],
+          ),
+        ),
+      ),
+      throwsA(isA<CockpitApplicationServiceException>()),
+    );
+
+    expect(versionCommands.single, <String>['fvm', 'flutter']);
+    expect(starterCommands.single, <String>['fvm', 'flutter']);
   });
 
   test(

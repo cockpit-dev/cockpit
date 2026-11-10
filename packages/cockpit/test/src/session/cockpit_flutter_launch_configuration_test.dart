@@ -104,6 +104,66 @@ void main() {
     }
   });
 
+  test('flutter command replaces the resolved executable prefix', () {
+    expect(
+      CockpitFlutterLaunchConfiguration.empty.resolveFlutterCommand('flutter'),
+      <String>['flutter'],
+    );
+
+    final wrapped = CockpitFlutterLaunchConfiguration(
+      flutterCommand: const <String>['fvm', 'flutter'],
+    );
+    expect(wrapped.isEmpty, isFalse);
+    expect(wrapped.resolveFlutterCommand('/opt/sdk/bin/flutter'), <String>[
+      'fvm',
+      'flutter',
+    ]);
+    expect(wrapped.toJson(), <String, Object?>{
+      'flutterCommand': <String>['fvm', 'flutter'],
+    });
+    expect(
+      CockpitFlutterLaunchConfiguration.fromJson(
+        wrapped.toJson(),
+      ).flutterCommand,
+      <String>['fvm', 'flutter'],
+    );
+    expect(
+      wrapped.withManagedEnvironment(const <String, String>{
+        'TMPDIR': '/tmp/c',
+      }).flutterCommand,
+      <String>['fvm', 'flutter'],
+    );
+
+    // A single-token command still overrides the executable itself.
+    expect(
+      CockpitFlutterLaunchConfiguration(
+        flutterCommand: const <String>['/opt/flutter-dev/bin/flutter-dev'],
+      ).resolveFlutterCommand('flutter'),
+      <String>['/opt/flutter-dev/bin/flutter-dev'],
+    );
+  });
+
+  test('flutter command rejects empty entries', () {
+    expect(
+      () => CockpitFlutterLaunchConfiguration(
+        flutterCommand: const <String>['fvm', '  '],
+      ),
+      throwsArgumentError,
+    );
+    expect(
+      () => CockpitFlutterLaunchConfiguration.fromJson(const <String, Object?>{
+        'flutterCommand': 'fvm flutter',
+      }),
+      throwsA(
+        isA<CockpitApplicationServiceException>().having(
+          (error) => error.code,
+          'code',
+          'invalidLaunchConfiguration',
+        ),
+      ),
+    );
+  });
+
   test('managed development environment rejects conflicting user temp', () {
     final configuration = CockpitFlutterLaunchConfiguration(
       environment: const <String, String>{'temp': '/tmp/custom'},

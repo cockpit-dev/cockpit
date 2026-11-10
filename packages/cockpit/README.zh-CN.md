@@ -331,11 +331,13 @@ cockpit target register \
 读取次级 native driver profile。
 
 Flutter target 启动支持重复的 `--dart-define`、`--dart-define-from-file`、
-`--flutter-arg`、`--env KEY=VALUE`，以及默认 20 分钟、最长 31 分钟的
-`--timeout`。MCP 和通用 operation 使用相同的嵌套
+`--flutter-arg`、`--flutter-command`、`--env KEY=VALUE`，以及默认 20 分钟、
+最长 31 分钟的 `--timeout`。MCP 和通用 operation 使用相同的嵌套
 `launchConfiguration` 字段：`dartDefines`、`dartDefineFromFiles`、
-`flutterArgs`、`environment`。Cockpit 管理的启动参数不能被覆盖，配置值也不会在
-结果中返回。
+`flutterArgs`、`flutterCommand`、`environment`。Cockpit 管理的启动参数不能被覆盖，
+配置值也不会在结果中返回。`--flutter-command` 会替换 dev 启动链路上所有
+`flutter` 调用（`devices`、`--version`、`run`、`attach`）；多词前缀请加引号
+（如 `--flutter-command "fvm flutter"`）或重复该选项追加参数，普通启动无需设置。
 Android 和 iOS 上的 `environment` 只配置 Flutter 构建进程，移动应用进程不会继承
 任意宿主机环境变量；应用自身需要读取的值应使用 Dart define 或应用自己的配置通道。
 

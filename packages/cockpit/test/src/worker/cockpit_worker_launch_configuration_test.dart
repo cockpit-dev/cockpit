@@ -132,6 +132,7 @@ void main() {
           'dartDefines': <String>['API_URL=https://example.test'],
           'dartDefineFromFiles': <String>['config/staging.json'],
           'flutterArgs': <String>['--track-widget-creation'],
+          'flutterCommand': <String>['fvm', 'flutter'],
           'environment': <String, String>{'LOG_LEVEL': 'debug'},
         },
       },
@@ -158,6 +159,10 @@ void main() {
     ]);
     expect(captured!.launchConfiguration.flutterArgs, <String>[
       '--track-widget-creation',
+    ]);
+    expect(captured!.launchConfiguration.flutterCommand, <String>[
+      'fvm',
+      'flutter',
     ]);
     expect(captured!.launchConfiguration.environment, <String, String>{
       'LOG_LEVEL': 'debug',

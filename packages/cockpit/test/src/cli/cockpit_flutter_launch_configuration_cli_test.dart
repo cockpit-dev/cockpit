@@ -30,6 +30,30 @@ void main() {
     });
   });
 
+  test('reads the flutter command prefix with quoting and repetition', () {
+    final parser = ArgParser();
+    cockpitAddFlutterLaunchConfigurationOptions(parser);
+
+    final configuration = cockpitReadFlutterLaunchConfiguration(
+      parser.parse(const <String>[
+        '--flutter-command=fvm flutter',
+        '--flutter-command',
+        'mise exec -- flutter',
+      ]),
+    );
+
+    expect(configuration, <String, Object?>{
+      'flutterCommand': <String>[
+        'fvm',
+        'flutter',
+        'mise',
+        'exec',
+        '--',
+        'flutter',
+      ],
+    });
+  });
+
   test('omits an empty launch configuration', () {
     final parser = ArgParser();
     cockpitAddFlutterLaunchConfigurationOptions(parser);
