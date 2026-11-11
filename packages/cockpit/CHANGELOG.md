@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.14.4
+
+- Re-stamps the version surfaces 4.14.3 shipped stale: the runtime
+  `cockpitVersion` constant, the flutter_cockpit podspecs, the codex and
+  kiro plugin manifests, the android driver `versionName`, and the example
+  shell dependency pins all report 4.14.4 consistently. The 4.14.3
+  artifacts on pub.dev reported 4.14.2 from these surfaces.
+
 ## 4.14.3
 
 - `cockpit dev start` now accepts `--flutter-command` so other CLIs can wrap

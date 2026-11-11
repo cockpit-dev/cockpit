@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.14.4
+
+- Aligned the Console package version with the unified Cockpit 4.14.4
+  release line and its package dependencies.
+
 ## 4.14.3
 
 - Aligned the Console package version with the unified Cockpit 4.14.3

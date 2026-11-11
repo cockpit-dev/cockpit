@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.14.4
+
+- Synchronized the shared tester package with the Cockpit 4.14.4 release.
+
 ## 4.14.3
 
 - Synchronized the shared tester package with the Cockpit 4.14.3 release.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.14.4
+
+- Re-stamps the iOS and macOS podspec versions that 4.14.3 shipped as
+  4.14.2, and synchronizes with the Cockpit 4.14.4 release.
+
 ## 4.14.3
 
 - Synchronized the Flutter bridge package with the Cockpit 4.14.3 release.
