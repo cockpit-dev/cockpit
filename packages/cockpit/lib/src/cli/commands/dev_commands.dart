@@ -5,6 +5,7 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 import '../cockpit_cli_runtime.dart';
 import '../cockpit_cli_timeout.dart';
 import '../cockpit_cli_output.dart';
+import '../cockpit_dev_mock.dart';
 import '../cockpit_dev_network.dart';
 import '../cockpit_dev_runtime.dart';
 import '../cockpit_dev_start.dart';
@@ -53,6 +54,7 @@ final class CockpitDevCommand extends Command<int> {
     addSubcommand(_viewport(runtime, dev));
     addSubcommand(cockpitDevScreenshotCommand(runtime, dev));
     addSubcommand(_network(runtime, dev));
+    addSubcommand(_mock(runtime, dev));
     for (final action in const <String>['reload', 'restart', 'stop']) {
       addSubcommand(_lifecycle(runtime, dev, action));
     }
@@ -445,6 +447,53 @@ void _validateNetworkId(String? value, String name) {
     throw FormatException('$name must be a positive numeric request ID.');
   }
 }
+
+CockpitLeafCommand _mock(
+  CockpitCliRuntime runtime,
+  CockpitDevRuntime dev,
+) => CockpitLeafCommand(
+  runtime: runtime,
+  name: 'mock',
+  description:
+      'Answer the app\'s HTTP traffic from a mock scenario, or report '
+      'the scenario in effect.',
+  invocationSuffix: '[clear] [arguments]',
+  example: 'cockpit dev mock --file cockpit/mocks/checkout-error.yaml',
+  configure: (parser) {
+    cockpitAddDevSessionOption(parser);
+    parser
+      ..addOption('file', help: 'Mock scenario file as YAML, JSON, or LON.')
+      ..addOption('input', help: 'Mock scenario as LON, JSON, or YAML.');
+  },
+  action: (arguments) async {
+    if (arguments.rest.length > 1) {
+      throw const FormatException('dev mock accepts at most one argument.');
+    }
+    final action = arguments.rest.firstOrNull;
+    if (action != null && action != 'clear') {
+      throw const FormatException(
+        'dev mock accepts only `clear`; pass a scenario with --file or --input.',
+      );
+    }
+    final file = arguments.option('file');
+    final input = arguments.option('input');
+    final sessionReference = arguments.option('session');
+    final service = CockpitDevMockService(runtime, dev);
+    if (action == 'clear') {
+      if (file != null || input != null) {
+        throw const FormatException('dev mock clear takes no scenario.');
+      }
+      return service.clear(sessionReference: sessionReference);
+    }
+    if (file == null && input == null) {
+      return service.status(sessionReference: sessionReference);
+    }
+    return service.apply(
+      service.scenario(file, input),
+      sessionReference: sessionReference,
+    );
+  },
+);
 
 int _integer(String value) {
   final parsed = int.tryParse(value);

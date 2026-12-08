@@ -62,6 +62,51 @@ final class CockpitMockState {
   );
 }
 
+/// What applying or clearing a mock scenario left in the running application.
+///
+/// [changed] is false only when a clear found no active scenario.
+final class CockpitMockResult {
+  /// Creates a CockpitMockResult.
+  const CockpitMockResult({required this.changed, required this.state});
+
+  final bool changed;
+  final CockpitMockState state;
+
+  /// Encodes this CockpitMockResult as a JSON object.
+  Map<String, Object?> toJson() => <String, Object?>{
+    'changed': changed,
+    ...state.toJson(),
+  };
+
+  /// Decodes a CockpitMockResult from a JSON object.
+  factory CockpitMockResult.fromJson(Map<String, Object?> json) {
+    CockpitFoundationValueReader.keys(
+      json,
+      const <String>{'changed', 'scenario', 'http'},
+      r'$',
+      required: const <String>{'changed', 'http'},
+    );
+    return CockpitMockResult(
+      changed: CockpitFoundationValueReader.boolean(
+        json['changed'],
+        r'$.changed',
+      ),
+      state: CockpitMockState.fromJson(json),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        other is CockpitMockResult &&
+            other.changed == changed &&
+            other.state == state;
+  }
+
+  @override
+  int get hashCode => Object.hash(changed, state);
+}
+
 /// How often one rule of the active mock scenario has answered so far.
 final class CockpitMockRuleState {
   /// Creates a CockpitMockRuleState.

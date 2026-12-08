@@ -6,6 +6,7 @@ import 'package:cockpit/src/application/cockpit_application_service_exception.da
 import 'package:cockpit/src/session/cockpit_remote_session_handle.dart';
 import 'package:cockpit/src/test/cockpit_test_safety_policy.dart';
 import 'package:cockpit/src/worker/cockpit_worker_runtime_registry.dart';
+import 'package:cockpit/src/worker/cockpit_workspace_application_adapters.dart';
 import 'package:cockpit/src/worker/cockpit_worker_resource_identity.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:crypto/crypto.dart';
@@ -144,6 +145,13 @@ void main() {
         kind: 'viewport.set',
         input: <String, Object?>{'sessionId': firstSessionId},
       );
+      final mockPlans = <CockpitWorkerApplicationResourcePlan>[
+        for (final kind in const <String>['mock.apply', 'mock.clear'])
+          await registry.resolveApplicationResourcePlan(
+            kind: kind,
+            input: <String, Object?>{'sessionId': firstSessionId},
+          ),
+      ];
       final appReadPlan = await registry.resolveApplicationResourcePlan(
         kind: 'app.get',
         input: <String, Object?>{'appId': first.appId},
@@ -186,6 +194,10 @@ void main() {
       expect(probePlan.deviceResourceId, firstPlan.deviceResourceId);
       expect(viewportPlan.primaryResourceId, firstPlan.primaryResourceId);
       expect(viewportPlan.deviceResourceId, firstPlan.deviceResourceId);
+      for (final plan in mockPlans) {
+        expect(plan.primaryResourceId, firstPlan.primaryResourceId);
+        expect(plan.deviceResourceId, firstPlan.deviceResourceId);
+      }
       expect(appReadPlan.primaryResourceId, firstPlan.primaryResourceId);
       expect(appReadPlan.deviceResourceId, firstPlan.deviceResourceId);
       expect(targetReadPlan.primaryResourceId, firstPlan.deviceResourceId);

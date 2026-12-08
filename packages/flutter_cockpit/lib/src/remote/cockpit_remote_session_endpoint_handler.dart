@@ -305,18 +305,20 @@ final class CockpitRemoteSessionEndpointHandler {
             () => CockpitMockScenario.fromJson(request.jsonBody),
           );
           applier.apply(scenario);
-          return CockpitRemoteSessionEndpointResponse.json(
-            applier.state.toJson(),
-          );
+          return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+            'changed': true,
+            ...applier.state.toJson(),
+          });
         case ('POST', '/mock/clear'):
           final clearer = _mockControllerProvider?.call();
           if (clearer == null) {
             return _mockUnavailableResponse();
           }
-          clearer.clear();
-          return CockpitRemoteSessionEndpointResponse.json(
-            clearer.state.toJson(),
-          );
+          final changed = clearer.clear();
+          return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+            'changed': changed,
+            ...clearer.state.toJson(),
+          });
         case ('POST', '/recording/start'):
           final recordingRequest = _decodePayload(
             () => CockpitRecordingRequest.fromJson(request.jsonBody),

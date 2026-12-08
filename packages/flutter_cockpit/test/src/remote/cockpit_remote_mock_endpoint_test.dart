@@ -31,6 +31,7 @@ void main() {
 
     expect(applied.statusCode, HttpStatus.ok);
     expect(applied.jsonBody, {
+      'changed': true,
       'scenario': 'relay-degraded',
       'http': [
         {'id': 'health', 'hits': 0},
@@ -51,8 +52,23 @@ void main() {
     );
 
     expect(cleared.statusCode, HttpStatus.ok);
-    expect(cleared.jsonBody, {'http': []});
+    expect(cleared.jsonBody, {'changed': true, 'http': []});
     expect(controller.scenario, isNull);
+  });
+
+  test('clearing without an active scenario reports no change', () async {
+    final controller = CockpitMockController(
+      transports: <CockpitMockTransport>[CockpitHttpMockTransport()],
+    );
+
+    final response = await _handler(() => controller).handle(
+      CockpitRemoteSessionEndpointRequest(
+        method: 'POST',
+        uri: Uri.parse('/mock/clear'),
+      ),
+    );
+
+    expect(response.jsonBody, {'changed': false, 'http': []});
   });
 
   test('mock endpoints report typed unavailability', () async {

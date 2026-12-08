@@ -1,3 +1,5 @@
+import 'package:cockpit_protocol/cockpit_protocol.dart';
+
 import '../system_control/cockpit_system_control_profile.dart';
 import 'cockpit_supervisor_operation_catalog.dart';
 
@@ -192,10 +194,12 @@ Map<String, Object?> _sessionRequest({
   Map<String, Object?> properties = const <String, Object?>{},
   List<String> required = const <String>[],
   String precision = 'exact',
+  List<Map<String, Object?>> examples = const <Map<String, Object?>>[],
 }) => _object(
   properties: <String, Object?>{'sessionId': _sessionId, ...properties},
   required: <String>['sessionId', ...required],
   precision: precision,
+  examples: examples,
 );
 
 Map<String, Object?> _structuralResponse(

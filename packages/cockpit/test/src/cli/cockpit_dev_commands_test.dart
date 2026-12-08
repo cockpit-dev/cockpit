@@ -79,6 +79,7 @@ void main() {
         'watch',
         'screenshot',
         'network',
+        'mock',
         'viewport',
         'reload',
         'restart',
@@ -254,6 +255,14 @@ void main() {
       dev.subcommands['network']!.argParser.options['limit']!.defaultsTo,
       '12',
     );
+    expect(
+      dev.subcommands['mock']!.invocation,
+      'cockpit dev mock [clear] [arguments]',
+    );
+    expect(
+      dev.subcommands['mock']!.argParser.options.keys,
+      containsAll(<String>['file', 'input', 'session']),
+    );
   });
 
   test(
@@ -304,6 +313,7 @@ void main() {
       'lib/src/cli/cockpit_dev_runtime.dart',
       'lib/src/cli/cockpit_dev_screenshot.dart',
       'lib/src/cli/cockpit_dev_network.dart',
+      'lib/src/cli/cockpit_dev_mock.dart',
     ]) {
       final source = _cockpitSourceFile(path).readAsStringSync();
       final nextCommands =

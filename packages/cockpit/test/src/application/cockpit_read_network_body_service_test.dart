@@ -442,6 +442,59 @@ void main() {
       );
       expect(profilerCalled, isFalse);
     });
+
+    test('rejects a mocked request before VM profiling', () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'cockpit_network_mocked_body_test_',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      var profilerCalled = false;
+      final entry = CockpitNetworkEntry(
+        requestId: '46',
+        method: 'GET',
+        uri: 'https://example.test/data',
+        startedAt: DateTime.utc(2026, 8, 6, 10),
+        durationMs: 10,
+        mock: const CockpitMockMarker(scenario: 'relay-degraded', rule: 'data'),
+      );
+      final service = CockpitReadNetworkBodyService(
+        readBodies:
+            ({
+              required sessionId,
+              required vmServiceUri,
+              required entry,
+            }) async {
+              profilerCalled = true;
+              throw StateError('unreachable');
+            },
+        fileFactory: (basename) async => File('${directory.path}/$basename'),
+        readSnapshot: (_, _) async => _snapshot(entry),
+      );
+
+      await expectLater(
+        service.read(
+          CockpitReadNetworkBodyRequest(
+            sessionId: 'session-1',
+            baseUri: Uri.parse('http://127.0.0.1:57331'),
+            vmServiceUri: Uri.parse('ws://127.0.0.1:8181/ws'),
+            requestId: '46',
+            parts: const <CockpitNetworkBodyPart>{
+              CockpitNetworkBodyPart.response,
+            },
+          ),
+        ),
+        throwsA(
+          isA<CockpitApplicationServiceException>()
+              .having((error) => error.code, 'code', 'networkBodyUnavailable')
+              .having(
+                (error) => error.message,
+                'message',
+                contains('mocked request'),
+              ),
+        ),
+      );
+      expect(profilerCalled, isFalse);
+    });
   });
 }
 

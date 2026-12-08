@@ -36,11 +36,15 @@ final class CockpitMockController {
   }
 
   /// Returns every transport to the real thing.
-  void clear() {
+  ///
+  /// Reports whether a scenario was active before.
+  bool clear() {
+    final wasActive = _scenario != null;
     for (final transport in _transports) {
       transport.install(null);
     }
     _scenario = null;
+    return wasActive;
   }
 
   /// The active scenario with the hit count of every rule.

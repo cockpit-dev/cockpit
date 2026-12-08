@@ -1,0 +1,16 @@
+# Answers the demo's relay health probe with a 503, so Settings reports a
+# degraded relay without turning on the app's own failure-mode switch.
+#
+# Apply it with:
+#   cockpit dev mock --file cockpit/mocks/sync-health-degraded.yaml
+#
+# The relay listens on a port chosen at launch, so the rule matches the path
+# on any host.
+scenario: sync-health-degraded
+http:
+  - id: health
+    path: /sync/health
+    status: 503
+    body:
+      status: degraded
+      summary: Relay is under maintenance.

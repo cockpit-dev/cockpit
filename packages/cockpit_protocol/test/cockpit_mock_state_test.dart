@@ -45,6 +45,37 @@ void main() {
     expect(CockpitMockState.inactive.isActive, isFalse);
   });
 
+  test('mock result round-trips beside the state it left', () {
+    const applied = CockpitMockResult(
+      changed: true,
+      state: CockpitMockState(
+        scenario: 'checkout-error',
+        http: [CockpitMockRuleState(id: 'cart-500', hits: 0)],
+      ),
+    );
+    expect(applied.toJson(), {
+      'changed': true,
+      'scenario': 'checkout-error',
+      'http': [
+        {'id': 'cart-500', 'hits': 0},
+      ],
+    });
+    expect(CockpitMockResult.fromJson(applied.toJson()), applied);
+
+    final cleared = CockpitMockResult.fromJson(const {
+      'changed': false,
+      'http': [],
+    });
+    expect(cleared.changed, isFalse);
+    expect(cleared.state, CockpitMockState.inactive);
+
+    // The verdict and the rule states are what an operation must answer with.
+    expect(
+      () => CockpitMockResult.fromJson(const {'scenario': 'checkout-error'}),
+      throwsFormatException,
+    );
+  });
+
   test('network entry carries its mock marker', () {
     final entry = CockpitNetworkEntry(
       requestId: 'r1',

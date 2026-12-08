@@ -1719,6 +1719,118 @@ void main() {
     );
   });
 
+  test('remote session client applies and clears mock scenarios', () async {
+    final seen = <(String, Object?)>[];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() async => server.close(force: true));
+    server.listen((request) async {
+      final text = await utf8.decoder.bind(request).join();
+      seen.add((
+        '${request.method} ${request.uri.path}',
+        text.isEmpty ? null : jsonDecode(text),
+      ));
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode(switch (request.uri.path) {
+          '/mock/apply' => const <String, Object?>{
+            'changed': true,
+            'scenario': 'relay-degraded',
+            'http': <Object?>[
+              <String, Object?>{'id': 'health', 'hits': 0},
+            ],
+          },
+          _ => const <String, Object?>{'changed': true, 'http': <Object?>[]},
+        }),
+      );
+      await request.response.close();
+    });
+
+    final client = CockpitRemoteSessionClient(
+      baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+    );
+
+    final applied = await client.applyMock(
+      CockpitMockScenario.fromJson(const <String, Object?>{
+        'scenario': 'relay-degraded',
+        'http': <Object?>[
+          <String, Object?>{
+            'id': 'health',
+            'path': '/sync/health',
+            'status': 503,
+          },
+        ],
+      }),
+    );
+    expect(
+      applied,
+      const CockpitMockResult(
+        changed: true,
+        state: CockpitMockState(
+          scenario: 'relay-degraded',
+          http: <CockpitMockRuleState>[
+            CockpitMockRuleState(id: 'health', hits: 0),
+          ],
+        ),
+      ),
+    );
+    expect((await client.clearMock()).changed, isTrue);
+    expect(seen.map((entry) => entry.$1), <String>[
+      'POST /mock/apply',
+      'POST /mock/clear',
+    ]);
+    expect(seen.map((entry) => entry.$2), <Object?>[
+      const <String, Object?>{
+        'scenario': 'relay-degraded',
+        'http': <Object?>[
+          <String, Object?>{
+            'id': 'health',
+            'path': '/sync/health',
+            'status': 503,
+          },
+        ],
+      },
+      null,
+    ]);
+  });
+
+  test('remote session client reports a session that cannot mock', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() async => server.close(force: true));
+    server.listen((request) async {
+      request.response.headers.contentType = ContentType.json;
+      request.response.statusCode = HttpStatus.notImplemented;
+      request.response.write(
+        jsonEncode(const <String, Object?>{
+          'error': 'mockUnavailable',
+          'message': 'This session cannot mock network traffic.',
+        }),
+      );
+      await request.response.close();
+    });
+
+    final client = CockpitRemoteSessionClient(
+      baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+    );
+
+    await expectLater(
+      client.clearMock(),
+      throwsA(
+        isA<CockpitApplicationServiceException>()
+            .having((error) => error.code, 'code', 'mockUnavailable')
+            .having(
+              (error) => error.message,
+              'message',
+              'This session cannot mock network traffic.',
+            )
+            .having(
+              (error) => error.details['statusCode'],
+              'statusCode',
+              HttpStatus.notImplemented,
+            ),
+      ),
+    );
+  });
+
   test(
     'remote session client keeps remote error details and raw bodies',
     () async {

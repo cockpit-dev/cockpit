@@ -68,6 +68,71 @@ final Map<String, Object?> _recordingRequest = _object(
   required: const <String>['purpose', 'name'],
 );
 
+const Map<String, Object?> _mockScenarioName = <String, Object?>{
+  'type': 'string',
+  'pattern': r'^[^\s\x00-\x1f\x7f]{1,64}$',
+  'description': 'Scenario name, repeated on every entry it answers.',
+};
+
+Map<String, Object?> _mockStringMap(int maximum) => <String, Object?>{
+  'type': 'object',
+  'additionalProperties': _boundedString(maximum),
+};
+
+final Map<String, Object?> _mockHttpRule = _object(
+  properties: <String, Object?>{
+    'id': <String, Object?>{
+      ..._id,
+      'description': 'Rule id, unique within the scenario.',
+    },
+    'path': <String, Object?>{
+      ..._nonBlankBoundedString(2048),
+      'description':
+          'Absolute request path. `*` matches within one segment and `**` '
+          'across segments.',
+    },
+    'method': <String, Object?>{
+      ..._nonBlankBoundedString(32),
+      'description': 'Request method to answer; omitted answers every method.',
+    },
+    'host': <String, Object?>{
+      ..._nonBlankBoundedString(255),
+      'description':
+          'Host to answer, with an optional `:port`; omitted '
+          'answers every host.',
+    },
+    'query': <String, Object?>{
+      ..._mockStringMap(4096),
+      'description': 'Query parameters a request has to carry, by value.',
+    },
+    'status': _boundedInteger(200, 599, value: 200),
+    'headers': <String, Object?>{
+      ..._mockStringMap(8192),
+      'description':
+          'Response headers by lowercase name. content-length, '
+          'transfer-encoding, and content-encoding are derived from the body.',
+    },
+    'body': <String, Object?>{
+      'description':
+          'Response body. A string is sent as text; any other JSON value is '
+          'sent as JSON. 204 and 304 cannot carry one.',
+    },
+    'delayMs': _boundedInteger(0, cockpitMockDelayMaximumMs, value: 0),
+    'times': <String, Object?>{
+      ..._boundedInteger(1, 2147483647),
+      'description':
+          'How many matching requests this rule answers; omitted answers all.',
+    },
+    'abort': <String, Object?>{
+      ..._boolean,
+      'description':
+          'Fail the request like a refused connection instead of answering.',
+    },
+  },
+  required: const <String>['id', 'path'],
+  precision: 'structural',
+);
+
 final Map<String, Object?> _commandBatchItem = _object(
   properties: <String, Object?>{
     'command': _jsonObject,
@@ -598,6 +663,29 @@ final Map<String, Map<String, Object?>> _applicationRequestSchemas =
         },
         required: const <String>['width', 'height'],
       ),
+      'mock.apply': _sessionRequest(
+        properties: <String, Object?>{
+          'scenario': _mockScenarioName,
+          'http': _array(_mockHttpRule, maximum: cockpitMockRuleMaximumCount),
+        },
+        required: const <String>['scenario'],
+        precision: 'structural',
+        examples: const <Map<String, Object?>>[
+          <String, Object?>{
+            'sessionId': 'session-example',
+            'scenario': 'relay-degraded',
+            'http': <Object?>[
+              <String, Object?>{
+                'id': 'health',
+                'path': '/sync/health',
+                'status': 503,
+                'body': <String, Object?>{'message': 'upstream unavailable'},
+              },
+            ],
+          },
+        ],
+      ),
+      'mock.clear': _sessionRequest(),
       'recording.start': _sessionRequest(
         properties: <String, Object?>{'recording': _recordingRequest},
         precision: 'structural',

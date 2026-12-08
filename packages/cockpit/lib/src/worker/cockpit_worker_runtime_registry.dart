@@ -3549,6 +3549,8 @@ const Set<String> _sessionResourceKinds = <String>{
   'app.restart',
   'ui.waitIdle',
   'viewport.set',
+  'mock.apply',
+  'mock.clear',
   'recording.start',
   'recorder.start',
   'recorder.pause',

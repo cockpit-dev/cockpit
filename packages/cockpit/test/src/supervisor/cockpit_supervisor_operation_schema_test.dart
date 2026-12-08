@@ -590,6 +590,86 @@ void main() {
     );
   });
 
+  test('mock schemas describe the scenario a session may apply', () {
+    final definitions = Map<String, Object?>.from(
+      CockpitSupervisorOperationSchema.document()[r'$defs']!
+          as Map<Object?, Object?>,
+    );
+    Map<String, Object?> definition(String name) =>
+        Map<String, Object?>.from(definitions[name]! as Map<Object?, Object?>);
+    final apply = JsonSchema.create(definition('mock.apply.request'));
+    final response = JsonSchema.create(definition('mock.apply.response'));
+
+    final valid = <String, Object?>{
+      'sessionId': 'session-1',
+      'scenario': 'checkout-error',
+      'http': <Object?>[
+        <String, Object?>{
+          'id': 'cart-500',
+          'method': 'GET',
+          'path': '/api/cart*',
+          'host': 'api.test:8080',
+          'query': <String, Object?>{'page': '2'},
+          'status': 500,
+          'delayMs': 300,
+          'times': 1,
+          'body': <String, Object?>{'message': 'upstream unavailable'},
+        },
+      ],
+    };
+    expect(apply.validate(valid).isValid, isTrue);
+    final withoutName = Map<String, Object?>.from(valid)..remove('scenario');
+    expect(apply.validate(withoutName).isValid, isFalse);
+    expect(
+      apply.validate(<String, Object?>{
+        ...valid,
+        'http': <Object?>[
+          <String, Object?>{'id': 'a', 'path': '/a', 'guessed': true},
+        ],
+      }).isValid,
+      isFalse,
+    );
+    expect(
+      apply.validate(<String, Object?>{
+        ...valid,
+        'http': <Object?>[
+          for (var index = 0; index <= cockpitMockRuleMaximumCount; index += 1)
+            <String, Object?>{'id': 'rule-$index', 'path': '/r'},
+        ],
+      }).isValid,
+      isFalse,
+    );
+
+    final clear = definition('mock.clear.request');
+    expect(clear['properties'], {'sessionId': anything});
+    expect(clear['required'], const <String>['sessionId']);
+
+    // The result is flat: what changed, then the state now in effect.
+    expect(
+      response.validate(<String, Object?>{
+        'changed': true,
+        'scenario': 'checkout-error',
+        'http': <Object?>[
+          <String, Object?>{'id': 'cart-500', 'hits': 0},
+        ],
+      }).isValid,
+      isTrue,
+    );
+    expect(
+      response.validate(<String, Object?>{
+        'changed': false,
+        'http': <Object?>[],
+      }).isValid,
+      isTrue,
+    );
+    expect(
+      response.validate(<String, Object?>{
+        'scenario': 'checkout-error',
+      }).isValid,
+      isFalse,
+    );
+  });
+
   test('network schemas accept numeric IDs and every bounded query field', () {
     final definitions = Map<String, Object?>.from(
       CockpitSupervisorOperationSchema.document()[r'$defs']!

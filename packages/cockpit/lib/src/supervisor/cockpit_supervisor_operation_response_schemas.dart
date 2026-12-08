@@ -32,6 +32,25 @@ Map<String, Object?> _recorderSessionResponse() => _object(
   precision: 'structural',
 );
 
+/// Result of `mock.apply` and `mock.clear`, as `CockpitMockResult` encodes it:
+/// whether the session's traffic changed, and the mock state now in effect.
+/// `scenario` is absent once every mock is cleared.
+Map<String, Object?> _mockStateResponse(String kind) => _structuralResponse(
+  '$kind result.',
+  properties: <String, Object?>{
+    'changed': _boolean,
+    'scenario': _string,
+    'http': _array(
+      _object(
+        properties: const <String, Object?>{'id': _id, 'hits': _integer},
+        required: const <String>['id', 'hits'],
+      ),
+      maximum: cockpitMockRuleMaximumCount,
+    ),
+  },
+  required: const <String>['changed', 'http'],
+);
+
 final Map<String, Object?> _recorderStep = _object(
   properties: <String, Object?>{
     'stepId': _id,
@@ -306,6 +325,8 @@ final Map<String, Map<String, Object?>> _responseSchemas =
         'recording.stop',
       ])
         kind: _structuralResponse('$kind result.'),
+      for (final kind in const <String>['mock.apply', 'mock.clear'])
+        kind: _mockStateResponse(kind),
       for (final kind in const <String>[
         'recorder.start',
         'recorder.pause',

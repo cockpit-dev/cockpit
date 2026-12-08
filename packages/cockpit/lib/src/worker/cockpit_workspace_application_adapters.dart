@@ -262,6 +262,13 @@ final class CockpitWorkspaceApplicationAdapters {
       CockpitLeaseResourceKind.session,
       idField: 'sessionId',
     ),
+    for (final kind in const <String>['mock.apply', 'mock.clear'])
+      _OperationSpec.mutate(
+        kind,
+        'workspace.sessions',
+        CockpitLeaseResourceKind.session,
+        idField: 'sessionId',
+      ),
     const _OperationSpec.mutate(
       'recording.start',
       'workspace.recordings',
@@ -297,10 +304,12 @@ final class CockpitWorkspaceApplicationAdapters {
         mutationClass: spec.mutationClass,
         resourceKinds: <String>[spec.resourceKind],
         prepare: (context, input) async {
-          rejectCockpitWorkerHostPathInputs(
-            input,
-            allowedKeys: _allowedWorkerPathKeys(spec.kind),
-          );
+          if (!_hostPathFreeOperationKinds.contains(spec.kind)) {
+            rejectCockpitWorkerHostPathInputs(
+              input,
+              allowedKeys: _allowedWorkerPathKeys(spec.kind),
+            );
+          }
           if (spec.idField != null) {
             workerId(input[spec.idField], '\$.input.${spec.idField}');
           }
@@ -432,6 +441,10 @@ const Set<String> _remoteSystemActionPathKeys = <String>{
 
 const Set<String> _flutterLaunchPathKeys = <String>{'dartDefineFromFiles'};
 const Set<String> _logicalUiPathKeys = <String>{'path'};
+
+/// Kinds whose input describes the application's own traffic, down to URL
+/// paths and response bodies, and can never name a path on this host.
+const Set<String> _hostPathFreeOperationKinds = <String>{'mock.apply'};
 
 Set<String> _allowedWorkerPathKeys(String operationKind) =>
     switch (operationKind) {

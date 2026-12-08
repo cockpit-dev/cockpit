@@ -279,6 +279,8 @@ final class CockpitSupervisorOperationCatalog {
             maximumTimeout: const Duration(minutes: 5),
           ),
           _mutation('viewport.set', CockpitOperationScope.workspace),
+          _mutation('mock.apply', CockpitOperationScope.workspace),
+          _mutation('mock.clear', CockpitOperationScope.workspace),
           _mutation(
             'recording.start',
             CockpitOperationScope.workspace,
@@ -701,6 +703,15 @@ _operationHelp = <String, ({String title, String description})>{
   'viewport.set': (
     title: 'Set viewport',
     description: 'Resize one Flutter session to an exact logical viewport.',
+  ),
+  'mock.apply': (
+    title: 'Apply mock scenario',
+    description:
+        'Replace the scenario that answers one session\'s HTTP traffic.',
+  ),
+  'mock.clear': (
+    title: 'Clear mocks',
+    description: 'Let one exact session reach the real network again.',
   ),
   'recording.start': (
     title: 'Start recording',

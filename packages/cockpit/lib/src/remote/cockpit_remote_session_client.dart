@@ -110,6 +110,30 @@ final class CockpitRemoteSessionClient {
     return CockpitViewportResizeResult.fromJson(payload);
   }
 
+  /// Replaces the scenario answering the application's HTTP traffic.
+  Future<CockpitMockResult> applyMock(
+    CockpitMockScenario scenario, {
+    Duration? requestTimeout,
+  }) async {
+    final payload = await _send(
+      method: 'POST',
+      path: '/mock/apply',
+      body: scenario.toJson(),
+      requestTimeout: requestTimeout,
+    );
+    return CockpitMockResult.fromJson(payload);
+  }
+
+  /// Returns the application's HTTP traffic to the real network.
+  Future<CockpitMockResult> clearMock({Duration? requestTimeout}) async {
+    final payload = await _send(
+      method: 'POST',
+      path: '/mock/clear',
+      requestTimeout: requestTimeout,
+    );
+    return CockpitMockResult.fromJson(payload);
+  }
+
   Future<CockpitSnapshot> readSnapshot({
     CockpitSnapshotOptions options = const CockpitSnapshotOptions.live(),
     bool? downloadDiagnosticsArtifacts,

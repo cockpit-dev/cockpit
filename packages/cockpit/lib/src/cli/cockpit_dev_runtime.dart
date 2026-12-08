@@ -1279,7 +1279,7 @@ final class CockpitDevRuntime {
       return 'cockpit dev inspect --session ${session.handleId}';
     }
     final selector = CockpitSelector.format(command.locator!);
-    return 'cockpit dev inspect ${_shellArgument(selector)} '
+    return 'cockpit dev inspect ${cockpitShellArgument(selector)} '
         '--session ${session.handleId}';
   }
 
@@ -1367,7 +1367,8 @@ const Set<String?> _locatorFailureCodes = <String?>{
   CockpitErrorCode.locatorNotFound,
 };
 
-String _shellArgument(String value) {
+/// Quotes [value] so a shell passes it on as one word.
+String cockpitShellArgument(String value) {
   if (Platform.isWindows) {
     return "'${value.replaceAll("'", "''")}'";
   }

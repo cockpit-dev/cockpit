@@ -1274,6 +1274,7 @@ Object? _compactDevState(
     'reload' || 'restart' || 'stop' => _compactDevLifecycle(state),
     'screenshot' => _compactDevScreenshot(state, more: more),
     'network' => _compactDevNetwork(state, more: more),
+    'mock' => _compactDevMock(state),
     'describe-app' => <String, Object?>{
       'appState': ?state['appState'],
       if (more)
@@ -1434,6 +1435,7 @@ Map<String, Object?> _compactDevStatus(
   final networkFailureCount = network == null
       ? 0
       : _devNetworkFailureCount(network);
+  final networkMock = network is Map<Object?, Object?> ? network['mock'] : null;
   final result = <String, Object?>{
     ..._pick(state, const <String>[
       'lifecycle',
@@ -1457,6 +1459,9 @@ Map<String, Object?> _compactDevStatus(
     if (more || errorCount > 0) 'errorCount': errorCount,
     if (more || networkFailureCount > 0)
       'networkFailureCount': networkFailureCount,
+    // An active scenario explains whatever else this status reports.
+    if (networkMock case final Map<Object?, Object?> mock)
+      'mock': ?mock['scenario'],
   };
   if (more) {
     if (ui is Map<Object?, Object?>) {
@@ -1809,6 +1814,35 @@ Map<String, Object?> _compactDevNetwork(
   if (state['absent'] is List<Object?>) 'absent': state['absent'],
   if (state['continuing'] == true) 'continuing': true,
 };
+
+/// The state of `dev mock`: the scenario in effect, its rule hits, and the
+/// scenario files on disk.
+///
+/// Whether anything changed is the envelope's to say, so the operation's own
+/// boolean is dropped here.
+Map<String, Object?> _compactDevMock(Map<Object?, Object?> state) {
+  final scenarios = state['scenarios'];
+  return <String, Object?>{
+    ..._pick(state, const <String>['available']),
+    ...?_compactMockState(state),
+    if (scenarios is List<Object?>)
+      'scenarios': <Object?>[
+        for (final scenario in scenarios)
+          if (scenario is Map<Object?, Object?>) scenario,
+      ],
+  };
+}
+
+/// The mock state an application reported, or null while no scenario is in
+/// effect. A state that only says "nothing is mocked" is not worth a field.
+Map<String, Object?>? _compactMockState(Object? value) {
+  if (value is! Map<Object?, Object?> || value['scenario'] == null) return null;
+  final http = value['http'];
+  return <String, Object?>{
+    'scenario': value['scenario'],
+    if (http is List<Object?> && http.isNotEmpty) 'http': http,
+  };
+}
 
 List<Object?> _compactDevErrors(List<Object?> errors) => <Object?>[
   for (final error in errors.take(2))
@@ -2180,6 +2214,9 @@ Map<String, Object?> _compactNetworkOutput(
   final summary = output['summary'];
   return <String, Object?>{
     ..._pick(output, const <String>['available', 'routeName']),
+    // A scenario in effect explains whatever the rows below show.
+    if (_compactMockState(output['mock']) case final Map<Object?, Object?> mock)
+      'mock': mock,
     if (summary is Map<Object?, Object?>)
       'summary': <String, Object?>{
         'total': summary['totalEntryCount'],
@@ -2232,6 +2269,8 @@ Map<String, Object?> _compactNetworkEntry(
     if (entry['protocol'] != null && entry['protocol'] != 'http')
       'protocol': entry['protocol'],
     if (entry['statusCode'] != null) 'status': entry['statusCode'],
+    if (entry['mock'] case final Map<Object?, Object?> mock)
+      'mock': Map<String, Object?>.from(mock),
     'state': entry['state'],
     if (entry['durationMs'] != null) 'ms': entry['durationMs'],
     if (entry['error'] != null) 'error': entry['error'],

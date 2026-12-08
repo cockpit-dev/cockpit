@@ -12,6 +12,7 @@ import '../application/cockpit_inspect_ui_service.dart';
 import '../application/cockpit_interactive_result_profile.dart';
 import '../application/cockpit_interactive_snapshot_store.dart';
 import '../application/cockpit_interaction_recorder_app_service.dart';
+import '../application/cockpit_mock_service.dart';
 import '../application/cockpit_read_errors_service.dart';
 import '../application/cockpit_read_logs_service.dart';
 import '../application/cockpit_read_network_service.dart';
@@ -76,6 +77,7 @@ final class CockpitWorkerInteractiveOperations {
     CockpitStartRecordingService? startRecordingService,
     CockpitStopRecordingService? stopRecordingService,
     CockpitResizeViewportService? resizeViewportService,
+    CockpitMockService? mockService,
     CockpitInteractionRecorderAppService? interactionRecorderService,
   }) {
     final snapshots = snapshotStore ?? CockpitInteractiveSnapshotStore();
@@ -174,6 +176,7 @@ final class CockpitWorkerInteractiveOperations {
           ),
       resizeViewportService:
           resizeViewportService ?? CockpitResizeViewportService(),
+      mockService: mockService ?? CockpitMockService(),
       interactionRecorderService:
           interactionRecorderService ?? CockpitInteractionRecorderAppService(),
     );
@@ -204,6 +207,7 @@ final class CockpitWorkerInteractiveOperations {
     required CockpitStartRecordingService startRecordingService,
     required CockpitStopRecordingService stopRecordingService,
     required CockpitResizeViewportService resizeViewportService,
+    required CockpitMockService mockService,
     required CockpitInteractionRecorderAppService interactionRecorderService,
   }) : _registry = registry,
        _developmentRuntime = developmentRuntime,
@@ -227,6 +231,7 @@ final class CockpitWorkerInteractiveOperations {
        _startRecording = startRecordingService,
        _stopRecording = stopRecordingService,
        _resizeViewport = resizeViewportService,
+       _mock = mockService,
        _interactionRecorder = interactionRecorderService;
 
   static const Set<String> kinds = <String>{
@@ -248,6 +253,8 @@ final class CockpitWorkerInteractiveOperations {
     'recording.start',
     'recording.stop',
     'viewport.set',
+    'mock.apply',
+    'mock.clear',
     'recorder.start',
     'recorder.pause',
     'recorder.resume',
@@ -281,6 +288,7 @@ final class CockpitWorkerInteractiveOperations {
   final CockpitStartRecordingService _startRecording;
   final CockpitStopRecordingService _stopRecording;
   final CockpitResizeViewportService _resizeViewport;
+  final CockpitMockService _mock;
   final CockpitInteractionRecorderAppService _interactionRecorder;
 
   Future<Map<String, Object?>> execute({
@@ -338,6 +346,8 @@ final class CockpitWorkerInteractiveOperations {
       grants,
       sanitizer,
     ),
+    'mock.apply' => _applyMockOperation(input, context, grants, sanitizer),
+    'mock.clear' => _clearMockOperation(input, context, grants, sanitizer),
     'recorder.start' ||
     'recorder.pause' ||
     'recorder.resume' ||
@@ -1278,6 +1288,79 @@ final class CockpitWorkerInteractiveOperations {
           timeout: requestTimeout,
         ),
       ),
+    );
+    return _sanitize(result.toJson(), pair.binding, sanitizer);
+  }
+
+  Future<Map<String, Object?>> _applyMockOperation(
+    Map<String, Object?> input,
+    CockpitWorkspaceOperationContext context,
+    List<CockpitWorkerResourceGrant> grants,
+    CockpitWorkerResultSanitizer sanitizer,
+  ) async {
+    final pair = await _session(
+      input,
+      extra: const <String>{'scenario', 'http'},
+      required: const <String>{'scenario'},
+    );
+    final scenario = CockpitMockScenario.fromJson(<String, Object?>{
+      'scenario': input['scenario'],
+      if (input['http'] case final Object? http) 'http': http,
+    }, path: r'$.input');
+    return _changeMock(
+      pair,
+      context,
+      grants,
+      sanitizer,
+      (app, requestTimeout) => _mock.apply(
+        CockpitMockApplyRequest(
+          app: app,
+          scenario: scenario,
+          timeout: requestTimeout,
+        ),
+      ),
+    );
+  }
+
+  Future<Map<String, Object?>> _clearMockOperation(
+    Map<String, Object?> input,
+    CockpitWorkspaceOperationContext context,
+    List<CockpitWorkerResourceGrant> grants,
+    CockpitWorkerResultSanitizer sanitizer,
+  ) async {
+    final pair = await _session(input);
+    return _changeMock(
+      pair,
+      context,
+      grants,
+      sanitizer,
+      (app, requestTimeout) => _mock.clear(
+        CockpitMockClearRequest(app: app, timeout: requestTimeout),
+      ),
+    );
+  }
+
+  Future<Map<String, Object?>> _changeMock(
+    _SessionInput pair,
+    CockpitWorkspaceOperationContext context,
+    List<CockpitWorkerResourceGrant> grants,
+    CockpitWorkerResultSanitizer sanitizer,
+    Future<CockpitMockResult> Function(
+      CockpitAppHandle app,
+      Duration requestTimeout,
+    )
+    change,
+  ) async {
+    _requireSessionGrant(pair.binding, context, grants);
+    await _requireRunningApp(pair.binding);
+    final app = await _registry.requireApp(pair.binding.appId);
+    final requestTimeout = context.deadline.difference(DateTime.now().toUtc());
+    if (requestTimeout <= Duration.zero) {
+      throw TimeoutException('Workspace operation deadline expired.');
+    }
+    final result = await runWorkerApplicationOperation(
+      context: context,
+      operation: () => change(app.handle, requestTimeout),
     );
     return _sanitize(result.toJson(), pair.binding, sanitizer);
   }

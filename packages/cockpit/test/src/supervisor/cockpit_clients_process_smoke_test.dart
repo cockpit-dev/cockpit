@@ -531,6 +531,10 @@ cases:
       schemaJson[r'$defs']! as Map<String, Object?>,
       contains('viewport.set.request'),
     );
+    expect(
+      schemaJson[r'$defs']! as Map<String, Object?>,
+      contains('mock.apply.request'),
+    );
 
     final workspaceRetirement = await _cli(packageRoot, environment, <String>[
       'workspace',
