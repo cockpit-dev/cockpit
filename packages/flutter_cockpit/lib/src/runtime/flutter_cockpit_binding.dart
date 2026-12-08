@@ -9,6 +9,9 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 
 import '../model/cockpit_environment.dart';
 import '../capture/cockpit_native_capture.dart';
+import '../mock/cockpit_mock_controller.dart';
+import '../mock/cockpit_mock_transport.dart';
+import '../mock/cockpit_http_mock_transport.dart';
 import '../network/cockpit_http_network_observer.dart';
 import '../network/cockpit_http_network_observer_configuration.dart';
 import '../network/cockpit_network_observer.dart';
@@ -118,6 +121,9 @@ final class FlutterCockpitBinding {
   bool _isDisposed = false;
   HttpOverrides? _previousHttpOverrides;
   bool _installedGlobalNetworkOverride = false;
+  final CockpitMockController _mockController = CockpitMockController(
+    transports: <CockpitMockTransport>[CockpitHttpMockTransport()],
+  );
   int _routeNameUpdateGeneration = 0;
   bool _isRouteTransitioning = false;
   Route<dynamic>? _pendingNavigatorRoute;
@@ -135,6 +141,15 @@ final class FlutterCockpitBinding {
 
   CockpitPerformanceCaptureSession? get activePerformanceSession =>
       _activePerformanceSession;
+
+  /// The mock controller, or null while the app cannot mock traffic.
+  ///
+  /// The web has no dart:io HTTP stack to intercept, and a custom network
+  /// observer is not routed through Cockpit's.
+  CockpitMockController? get mockController =>
+      !kIsWeb && networkObserver is CockpitHttpNetworkObserver
+      ? _mockController
+      : null;
 
   Future<bool> queryNativeCaptureAvailability() async {
     try {
@@ -401,6 +416,9 @@ final class FlutterCockpitBinding {
     final observer = networkObserver;
     if (observer is! CockpitHttpNetworkObserver) {
       return;
+    }
+    if (!kIsWeb) {
+      observer.mock = _mockController;
     }
     _previousHttpOverrides = HttpOverrides.current;
     if (!observer.hasAttachedParentOverrides) {

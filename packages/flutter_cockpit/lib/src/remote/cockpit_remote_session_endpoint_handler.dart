@@ -11,6 +11,7 @@ import '../errors/cockpit_command_error.dart';
 import '../model/cockpit_artifact_ref.dart';
 import '../model/cockpit_artifact_naming.dart';
 import '../model/cockpit_step_record.dart';
+import '../mock/cockpit_mock_controller.dart';
 import '../recording/cockpit_recording_request.dart';
 import '../recording/cockpit_recording_result.dart';
 import '../recording/cockpit_recording_session.dart';
@@ -54,6 +55,7 @@ typedef CockpitRemoteArtifactTempFileFactory =
     Future<File> Function(String basename);
 typedef CockpitRemoteInteractionRecorderProvider =
     CockpitInteractionRecorder? Function();
+typedef CockpitRemoteMockControllerProvider = CockpitMockController? Function();
 
 const Duration _defaultCommandExecutionTimeout = Duration(seconds: 30);
 // Strictly larger than the executor's 250ms hard-timeout grace so the
@@ -153,6 +155,7 @@ final class CockpitRemoteSessionEndpointHandler {
     required CockpitRemoteRecordingStarter startRecording,
     required CockpitRemoteRecordingStopper stopRecording,
     CockpitRemoteInteractionRecorderProvider? recorderProvider,
+    CockpitRemoteMockControllerProvider? mockControllerProvider,
     CockpitRemotePerformanceStarter? startPerformance,
     CockpitRemotePerformanceStopper? stopPerformance,
     CockpitRemoteArtifactTempFileFactory? artifactTempFileFactory,
@@ -166,6 +169,7 @@ final class CockpitRemoteSessionEndpointHandler {
        _startRecording = startRecording,
        _stopRecording = stopRecording,
        _recorderProvider = recorderProvider,
+       _mockControllerProvider = mockControllerProvider,
        _startPerformance = startPerformance,
        _stopPerformance = stopPerformance,
        _artifactTempFileFactory =
@@ -181,6 +185,7 @@ final class CockpitRemoteSessionEndpointHandler {
   final CockpitRemoteRecordingStarter _startRecording;
   final CockpitRemoteRecordingStopper _stopRecording;
   final CockpitRemoteInteractionRecorderProvider? _recorderProvider;
+  final CockpitRemoteMockControllerProvider? _mockControllerProvider;
   final CockpitRemotePerformanceStarter? _startPerformance;
   final CockpitRemotePerformanceStopper? _stopPerformance;
   final CockpitRemoteArtifactTempFileFactory _artifactTempFileFactory;
@@ -290,6 +295,27 @@ final class CockpitRemoteSessionEndpointHandler {
           );
           return CockpitRemoteSessionEndpointResponse.json(
             (await resizer(viewportRequest)).toJson(),
+          );
+        case ('POST', '/mock/apply'):
+          final applier = _mockControllerProvider?.call();
+          if (applier == null) {
+            return _mockUnavailableResponse();
+          }
+          final scenario = _decodePayload(
+            () => CockpitMockScenario.fromJson(request.jsonBody),
+          );
+          applier.apply(scenario);
+          return CockpitRemoteSessionEndpointResponse.json(
+            applier.state.toJson(),
+          );
+        case ('POST', '/mock/clear'):
+          final clearer = _mockControllerProvider?.call();
+          if (clearer == null) {
+            return _mockUnavailableResponse();
+          }
+          clearer.clear();
+          return CockpitRemoteSessionEndpointResponse.json(
+            clearer.state.toJson(),
           );
         case ('POST', '/recording/start'):
           final recordingRequest = _decodePayload(
@@ -440,6 +466,15 @@ final class CockpitRemoteSessionEndpointHandler {
     } on ArgumentError catch (error) {
       throw FormatException('$error');
     }
+  }
+
+  /// Mock routes answer 501 when the running app cannot mock traffic, so a
+  /// caller can tell an unsupported target from a transport failure.
+  CockpitRemoteSessionEndpointResponse _mockUnavailableResponse() {
+    return const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+      'error': 'mockUnavailable',
+      'message': 'This session cannot mock network traffic.',
+    }, statusCode: HttpStatus.notImplemented);
   }
 
   /// Recorder routes answer 404 when no recorder is wired (the feature is

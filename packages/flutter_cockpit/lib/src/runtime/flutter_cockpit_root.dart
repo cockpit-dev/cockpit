@@ -1003,6 +1003,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       startRecording: startRecording,
       stopRecording: stopRecording,
       recorderProvider: () => _interactionRecorder,
+      mockControllerProvider: () => FlutterCockpit.binding.mockController,
       startPerformance: startPerformance,
       stopPerformance: stopPerformance,
     );
@@ -1035,6 +1036,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       startRecording: startRecording,
       stopRecording: stopRecording,
       recorderProvider: () => _interactionRecorder,
+      mockControllerProvider: () => FlutterCockpit.binding.mockController,
       startPerformance: startPerformance,
       stopPerformance: stopPerformance,
     );
@@ -1184,6 +1186,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       recordingCapabilities:
           await _recordingCapabilitiesForRemoteSessionHealth(),
       performanceCapture: true,
+      httpMock: FlutterCockpit.binding.mockController != null,
       buildMode: FlutterCockpit.binding.performanceCollector.buildMode,
       snapshot: _snapshotForRemoteSessionHealth(currentRouteName),
       environment: _runtimeEnvironmentForRemoteSessionHealth(),

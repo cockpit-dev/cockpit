@@ -4,6 +4,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../mock/cockpit_mock_controller.dart';
+import '../mock/cockpit_mock_marker.dart';
+import 'cockpit_http_mock_request.dart';
 import 'cockpit_network_entry.dart';
 import 'cockpit_network_endpoint_summary.dart';
 import 'cockpit_network_observer.dart';
@@ -42,6 +45,12 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
   final CockpitNetworkCaptureFilter? captureFilter;
   final CockpitNetworkTickHandler _tickHandler;
   static const CockpitNetworkRedactor _redactor = CockpitNetworkRedactor();
+
+  /// The mock scenario consulted before a request reaches the network.
+  ///
+  /// Null leaves every request to the network; matching is independent of
+  /// [captureFilter], so a filtered request is still mocked.
+  CockpitMockController? mock;
 
   final ListQueue<CockpitNetworkEntry> _entries =
       ListQueue<CockpitNetworkEntry>();
@@ -96,6 +105,7 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
       inFlightCount: _inFlightCount,
       query: query,
       truncated: matchingEntries.length > visibleEntries.length,
+      mock: mock?.state,
     );
   }
 
@@ -318,27 +328,91 @@ final class _CockpitObservedHttpClient implements HttpClient {
 
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) async {
-    if (!observer.captures(method, url)) {
-      return _delegate.openUrl(method, url);
+    final pending = observer.captures(method, url)
+        ? _CockpitPendingNetworkRecord(
+            requestId: observer.nextRequestId(),
+            method: method,
+            uri: url,
+          )
+        : null;
+    if (pending != null) {
+      _captureSafely(() => observer._markRequestStarted(pending));
     }
-    final pending = _CockpitPendingNetworkRecord(
-      requestId: observer.nextRequestId(),
-      method: method,
-      uri: url,
-    );
-    _captureSafely(() => observer._markRequestStarted(pending));
     try {
-      final request = await _delegate.openUrl(method, url);
-      return _CockpitObservedHttpClientRequest(
-        request,
-        observer: observer,
-        pending: pending,
+      final routed = await _routeMock(
+        method,
+        url,
+        pending,
+        const <RedirectInfo>[],
       );
+      final request = routed ?? await _delegate.openUrl(method, url);
+      return pending == null
+          ? request
+          : _CockpitObservedHttpClientRequest(
+              request,
+              observer: observer,
+              pending: pending,
+            );
     } on Object catch (error) {
-      pending.error = error.toString();
-      _captureSafely(() => observer._finish(pending));
+      if (pending != null) {
+        pending.error = error.toString();
+        _captureSafely(() => observer._finish(pending));
+      }
       rethrow;
     }
+  }
+
+  /// The request a mock rule answers, or null when [url] reaches the network.
+  Future<HttpClientRequest?> _routeMock(
+    String method,
+    Uri url,
+    _CockpitPendingNetworkRecord? pending,
+    List<RedirectInfo> redirects,
+  ) async {
+    final controller = observer.mock;
+    if (controller == null) {
+      return null;
+    }
+    final scenario = controller.scenario;
+    if (scenario == null) {
+      return null;
+    }
+    final rule = controller.matchHttp(method, url);
+    if (rule == null) {
+      return null;
+    }
+    final answer = _answerFor(pending, scenario.name);
+    answer?.ruleId = rule.id;
+    if (rule.abort) {
+      if (rule.delayMs > 0) {
+        await Future<void>.delayed(Duration(milliseconds: rule.delayMs));
+      }
+      throw SocketException(
+        'Connection ${rule.delayMs > 0 ? 'timed out' : 'refused'} by mock '
+        'rule "${rule.id}"',
+        port: url.port,
+      );
+    }
+    return CockpitHttpMockRequest(
+      method: method,
+      uri: url,
+      rule: rule,
+      redirects: redirects,
+      open: (hopMethod, hopUri, hops) async =>
+          await _routeMock(hopMethod, hopUri, pending, hops) ??
+          _delegate.openUrl(hopMethod, hopUri),
+      answered: (ruleId) => answer?.ruleId = ruleId,
+    );
+  }
+
+  _CockpitMockAnswer? _answerFor(
+    _CockpitPendingNetworkRecord? pending,
+    String scenario,
+  ) {
+    if (pending == null) {
+      return null;
+    }
+    return pending.mockAnswer ??= _CockpitMockAnswer(scenario);
   }
 
   @override
@@ -641,6 +715,7 @@ final class _CockpitObservedHttpClientRequest implements HttpClientRequest {
           response,
           observer: observer,
           pending: pending,
+          hops: _hops,
           alreadyCompleted: true,
         );
       }
@@ -648,12 +723,21 @@ final class _CockpitObservedHttpClientRequest implements HttpClientRequest {
         response,
         observer: observer,
         pending: pending,
+        hops: _hops,
       );
     } on Object catch (error) {
       pending.error = error.toString();
       _captureSafely(() => observer._finish(pending));
       rethrow;
     }
+  }
+
+  /// Mocked redirect hops a handover to the network passed on.
+  List<RedirectInfo> get _hops {
+    final delegate = _delegate;
+    return delegate is CockpitHttpMockRequest
+        ? delegate.networkRedirects
+        : const <RedirectInfo>[];
   }
 
   @override
@@ -666,12 +750,17 @@ final class _CockpitObservedHttpClientResponse extends Stream<List<int>>
     this._delegate, {
     required this.observer,
     required this.pending,
+    List<RedirectInfo> hops = const <RedirectInfo>[],
     bool alreadyCompleted = false,
-  }) : _completed = alreadyCompleted;
+  }) : _hops = hops,
+       _completed = alreadyCompleted;
 
   final HttpClientResponse _delegate;
   final CockpitHttpNetworkObserver observer;
   final _CockpitPendingNetworkRecord pending;
+
+  /// Redirect hops mocked before the real delegate took over.
+  final List<RedirectInfo> _hops;
   bool _completed;
 
   @override
@@ -699,8 +788,12 @@ final class _CockpitObservedHttpClientResponse extends Stream<List<int>>
   @override
   String get reasonPhrase => _delegate.reasonPhrase;
 
+  /// A mocked redirect that ends on the network comes with its earlier hops,
+  /// because the real response can only list its own.
   @override
-  List<RedirectInfo> get redirects => _delegate.redirects;
+  List<RedirectInfo> get redirects => _hops.isEmpty
+      ? _delegate.redirects
+      : List<RedirectInfo>.unmodifiable(_hops.followedBy(_delegate.redirects));
 
   @override
   int get statusCode => _delegate.statusCode;
@@ -1111,6 +1204,9 @@ final class _CockpitPendingNetworkRecord {
   int receivedWebSocketBytes = 0;
   int _webSocketSequence = 0;
 
+  /// Set as soon as a mock rule matches, so in-flight entries are marked too.
+  _CockpitMockAnswer? mockAnswer;
+
   void captureRequestHeaders(Map<String, String> headers) {
     requestHeaders = headers;
   }
@@ -1278,7 +1374,26 @@ final class _CockpitPendingNetworkRecord {
       error: error == null || !observer.redact
           ? error
           : CockpitHttpNetworkObserver._redactor.text(error!),
+      mock: mockAnswer?.marker,
     );
+  }
+}
+
+/// Which mock rule ended up answering a request.
+///
+/// Redirect hops replace the rule as the request progresses, so the marker is
+/// resolved when the entry is built rather than when the request starts.
+final class _CockpitMockAnswer {
+  _CockpitMockAnswer(this.scenario);
+
+  final String scenario;
+  String? ruleId;
+
+  CockpitMockMarker? get marker {
+    final ruleId = this.ruleId;
+    return ruleId == null
+        ? null
+        : CockpitMockMarker(scenario: scenario, rule: ruleId);
   }
 }
 
