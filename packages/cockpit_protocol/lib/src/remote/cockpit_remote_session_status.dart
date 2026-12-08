@@ -20,6 +20,7 @@ final class CockpitRemoteSessionStatus {
     this.activeRecording,
     this.activePerformance,
     this.performanceCapture = false,
+    this.httpMock = false,
     this.buildMode,
   });
 
@@ -35,6 +36,9 @@ final class CockpitRemoteSessionStatus {
   final CockpitRecordingSession? activeRecording;
   final CockpitPerformanceCaptureSession? activePerformance;
   final bool performanceCapture;
+
+  /// Whether the running application can mock HTTP traffic in session.
+  final bool httpMock;
   final String? buildMode;
 
   /// Encodes this CockpitRemoteSessionStatus as a JSON object.
@@ -52,6 +56,7 @@ final class CockpitRemoteSessionStatus {
     if (activePerformance != null)
       'activePerformance': activePerformance!.toJson(),
     if (performanceCapture) 'performanceCapture': true,
+    if (httpMock) 'httpMock': true,
     if (buildMode != null) 'build': buildMode,
   };
 
@@ -108,6 +113,7 @@ final class CockpitRemoteSessionStatus {
               ),
             ),
       performanceCapture: json['performanceCapture'] as bool? ?? false,
+      httpMock: json['httpMock'] as bool? ?? false,
       buildMode: buildMode as String?,
     );
   }
@@ -128,6 +134,7 @@ final class CockpitRemoteSessionStatus {
             other.activeRecording == activeRecording &&
             other.activePerformance == activePerformance &&
             other.performanceCapture == performanceCapture &&
+            other.httpMock == httpMock &&
             other.buildMode == buildMode;
   }
 
@@ -145,6 +152,7 @@ final class CockpitRemoteSessionStatus {
     activeRecording,
     activePerformance,
     performanceCapture,
+    httpMock,
     buildMode,
   );
 }

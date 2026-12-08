@@ -2,6 +2,7 @@ import 'package:collection/collection.dart';
 
 import 'cockpit_network_entry.dart';
 import 'cockpit_network_endpoint_summary.dart';
+import '../mock/cockpit_mock_state.dart';
 import 'cockpit_network_query.dart';
 
 final class CockpitNetworkSnapshot {
@@ -15,6 +16,7 @@ final class CockpitNetworkSnapshot {
     this.inFlightCount = 0,
     this.query = const CockpitNetworkQuery(),
     this.truncated = false,
+    this.mock,
   });
 
   final int totalEntryCount;
@@ -25,6 +27,11 @@ final class CockpitNetworkSnapshot {
   final int inFlightCount;
   final CockpitNetworkQuery query;
   final bool truncated;
+
+  /// The mock state the entries were captured under.
+  ///
+  /// Null when the runtime cannot mock network traffic at all, as on the web.
+  final CockpitMockState? mock;
 
   static const ListEquality<CockpitNetworkEntry> _entryEquality =
       ListEquality<CockpitNetworkEntry>();
@@ -43,11 +50,13 @@ final class CockpitNetworkSnapshot {
     'inFlightCount': inFlightCount,
     'query': query.toJson(),
     'truncated': truncated,
+    if (mock != null) 'mock': mock!.toJson(),
   };
 
   /// Decodes a CockpitNetworkSnapshot from a JSON object.
   factory CockpitNetworkSnapshot.fromJson(Map<String, Object?> json) {
     final queryJson = json['query'] as Map<Object?, Object?>?;
+    final mockJson = json['mock'] as Map<Object?, Object?>?;
     return CockpitNetworkSnapshot(
       totalEntryCount: json['totalEntryCount'] as int? ?? 0,
       failureCount: json['failureCount'] as int? ?? 0,
@@ -72,6 +81,9 @@ final class CockpitNetworkSnapshot {
           ? const CockpitNetworkQuery()
           : CockpitNetworkQuery.fromJson(Map<String, Object?>.from(queryJson)),
       truncated: json['truncated'] as bool? ?? false,
+      mock: mockJson == null
+          ? null
+          : CockpitMockState.fromJson(Map<String, Object?>.from(mockJson)),
     );
   }
 
@@ -89,7 +101,8 @@ final class CockpitNetworkSnapshot {
             other.capturedEntryCount == capturedEntryCount &&
             other.inFlightCount == inFlightCount &&
             other.query == query &&
-            other.truncated == truncated;
+            other.truncated == truncated &&
+            other.mock == mock;
   }
 
   @override
@@ -102,5 +115,6 @@ final class CockpitNetworkSnapshot {
     inFlightCount,
     query,
     truncated,
+    mock,
   );
 }

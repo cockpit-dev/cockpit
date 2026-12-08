@@ -1,5 +1,6 @@
 import 'package:collection/collection.dart';
 
+import '../mock/cockpit_mock_marker.dart';
 import 'cockpit_web_socket_activity.dart';
 
 enum CockpitNetworkProtocol { http, webSocket }
@@ -38,6 +39,7 @@ final class CockpitNetworkEntry {
     this.responseBodyTruncated = false,
     this.webSocket,
     this.error,
+    this.mock,
   });
 
   final String requestId;
@@ -59,6 +61,9 @@ final class CockpitNetworkEntry {
   final bool responseBodyTruncated;
   final CockpitWebSocketActivity? webSocket;
   final String? error;
+
+  /// Set when a mock scenario answered the request instead of the network.
+  final CockpitMockMarker? mock;
 
   bool get isFailure =>
       state == CockpitNetworkState.failed ||
@@ -101,6 +106,7 @@ final class CockpitNetworkEntry {
     'responseBodyTruncated': responseBodyTruncated,
     if (webSocket != null) 'webSocket': webSocket!.toJson(),
     if (error != null) 'error': error,
+    if (mock != null) 'mock': mock!.toJson(),
   };
 
   /// Decodes a CockpitNetworkEntry from a JSON object.
@@ -143,6 +149,11 @@ final class CockpitNetworkEntry {
               ),
             ),
       error: json['error'] as String?,
+      mock: json['mock'] == null
+          ? null
+          : CockpitMockMarker.fromJson(
+              Map<String, Object?>.from(json['mock']! as Map<Object?, Object?>),
+            ),
     );
   }
 
@@ -168,7 +179,8 @@ final class CockpitNetworkEntry {
             other.requestBodyTruncated == requestBodyTruncated &&
             other.responseBodyTruncated == responseBodyTruncated &&
             other.webSocket == webSocket &&
-            other.error == error;
+            other.error == error &&
+            other.mock == mock;
   }
 
   @override
@@ -192,5 +204,6 @@ final class CockpitNetworkEntry {
     responseBodyTruncated,
     webSocket,
     error,
+    mock,
   );
 }
