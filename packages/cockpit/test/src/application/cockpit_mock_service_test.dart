@@ -34,11 +34,13 @@ void main() {
     Uri? baseUri;
     CockpitMockScenario? captured;
     Duration? timeout;
+    bool? persisted;
     final service = CockpitMockService(
-      apply: (uri, scenario, requestTimeout) async {
+      apply: (uri, scenario, requestTimeout, {bool persist = true}) async {
         baseUri = uri;
         captured = scenario;
         timeout = requestTimeout;
+        persisted = persist;
         return _result(true, scenario: scenario.name);
       },
     );
@@ -54,6 +56,8 @@ void main() {
     expect(baseUri, Uri.parse('http://127.0.0.1:43123'));
     expect(captured, _scenario);
     expect(timeout, const Duration(seconds: 45));
+    // Recorded unless asked otherwise, so a restart finds the scenario again.
+    expect(persisted, isTrue);
     expect(result.toJson(), {
       'changed': true,
       'scenario': 'relay-degraded',
@@ -61,11 +65,43 @@ void main() {
     });
   });
 
+  test('a transient change asks the application not to record it', () async {
+    final persisted = <bool>[];
+    final service = CockpitMockService(
+      apply: (_, scenario, _, {bool persist = true}) async {
+        persisted.add(persist);
+        return _result(true, scenario: scenario.name);
+      },
+      clear: (_, _, {bool persist = true}) async {
+        persisted.add(persist);
+        return _result(true);
+      },
+    );
+
+    await service.apply(
+      CockpitMockApplyRequest(
+        app: _app,
+        scenario: _scenario,
+        timeout: const Duration(seconds: 45),
+        persist: false,
+      ),
+    );
+    await service.clear(
+      CockpitMockClearRequest(
+        app: _app,
+        timeout: const Duration(seconds: 45),
+        persist: false,
+      ),
+    );
+
+    expect(persisted, <bool>[false, false]);
+  });
+
   test('clears through the owned app endpoint', () async {
     Uri? baseUri;
     Duration? timeout;
     final service = CockpitMockService(
-      clear: (uri, requestTimeout) async {
+      clear: (uri, requestTimeout, {bool persist = true}) async {
         baseUri = uri;
         timeout = requestTimeout;
         return _result(false);
@@ -86,12 +122,12 @@ void main() {
     final order = <String>[];
     final release = Completer<void>();
     final service = CockpitMockService(
-      apply: (_, scenario, _) async {
+      apply: (_, scenario, _, {bool persist = true}) async {
         order.add('apply ${scenario.name}');
         await release.future;
         return _result(true, scenario: scenario.name);
       },
-      clear: (_, _) async {
+      clear: (_, _, {bool persist = true}) async {
         order.add('clear');
         return _result(true, scenario: 'relay-degraded');
       },

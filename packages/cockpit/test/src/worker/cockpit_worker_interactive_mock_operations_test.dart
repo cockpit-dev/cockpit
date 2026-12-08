@@ -4,10 +4,13 @@ import 'dart:io';
 import 'package:cockpit/src/application/cockpit_app_handle.dart';
 import 'package:cockpit/src/application/cockpit_app_temp_store.dart';
 import 'package:cockpit/src/application/cockpit_application_service_exception.dart';
+import 'package:cockpit/src/application/cockpit_read_network_service.dart';
+import 'package:cockpit/src/application/cockpit_session_registry.dart';
 import 'package:cockpit/src/foundation/cockpit_locked_json_store.dart';
 import 'package:cockpit/src/foundation/cockpit_permissions.dart';
 import 'package:cockpit/src/session/cockpit_remote_session_handle.dart';
 import 'package:cockpit/src/worker/cockpit_json_rpc_peer.dart';
+import 'package:cockpit/src/worker/cockpit_mock_declaration_store.dart';
 import 'package:cockpit/src/worker/cockpit_worker_application_support.dart';
 import 'package:cockpit/src/worker/cockpit_worker_artifact_retainer.dart';
 import 'package:cockpit/src/worker/cockpit_worker_development_session_runtime.dart';
@@ -199,24 +202,95 @@ void main() {
       ),
     );
   });
+
+  test('a change is declared for the next launch of the target', () async {
+    final harness = await _Harness.create();
+    addTearDown(harness.dispose);
+
+    await harness.apply('relay-degraded');
+    expect(await harness.declaredName(), 'relay-degraded');
+    expect(harness.app.uris, <String>['/mock/apply']);
+    // What is in effect needs no pointer to what the next launch starts with.
+    expect((await harness.readNetwork())['declaredMock'], isNull);
+
+    await harness.clear();
+    expect(await harness.declaredName(), isNull);
+    expect(harness.app.uris.last, '/mock/clear');
+  });
+
+  test('a transient change leaves the declaration alone', () async {
+    final harness = await _Harness.create();
+    addTearDown(harness.dispose);
+    await harness.apply('relay-degraded');
+
+    await harness.apply('checkout-error', persist: false);
+
+    expect(await harness.declaredName(), 'relay-degraded');
+    expect(harness.app.uris.last, '/mock/apply?persist=false');
+    // The next launch starts from the declaration, not from what is in effect.
+    final network = await harness.readNetwork();
+    expect(network['declaredMock'], 'relay-degraded');
+    expect(network['mock'], const <String, Object?>{
+      'scenario': 'checkout-error',
+      'http': <Object?>[
+        <String, Object?>{'id': 'cart', 'hits': 0},
+      ],
+    });
+
+    await harness.clear(persist: false);
+    expect(await harness.declaredName(), 'relay-degraded');
+    expect(harness.app.uris.last, '/mock/clear?persist=false');
+    final cleared = await harness.readNetwork();
+    expect(cleared['declaredMock'], 'relay-degraded');
+    expect(cleared['mock'], const <String, Object?>{'http': <Object?>[]});
+  });
+
+  test('persist must be a boolean, and is asked for before dialing', () async {
+    final harness = await _Harness.create();
+    addTearDown(harness.dispose);
+
+    for (final (kind, input) in const <(String, Map<String, Object?>)>[
+      ('mock.apply', <String, Object?>{'scenario': 'x'}),
+      ('mock.clear', <String, Object?>{}),
+    ]) {
+      for (final persist in <Object?>['false', 0]) {
+        await expectLater(
+          harness.run(kind, <String, Object?>{
+            'sessionId': harness.sessionId,
+            ...input,
+            'persist': persist,
+          }),
+          throwsFormatException,
+          reason: '$kind persist=$persist',
+        );
+      }
+    }
+    expect(harness.app.requestCount, 0);
+  });
 }
 
 final class _Harness {
   _Harness._(
     this._temporary,
     this.app,
+    this._registry,
+    this.declarations,
     this._adapters,
     this._context,
     this._grants,
     this.sessionId,
+    this.targetId,
   );
 
   final Directory _temporary;
   final _FakeMockApp app;
+  final CockpitWorkerRuntimeRegistry _registry;
+  final CockpitMockDeclarationStore declarations;
   final List<CockpitWorkspaceOperationAdapter> _adapters;
   final CockpitWorkspaceOperationContext _context;
   final List<CockpitWorkerResourceGrant> _grants;
   final String sessionId;
+  final String targetId;
 
   static Future<_Harness> create() async {
     final temporary = await Directory.systemTemp.createTemp(
@@ -269,6 +343,7 @@ final class _Harness {
       registry: registry,
       artifactRetainer: artifactRetainer,
     );
+    final declarations = CockpitMockDeclarationStore.memory();
     final operations = CockpitWorkerInteractiveOperations(
       workspaceId: 'workspaceA',
       workspaceRoot: workspaceRoot,
@@ -289,12 +364,31 @@ final class _Harness {
       producerRoot: p.join(stateRoot, 'producer'),
       targets: registry,
       processManager: CockpitWorkerProcessManager(),
+      mockDeclarations: declarations,
+      readNetworkService: CockpitReadNetworkService(
+        registry: CockpitSessionRegistry(),
+        // The fake app serves the mock routes only: its snapshot answers
+        // with the scenario it was last given.
+        readSnapshot: (baseUri, options) async => CockpitRemoteSnapshotResponse(
+          snapshot: CockpitSnapshot(
+            routeName: '/home',
+            network: CockpitNetworkSnapshot(
+              totalEntryCount: 0,
+              failureCount: 0,
+              entries: const <CockpitNetworkEntry>[],
+              mock: app.mockState,
+            ),
+          ),
+        ),
+      ),
     );
     final binding = await registry.requireSession(sessionId);
     final now = DateTime.now().toUtc();
     return _Harness._(
       temporary,
       app,
+      registry,
+      declarations,
       CockpitWorkspaceApplicationAdapters(
         workspaceId: 'workspaceA',
         backend: _InteractiveBackend(operations, sanitizer),
@@ -321,7 +415,38 @@ final class _Harness {
         ),
       ],
       sessionId,
+      targetId,
     );
+  }
+
+  /// Applies the one-rule scenario [name].
+  Future<Map<String, Object?>> apply(String name, {bool persist = true}) =>
+      run('mock.apply', <String, Object?>{
+        'sessionId': sessionId,
+        'scenario': name,
+        'http': <Object?>[
+          <String, Object?>{'id': 'cart', 'path': '/api/cart*'},
+        ],
+        'persist': persist,
+      });
+
+  Future<Map<String, Object?>> clear({bool persist = true}) => run(
+    'mock.clear',
+    <String, Object?>{'sessionId': sessionId, 'persist': persist},
+  );
+
+  Future<Map<String, Object?>> readNetwork() =>
+      run('network.read', <String, Object?>{'sessionId': sessionId});
+
+  /// The name of the scenario the next launch of the target starts with.
+  Future<String?> declaredName() async {
+    final target = await _registry.requireTarget(
+      workspaceId: 'workspaceA',
+      targetId: targetId,
+    );
+    return (await declarations.scenarioOf(
+      cockpitMockDeclarationKey(target.registration),
+    ))?.name;
   }
 
   /// Runs one operation the way the worker does: the adapter prepares it and
@@ -378,12 +503,26 @@ final class _FakeMockApp {
 
   final HttpServer _server;
   final List<String> requests = <String>[];
+  final List<String> uris = <String>[];
   final List<Map<String, Object?>> applyBodies = <Map<String, Object?>>[];
   Map<String, Object?>? _scenario;
   int requestCount = 0;
 
   /// Answers every mock route with 501, like an app that cannot mock.
   bool unavailable = false;
+
+  /// The mock state the app reports in its snapshot.
+  CockpitMockState get mockState => CockpitMockState(
+    scenario: _scenario?['scenario'] as String?,
+    http: <CockpitMockRuleState>[
+      for (final rule
+          in _scenario?['http'] as List<Object?>? ?? const <Object?>[])
+        CockpitMockRuleState(
+          id: (rule as Map<Object?, Object?>)['id']! as String,
+          hits: 0,
+        ),
+    ],
+  );
 
   Uri get endpoint => Uri.parse('http://127.0.0.1:${_server.port}');
 
@@ -399,6 +538,7 @@ final class _FakeMockApp {
   Future<void> _handle(HttpRequest request) async {
     requestCount++;
     requests.add('${request.method} ${request.uri.path}');
+    uris.add(request.uri.toString());
     request.response.headers.contentType = ContentType.json;
     if (unavailable) {
       request.response.statusCode = HttpStatus.notImplemented;

@@ -1,13 +1,19 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:cockpit/src/application/cockpit_app_handle.dart';
 import 'package:cockpit/src/application/cockpit_app_temp_store.dart';
+import 'package:cockpit/src/application/cockpit_application_service_exception.dart';
 import 'package:cockpit/src/application/cockpit_launch_target_service.dart';
+import 'package:cockpit/src/development/cockpit_development_session_machine_launcher.dart';
+import 'package:cockpit/src/development/cockpit_flutter_run_machine_client.dart';
 import 'package:cockpit/src/foundation/cockpit_locked_json_store.dart';
 import 'package:cockpit/src/foundation/cockpit_permissions.dart';
 import 'package:cockpit/src/targets/cockpit_target_handle.dart';
 import 'package:cockpit/src/test/cockpit_test_safety_policy.dart';
 import 'package:cockpit/src/worker/cockpit_json_rpc_peer.dart';
+import 'package:cockpit/src/worker/cockpit_mock_declaration_store.dart';
 import 'package:cockpit/src/worker/cockpit_worker_application_support.dart';
 import 'package:cockpit/src/worker/cockpit_worker_artifact_retainer.dart';
 import 'package:cockpit/src/worker/cockpit_worker_development_session_runtime.dart';
@@ -79,6 +85,67 @@ void main() {
     expect(harness.capturedLaunch!.authenticationEnabled, isTrue);
     expect(harness.capturedLaunch!.authToken, 'wire-dev-auth-token');
   });
+
+  test('a development launch hands the application the scenario declared for '
+      'its target', () async {
+    // The defines each launch gave `flutter run` through its dart define
+    // file, null when it gave none.
+    final defineFiles = <Map<String, Object?>?>[];
+    final harness = await _Harness.create(
+      machineClientStarter:
+          ({
+            required projectDir,
+            required target,
+            required deviceId,
+            flavor,
+            flutterCommand,
+            extraArgs = const <String>[],
+            environment,
+          }) async {
+            final argument = extraArgs.singleWhere(
+              (argument) => argument.startsWith('--dart-define-from-file='),
+              orElse: () => '',
+            );
+            defineFiles.add(
+              argument.isEmpty
+                  ? null
+                  : (jsonDecode(
+                              await File(
+                                argument.substring(
+                                  '--dart-define-from-file='.length,
+                                ),
+                              ).readAsString(),
+                            )
+                            as Map<Object?, Object?>)
+                        .cast<String, Object?>(),
+            );
+            return _exitingMachineClient();
+          },
+    );
+    addTearDown(harness.dispose);
+    const scenario = CockpitMockScenario(name: 'relay-degraded');
+    Future<void> launch() => expectLater(
+      harness.execute('session.development.launch', const <String, Object?>{}),
+      throwsA(
+        isA<CockpitApplicationServiceException>().having(
+          (error) => error.code,
+          'code',
+          'flutterLaunchFailed',
+        ),
+      ),
+    );
+
+    await launch();
+    await harness.declare(scenario);
+    await launch();
+
+    expect(defineFiles, <Object?>[
+      null,
+      <String, Object?>{
+        cockpitMockScenarioDartDefineName: scenario.toJsonText(),
+      },
+    ]);
+  });
 }
 
 Future<void> _executeLaunch(String kind, Map<String, Object?> auth) async {
@@ -97,6 +164,7 @@ final class _Harness {
     this.operations,
     this.targetId,
     this.deviceResourceId,
+    this._mockDeclarations,
     this._captureLaunch,
   );
 
@@ -108,16 +176,36 @@ final class _Harness {
   final CockpitWorkerLifecycleOperations operations;
   final String targetId;
   final String deviceResourceId;
+  final CockpitMockDeclarationStore _mockDeclarations;
   final CockpitLaunchTargetRequest? Function() _captureLaunch;
 
   CockpitLaunchTargetRequest? get capturedLaunch => _captureLaunch();
 
-  static Future<_Harness> create() async {
+  /// Declares [scenario] as what the next launch of the target starts with.
+  Future<void> declare(CockpitMockScenario scenario) async {
+    final target = await _registry.requireTarget(
+      workspaceId: 'workspace-1',
+      targetId: targetId,
+    );
+    await _mockDeclarations.declare(
+      cockpitMockDeclarationKey(target.registration),
+      scenario,
+    );
+  }
+
+  static Future<_Harness> create({
+    CockpitDevelopmentMachineClientStarter? machineClientStarter,
+  }) async {
     final root = await Directory.systemTemp.createTemp('cockpit-launch-auth-');
     final workspaceRoot = await root.resolveSymbolicLinks();
     final stateRoot = p.join(workspaceRoot, 'state');
     final producerRoot = p.join(stateRoot, 'producer');
     await Directory(producerRoot).create(recursive: true);
+    // What a development launch of the target starts.
+    await Directory(p.join(workspaceRoot, 'lib')).create();
+    await File(
+      p.join(workspaceRoot, 'lib', 'main.dart'),
+    ).writeAsString('void main() {}');
 
     final registry = CockpitWorkerRuntimeRegistry(
       workspaceId: 'workspace-1',
@@ -144,6 +232,7 @@ final class _Harness {
       permissionHardener: const _NoopPermissionHardener(),
     );
     CockpitLaunchTargetRequest? capturedLaunch;
+    final mockDeclarations = CockpitMockDeclarationStore.memory();
     final now = DateTime.now().toUtc();
     final operations = CockpitWorkerLifecycleOperations(
       workspaceId: 'workspace-1',
@@ -152,6 +241,12 @@ final class _Harness {
       portHandoff: const _ImmediatePortHandoff(57331),
       developmentRuntime: CockpitWorkerDevelopmentSessionRuntime(
         appTempStore: appTempStore,
+        machineLauncher: machineClientStarter == null
+            ? null
+            : CockpitDevelopmentSessionMachineLauncher(
+                machineClientStarter: machineClientStarter,
+              ),
+        flutterVersionReader: (_) async => '3.44.0',
       ),
       appTempStore: appTempStore,
       launchTargetService: CockpitLaunchTargetService(
@@ -174,6 +269,7 @@ final class _Harness {
         },
       ),
       sensitiveValueRegistrar: (_) {},
+      mockDeclarations: mockDeclarations,
     );
     return _Harness._(
       root,
@@ -184,6 +280,7 @@ final class _Harness {
       operations,
       targetId,
       deviceResourceId,
+      mockDeclarations,
       () => capturedLaunch,
     );
   }
@@ -252,6 +349,27 @@ final class _ImmediatePortHandoff implements CockpitWorkerForwardedPortHandoff {
     required DateTime deadline,
     required Future<T> Function(int port) launch,
   }) => launch(port);
+}
+
+/// A machine client whose process exits as soon as it is started.
+CockpitFlutterRunMachineClient _exitingMachineClient() {
+  final stdoutController = StreamController<String>();
+  final stderrController = StreamController<String>();
+  final exitCode = Completer<int>();
+  final machineClient = CockpitFlutterRunMachineClient(
+    stdoutLines: stdoutController.stream,
+    stderrLines: stderrController.stream,
+    exitCode: exitCode.future,
+    requestWriter: (_) async {},
+  );
+  addTearDown(() async {
+    await stdoutController.close();
+    await stderrController.close();
+    if (!exitCode.isCompleted) exitCode.complete(0);
+    await machineClient.dispose(terminateProcess: false);
+  });
+  scheduleMicrotask(() => exitCode.complete(1));
+  return machineClient;
 }
 
 final class _NoopPermissionHardener implements CockpitPermissionHardener {

@@ -1793,6 +1793,37 @@ void main() {
     ]);
   });
 
+  test('a transient change asks the application not to record it', () async {
+    final seen = <String>[];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      await request.drain<void>();
+      seen.add('${request.method} ${request.uri}');
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode(const <String, Object?>{
+          'changed': true,
+          'http': <Object?>[],
+        }),
+      );
+      await request.response.close();
+    });
+
+    final client = CockpitRemoteSessionClient(
+      baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+    );
+    const scenario = CockpitMockScenario(name: 'relay-degraded');
+
+    await client.applyMock(scenario, persist: false);
+    await client.clearMock(persist: false);
+
+    expect(seen, <String>[
+      'POST /mock/apply?persist=false',
+      'POST /mock/clear?persist=false',
+    ]);
+  });
+
   test('remote session client reports a session that cannot mock', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() async => server.close(force: true));

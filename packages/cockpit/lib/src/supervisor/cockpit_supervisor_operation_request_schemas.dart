@@ -667,6 +667,7 @@ final Map<String, Map<String, Object?>> _applicationRequestSchemas =
         properties: <String, Object?>{
           'scenario': _mockScenarioName,
           'http': _array(_mockHttpRule, maximum: cockpitMockRuleMaximumCount),
+          'persist': _boolean,
         },
         required: const <String>['scenario'],
         precision: 'structural',
@@ -685,7 +686,9 @@ final Map<String, Map<String, Object?>> _applicationRequestSchemas =
           },
         ],
       ),
-      'mock.clear': _sessionRequest(),
+      'mock.clear': _sessionRequest(
+        properties: <String, Object?>{'persist': _boolean},
+      ),
       'recording.start': _sessionRequest(
         properties: <String, Object?>{'recording': _recordingRequest},
         precision: 'structural',

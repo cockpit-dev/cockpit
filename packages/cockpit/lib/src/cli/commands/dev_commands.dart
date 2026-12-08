@@ -463,7 +463,14 @@ CockpitLeafCommand _mock(
     cockpitAddDevSessionOption(parser);
     parser
       ..addOption('file', help: 'Mock scenario file as YAML, JSON, or LON.')
-      ..addOption('input', help: 'Mock scenario as LON, JSON, or YAML.');
+      ..addOption('input', help: 'Mock scenario as LON, JSON, or YAML.')
+      ..addFlag(
+        'transient',
+        negatable: false,
+        help:
+            'Keep the change to this run of the app. Without it the change '
+            'is also what the next launch of the target starts with.',
+      );
   },
   action: (arguments) async {
     if (arguments.rest.length > 1) {
@@ -478,19 +485,29 @@ CockpitLeafCommand _mock(
     final file = arguments.option('file');
     final input = arguments.option('input');
     final sessionReference = arguments.option('session');
+    final persist = !arguments.flag('transient');
     final service = CockpitDevMockService(runtime, dev);
     if (action == 'clear') {
       if (file != null || input != null) {
         throw const FormatException('dev mock clear takes no scenario.');
       }
-      return service.clear(sessionReference: sessionReference);
+      return service.clear(
+        sessionReference: sessionReference,
+        persist: persist,
+      );
     }
     if (file == null && input == null) {
+      if (!persist) {
+        throw const FormatException(
+          'dev mock --transient changes nothing without a scenario or `clear`.',
+        );
+      }
       return service.status(sessionReference: sessionReference);
     }
     return service.apply(
       service.scenario(file, input),
       sessionReference: sessionReference,
+      persist: persist,
     );
   },
 );

@@ -8,6 +8,7 @@ import '../session/cockpit_session_controller.dart';
 import 'cockpit_discovery_policy.dart';
 import 'cockpit_diagnostics_config.dart';
 import 'flutter_cockpit_configuration.dart';
+import 'flutter_cockpit_mock_restart_configuration.dart';
 import 'cockpit_interaction_policy.dart';
 import 'cockpit_runtime_observer.dart';
 import 'cockpit_runtime_observer_configuration.dart';
@@ -37,6 +38,7 @@ final class FlutterCockpitConfig {
     this.discoveryPolicy = const CockpitDiscoveryPolicy(),
     this.diagnostics = const CockpitDiagnosticsConfig(),
     this.recorder = const FlutterCockpitRecorderConfig(),
+    this.mockRestart = const FlutterCockpitMockRestartConfiguration(),
   });
 
   const FlutterCockpitConfig.production({
@@ -59,6 +61,7 @@ final class FlutterCockpitConfig {
     this.discoveryPolicy = const CockpitDiscoveryPolicy(),
     this.diagnostics = const CockpitDiagnosticsConfig(),
     this.recorder = const FlutterCockpitRecorderConfig(),
+    this.mockRestart = const FlutterCockpitMockRestartConfiguration(),
   });
 
   factory FlutterCockpitConfig.fromRuntimeConfiguration(
@@ -83,6 +86,7 @@ final class FlutterCockpitConfig {
       discoveryPolicy: configuration.discoveryPolicy,
       diagnostics: configuration.diagnostics,
       recorder: configuration.recorder,
+      mockRestart: configuration.mockRestart,
     );
   }
 
@@ -104,6 +108,7 @@ final class FlutterCockpitConfig {
   final CockpitDiscoveryPolicy discoveryPolicy;
   final CockpitDiagnosticsConfig diagnostics;
   final FlutterCockpitRecorderConfig recorder;
+  final FlutterCockpitMockRestartConfiguration mockRestart;
 
   FlutterCockpitConfiguration toRuntimeConfiguration() {
     return FlutterCockpitConfiguration(
@@ -125,6 +130,7 @@ final class FlutterCockpitConfig {
       discoveryPolicy: discoveryPolicy,
       diagnostics: diagnostics,
       recorder: recorder,
+      mockRestart: mockRestart,
     );
   }
 
@@ -147,6 +153,7 @@ final class FlutterCockpitConfig {
     CockpitDiscoveryPolicy? discoveryPolicy,
     CockpitDiagnosticsConfig? diagnostics,
     FlutterCockpitRecorderConfig? recorder,
+    FlutterCockpitMockRestartConfiguration? mockRestart,
   }) {
     return FlutterCockpitConfig(
       initialRouteName: initialRouteName ?? this.initialRouteName,
@@ -170,6 +177,7 @@ final class FlutterCockpitConfig {
       discoveryPolicy: discoveryPolicy ?? this.discoveryPolicy,
       diagnostics: diagnostics ?? this.diagnostics,
       recorder: recorder ?? this.recorder,
+      mockRestart: mockRestart ?? this.mockRestart,
     );
   }
 
@@ -195,7 +203,8 @@ final class FlutterCockpitConfig {
             other.interactionPolicy == interactionPolicy &&
             other.discoveryPolicy == discoveryPolicy &&
             other.diagnostics == diagnostics &&
-            other.recorder == recorder;
+            other.recorder == recorder &&
+            other.mockRestart == mockRestart;
   }
 
   @override
@@ -218,6 +227,7 @@ final class FlutterCockpitConfig {
     discoveryPolicy,
     diagnostics,
     recorder,
+    mockRestart,
   );
 }
 

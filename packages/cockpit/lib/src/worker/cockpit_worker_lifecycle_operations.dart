@@ -20,6 +20,7 @@ import '../session/cockpit_flutter_launch_configuration.dart';
 import '../system_control/cockpit_system_control_action_service.dart';
 import '../system_control/cockpit_system_control_service.dart';
 import '../targets/cockpit_target_handle.dart';
+import 'cockpit_mock_declaration_store.dart';
 import 'cockpit_worker_application_support.dart';
 import 'cockpit_worker_development_session_runtime.dart';
 import 'cockpit_worker_forwarded_port_handoff.dart';
@@ -47,8 +48,11 @@ final class CockpitWorkerLifecycleOperations {
     CockpitSystemControlActionService? systemActionService,
     void Function(String value)? sensitiveValueRegistrar,
     void Function(String message)? diagnosticLogger,
+    CockpitMockDeclarationStore? mockDeclarations,
   }) : _registry = registry,
        _targets = targets,
+       _mockDeclarations =
+           mockDeclarations ?? CockpitMockDeclarationStore.memory(),
        _portHandoff = portHandoff,
        _developmentRuntime = developmentRuntime,
        _launchApp =
@@ -104,6 +108,7 @@ final class CockpitWorkerLifecycleOperations {
   final String workspaceId;
   final CockpitWorkerRuntimeRegistry _registry;
   final CockpitWorkerTargetResolver _targets;
+  final CockpitMockDeclarationStore _mockDeclarations;
   final CockpitWorkerForwardedPortHandoff _portHandoff;
   final CockpitWorkerDevelopmentSessionRuntime _developmentRuntime;
   final CockpitLaunchAppService _launchApp;
@@ -1028,7 +1033,8 @@ final class CockpitWorkerLifecycleOperations {
         deadline: context.deadline,
         launch: (port) => runWorkerApplicationOperation(
           context: context,
-          operation: () => _developmentRuntime.launch(
+          // The launch starts from the scenario declared for this target.
+          operation: () async => _developmentRuntime.launch(
             CockpitLaunchDevelopmentSessionRequest(
               projectDir: target.projectDir,
               target: target.launchEntrypoint,
@@ -1041,6 +1047,9 @@ final class CockpitWorkerLifecycleOperations {
               authenticationEnabled: authenticationEnabled,
               authToken: authToken,
               launchConfiguration: launchConfiguration,
+              mockScenario: await _mockDeclarations.scenarioOf(
+                cockpitMockDeclarationKey(target.registration),
+              ),
             ),
           ),
         ),

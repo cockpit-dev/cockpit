@@ -122,6 +122,10 @@ void main() {
       containsPair('message', contains('at most one argument')),
     );
     expect(
+      await failure(const <String>['--transient']),
+      containsPair('message', contains('changes nothing')),
+    );
+    expect(
       await failure(const <String>['--input', '- not an object']),
       containsPair('message', contains('must be an object')),
     );
@@ -254,6 +258,84 @@ http:
     expect(applied, <String, Object?>{
       'sessionId': 'session-old',
       'scenario': 'idle',
+    });
+  });
+
+  test(
+    'dev mock keeps a change for the next launch unless told not to',
+    () async {
+      final inputs = <Map<String, Object?>?>[];
+      final dev = CockpitDevRuntime(
+        runtime,
+        operationInvoker: (_, kind, input) async {
+          if (kind == 'session.development.get') return _ready(kind);
+          inputs.add(input);
+          return _result(
+            kind,
+            output: const <String, Object?>{
+              'changed': true,
+              'http': <Object?>[],
+            },
+          );
+        },
+      );
+      final service = CockpitDevMockService(runtime, dev);
+      final idle = service.scenario(null, '{scenario: idle}');
+
+      await service.apply(idle, sessionReference: session.handleId);
+      await service.clear(sessionReference: session.handleId);
+      await service.apply(
+        idle,
+        sessionReference: session.handleId,
+        persist: false,
+      );
+      await service.clear(sessionReference: session.handleId, persist: false);
+
+      expect(inputs, <Object?>[
+        <String, Object?>{'sessionId': 'session-old', 'scenario': 'idle'},
+        <String, Object?>{'sessionId': 'session-old'},
+        <String, Object?>{
+          'sessionId': 'session-old',
+          'scenario': 'idle',
+          'persist': false,
+        },
+        <String, Object?>{'sessionId': 'session-old', 'persist': false},
+      ]);
+    },
+  );
+
+  test('dev mock names the scenario the next launch starts from while it is '
+      'another', () async {
+    final dev = CockpitDevRuntime(
+      runtime,
+      operationInvoker: (_, kind, _) async => _result(
+        kind,
+        output: const <String, Object?>{
+          'available': true,
+          'mock': <String, Object?>{
+            'scenario': 'checkout-error',
+            'http': <Object?>[],
+          },
+          'declaredMock': 'relay-degraded',
+        },
+      ),
+    );
+
+    expect(
+      await CockpitDevMockService(
+        runtime,
+        dev,
+      ).status(sessionReference: session.handleId),
+      cockpitSuccessExitCode,
+    );
+
+    final output = lon.decode(stdout.toString())! as Map<Object?, Object?>;
+    expect(output, <String, Object?>{
+      'available': true,
+      'scenario': 'checkout-error',
+      'declaredMock': 'relay-degraded',
+      'scenarios': <Object?>[],
+      'session': 1,
     });
   });
 

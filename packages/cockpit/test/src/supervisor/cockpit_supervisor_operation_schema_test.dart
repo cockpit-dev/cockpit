@@ -640,9 +640,34 @@ void main() {
       isFalse,
     );
 
-    final clear = definition('mock.clear.request');
-    expect(clear['properties'], {'sessionId': anything});
-    expect(clear['required'], const <String>['sessionId']);
+    // A change outlives the session unless it is asked to be transient.
+    expect(
+      apply.validate(<String, Object?>{...valid, 'persist': false}).isValid,
+      isTrue,
+    );
+    expect(
+      apply.validate(<String, Object?>{...valid, 'persist': 'false'}).isValid,
+      isFalse,
+    );
+
+    final clear = JsonSchema.create(definition('mock.clear.request'));
+    for (final input in const <Map<String, Object?>>[
+      <String, Object?>{'sessionId': 'session-1'},
+      <String, Object?>{'sessionId': 'session-1', 'persist': true},
+      <String, Object?>{'sessionId': 'session-1', 'persist': false},
+    ]) {
+      expect(clear.validate(input).isValid, isTrue, reason: '$input');
+    }
+    expect(
+      clear.validate(<String, Object?>{
+        'sessionId': 'session-1',
+        'persist': 0,
+      }).isValid,
+      isFalse,
+    );
+    expect(definition('mock.clear.request')['required'], const <String>[
+      'sessionId',
+    ]);
 
     // The result is flat: what changed, then the state now in effect.
     expect(

@@ -45,23 +45,34 @@ final class CockpitDevMockService {
   }
 
   /// Makes [scenario] answer the session's HTTP traffic.
+  ///
+  /// The change is what the next launch of the target starts with, unless
+  /// [persist] is false, which keeps it to this run of the application.
   Future<int> apply(
     CockpitMockScenario scenario, {
     required String? sessionReference,
+    bool persist = true,
   }) => _change(
     sessionReference,
     kind: 'mock.apply',
-    input: scenario.toJson(),
+    input: <String, Object?>{
+      ...scenario.toJson(),
+      if (!persist) 'persist': false,
+    },
     changed: 'applied',
   );
 
   /// Lets the session reach the real network again.
-  Future<int> clear({required String? sessionReference}) => _change(
-    sessionReference,
-    kind: 'mock.clear',
-    input: const <String, Object?>{},
-    changed: 'cleared',
-  );
+  ///
+  /// Like [apply], the change is kept for the next launch unless [persist] is
+  /// false.
+  Future<int> clear({required String? sessionReference, bool persist = true}) =>
+      _change(
+        sessionReference,
+        kind: 'mock.clear',
+        input: <String, Object?>{if (!persist) 'persist': false},
+        changed: 'cleared',
+      );
 
   /// Reports whether the session can mock, what it is mocking, and which
   /// scenario files `cockpit/mocks/` offers.
@@ -88,6 +99,7 @@ final class CockpitDevMockService {
     }
     final mock = network.output?['mock'];
     final state = mock is Map<Object?, Object?> ? mock : null;
+    final declared = network.output?['declaredMock'];
     final scenarios = await _scenarios(read.session);
     final applicable = scenarios
         .where((scenario) => scenario['name'] != null)
@@ -99,6 +111,9 @@ final class CockpitDevMockService {
       state: <String, Object?>{
         'available': state != null,
         if (state != null) ...Map<String, Object?>.from(state),
+        // Only reported while the next launch would start from another
+        // scenario than the one in effect.
+        if (declared is String) 'declaredMock': declared,
         'scenarios': scenarios,
       },
       changed: read.changed,

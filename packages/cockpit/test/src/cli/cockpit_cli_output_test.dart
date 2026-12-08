@@ -705,6 +705,18 @@ void main() {
     expect(active, containsPair('mock', 'relay-degraded'));
     // Rule hits belong to `dev mock`; a status line only explains the rest.
     expect(active, isNot(contains('http')));
+    // The scenario the next launch starts from is named while it is another.
+    expect(active, isNot(contains('declaredMock')));
+    expect(
+      status(<String, Object?>{
+        'mock': <String, Object?>{
+          'scenario': 'checkout-error',
+          'http': <Object?>[],
+        },
+        'declaredMock': 'relay-degraded',
+      }),
+      containsPair('declaredMock', 'relay-degraded'),
+    );
     expect(
       status(<String, Object?>{
         'mock': <String, Object?>{'http': <Object?>[]},
@@ -1326,6 +1338,33 @@ void main() {
       const <String, Object?>{'scenario': 'relay-degraded', 'rule': 'health'},
     );
     expect(entries[1], isNot(contains('mock')));
+    // What is in effect and what the next launch starts from agree here.
+    expect(value, isNot(contains('declaredMock')));
+
+    // They disagree after a transient change: both are worth knowing.
+    final transient =
+        lon.decode(
+              renderer.renderAi(
+                command: 'dev.network',
+                data: <String, Object?>{
+                  ...data,
+                  'state': <String, Object?>{
+                    ...(data['state']! as Map<String, Object?>),
+                    'declaredMock': 'checkout-error',
+                  },
+                },
+                view: CockpitCliOutputView.brief,
+              ),
+            )!
+            as Map<Object?, Object?>;
+    expect(transient['declaredMock'], 'checkout-error');
+    expect(transient['mock'], const <String, Object?>{
+      'scenario': 'relay-degraded',
+      'http': <Object?>[
+        <String, Object?>{'id': 'health', 'hits': 1},
+        <String, Object?>{'id': 'relay', 'hits': 0},
+      ],
+    });
 
     // An empty state only says that nothing is mocked.
     final unmocked =
@@ -1377,6 +1416,8 @@ void main() {
                       'http': <Object?>[
                         <String, Object?>{'id': 'health', 'hits': 3},
                       ],
+                      // A transient change leaves the two apart.
+                      'declaredMock': 'checkout-error',
                       'scenarios': scenarios,
                     },
                   },
@@ -1390,6 +1431,7 @@ void main() {
         'http': <Object?>[
           <String, Object?>{'id': 'health', 'hits': 3},
         ],
+        'declaredMock': 'checkout-error',
         'scenarios': scenarios,
         'session': 1,
       }, reason: '$view');

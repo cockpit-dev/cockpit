@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:path/path.dart' as p;
 
 import '../development/cockpit_development_session_handle.dart';
@@ -31,6 +32,7 @@ final class CockpitLaunchDevelopmentSessionRequest {
     this.persistHandlePath,
     this.persistAppHandlePath,
     this.launchConfiguration = CockpitFlutterLaunchConfiguration.empty,
+    this.mockScenario,
   });
 
   final String projectDir;
@@ -49,6 +51,10 @@ final class CockpitLaunchDevelopmentSessionRequest {
   final String? persistHandlePath;
   final String? persistAppHandlePath;
   final CockpitFlutterLaunchConfiguration launchConfiguration;
+
+  /// The mock scenario the application starts with, before it makes a
+  /// request, or null when nothing is declared for its target.
+  final CockpitMockScenario? mockScenario;
 }
 
 final class CockpitDevelopmentSessionBootstrap {
@@ -135,6 +141,7 @@ final class CockpitLaunchDevelopmentSessionService {
       persistHandlePath: request.persistHandlePath,
       persistAppHandlePath: request.persistAppHandlePath,
       launchConfiguration: request.launchConfiguration,
+      mockScenario: request.mockScenario,
     );
     final bootstrap = await _launcher(resolvedRequest);
     final persistedHandlePath = await _persistHandleIfRequested(

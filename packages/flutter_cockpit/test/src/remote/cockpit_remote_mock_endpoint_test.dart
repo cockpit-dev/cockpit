@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
 import 'package:flutter_cockpit/src/mock/cockpit_http_mock_transport.dart';
 import 'package:flutter_cockpit/src/mock/cockpit_mock_controller.dart';
+import 'package:flutter_cockpit/src/mock/cockpit_mock_restart_record.dart';
 import 'package:flutter_cockpit/src/mock/cockpit_mock_transport.dart';
 import 'package:flutter_cockpit/src/remote/cockpit_remote_session_endpoint_handler.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -112,7 +113,114 @@ void main() {
       expect(controller.scenario, isNull);
     },
   );
+
+  test('a transient change is not recorded for a restart', () async {
+    final directory = Directory.systemTemp.createTempSync('cockpit-mock-');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    CockpitMockScenario? recorded() => _record(directory).scenario;
+    final controller = _recordedController(directory);
+    final handler = _handler(() => controller);
+
+    final transient = await handler.handle(
+      CockpitRemoteSessionEndpointRequest(
+        method: 'POST',
+        uri: Uri.parse('/mock/apply?persist=false'),
+        jsonBody: _degraded,
+      ),
+    );
+
+    expect(transient.statusCode, HttpStatus.ok);
+    expect(controller.scenario?.name, 'relay-degraded');
+    expect(recorded(), isNull);
+
+    await handler.handle(
+      CockpitRemoteSessionEndpointRequest(
+        method: 'POST',
+        uri: Uri.parse('/mock/apply'),
+        jsonBody: _degraded,
+      ),
+    );
+    expect(recorded(), controller.scenario);
+
+    final transientClear = await handler.handle(
+      CockpitRemoteSessionEndpointRequest(
+        method: 'POST',
+        uri: Uri.parse('/mock/clear?persist=false'),
+      ),
+    );
+
+    expect(transientClear.jsonBody, {'changed': true, 'http': []});
+    expect(recorded(), isNotNull);
+  });
+
+  test('the persist query must be a boolean', () async {
+    final controller = CockpitMockController(
+      transports: <CockpitMockTransport>[CockpitHttpMockTransport()],
+    );
+
+    final response = await _handler(() => controller).handle(
+      CockpitRemoteSessionEndpointRequest(
+        method: 'POST',
+        uri: Uri.parse('/mock/clear?persist=maybe'),
+      ),
+    );
+
+    expect(response.statusCode, HttpStatus.badRequest);
+    expect(response.jsonBody?['error'], 'invalidPayload');
+    expect(
+      response.jsonBody?['message'],
+      'Query parameter "persist" must be either "true" or "false".',
+    );
+  });
+
+  test(
+    'a change that cannot be recorded leaves the active scenario as it was',
+    () async {
+      final directory = Directory.systemTemp.createTempSync('cockpit-mock-');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final blocker = File('${directory.path}/blocker')..writeAsStringSync('');
+      final controller = CockpitMockController(
+        transports: <CockpitMockTransport>[CockpitHttpMockTransport()],
+        restartRecord: CockpitMockRestartRecord.open(
+          launchId: 'launch-1',
+          directory: blocker.path,
+        ),
+      );
+      controller.apply(CockpitMockScenario.fromJson(_degraded), persist: false);
+      final handler = _handler(() => controller);
+
+      final response = await handler.handle(
+        CockpitRemoteSessionEndpointRequest(
+          method: 'POST',
+          uri: Uri.parse('/mock/apply'),
+          jsonBody: <String, Object?>{..._degraded, 'scenario': 'other'},
+        ),
+      );
+      final clear = await handler.handle(
+        CockpitRemoteSessionEndpointRequest(
+          method: 'POST',
+          uri: Uri.parse('/mock/clear'),
+        ),
+      );
+
+      expect(response.statusCode, HttpStatus.internalServerError);
+      expect(clear.statusCode, HttpStatus.internalServerError);
+      expect(controller.state.scenario, 'relay-degraded');
+    },
+  );
 }
+
+CockpitMockRestartRecord _record(Directory directory) =>
+    CockpitMockRestartRecord.open(
+      launchId: 'launch-1',
+      directory: directory.path,
+    )!;
+
+CockpitMockController _recordedController(Directory directory) =>
+    CockpitMockController(
+      transports: <CockpitMockTransport>[CockpitHttpMockTransport()],
+      restartRecord: _record(directory),
+    );
 
 CockpitRemoteSessionEndpointHandler _handler([
   CockpitMockController? Function()? mockController,

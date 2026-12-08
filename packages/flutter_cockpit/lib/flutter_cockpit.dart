@@ -32,6 +32,7 @@ export 'src/model/cockpit_run_manifest.dart';
 export 'src/model/cockpit_step_record.dart';
 export 'src/model/cockpit_task_status.dart';
 export 'src/mock/cockpit_mock_http_rule.dart';
+export 'src/mock/cockpit_mock_launch.dart';
 export 'src/mock/cockpit_mock_limits.dart';
 export 'src/mock/cockpit_mock_marker.dart';
 export 'src/mock/cockpit_mock_scenario.dart';

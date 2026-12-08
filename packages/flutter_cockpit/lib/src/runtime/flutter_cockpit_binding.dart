@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -10,6 +11,8 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 import '../model/cockpit_environment.dart';
 import '../capture/cockpit_native_capture.dart';
 import '../mock/cockpit_mock_controller.dart';
+import '../mock/cockpit_mock_restart_record.dart';
+import '../mock/cockpit_mock_scenario.dart';
 import '../mock/cockpit_mock_transport.dart';
 import '../mock/cockpit_http_mock_transport.dart';
 import '../network/cockpit_http_network_observer.dart';
@@ -85,6 +88,7 @@ final class FlutterCockpitBinding {
                 onCriticalEvent: _recordCriticalRuntimeEvent,
               )
             : null);
+    _mockController = _createMockController();
     _installNetworkOverridesIfEnabled();
     navigatorObserver = createNavigatorObserver();
     registry.routeName = _normalizeConfiguredRouteName(
@@ -121,9 +125,7 @@ final class FlutterCockpitBinding {
   bool _isDisposed = false;
   HttpOverrides? _previousHttpOverrides;
   bool _installedGlobalNetworkOverride = false;
-  final CockpitMockController _mockController = CockpitMockController(
-    transports: <CockpitMockTransport>[CockpitHttpMockTransport()],
-  );
+  late final CockpitMockController _mockController;
   int _routeNameUpdateGeneration = 0;
   bool _isRouteTransitioning = false;
   Route<dynamic>? _pendingNavigatorRoute;
@@ -147,9 +149,44 @@ final class FlutterCockpitBinding {
   /// The web has no dart:io HTTP stack to intercept, and a custom network
   /// observer is not routed through Cockpit's.
   CockpitMockController? get mockController =>
-      !kIsWeb && networkObserver is CockpitHttpNetworkObserver
-      ? _mockController
-      : null;
+      _canMockHttp ? _mockController : null;
+
+  bool get _canMockHttp =>
+      !kIsWeb && networkObserver is CockpitHttpNetworkObserver;
+
+  /// The mock controller, with the scenario this launch starts with.
+  ///
+  /// A hot restart still carries the dart define the launch was compiled
+  /// with, so what the session changed since is kept in a record, which
+  /// outranks it. See [CockpitMockController.restore].
+  CockpitMockController _createMockController() {
+    final restart = configuration.mockRestart;
+    // The web has no file system to keep a record on.
+    final record = kIsWeb
+        ? null
+        : CockpitMockRestartRecord.open(
+            launchId: configuration.remoteSession?.launchId,
+            directory: restart.directory,
+          );
+    final launchScenario = _decodeLaunchMockScenario(restart.launchScenario);
+    final controller = CockpitMockController(
+      transports: <CockpitMockTransport>[CockpitHttpMockTransport()],
+      restartRecord: record,
+    )..restore(launchScenario: launchScenario);
+    if (record != null && !record.exists && launchScenario != null) {
+      // The define reaches this isolate alone: an isolate after a
+      // recompile, or a recovered launch, starts from the record instead.
+      try {
+        record.write(launchScenario);
+      } on FileSystemException catch (error) {
+        debugPrint(
+          'flutter_cockpit could not keep the mock scenario it started '
+          'with for a restart: $error',
+        );
+      }
+    }
+    return controller;
+  }
 
   Future<bool> queryNativeCaptureAvailability() async {
     try {
@@ -850,6 +887,29 @@ CockpitHttpNetworkObserver? _buildHttpNetworkObserver(
     maxWebSocketFrames: configuration.maxWebSocketFrames,
     maxWebSocketPreviewBytes: configuration.maxWebSocketPreviewBytes,
   );
+}
+
+/// The scenario of the dart define Cockpit launched the application with.
+///
+/// Null when there is none, and when there is one the application cannot
+/// read: a broken define must not keep the application from starting.
+CockpitMockScenario? _decodeLaunchMockScenario(String source) {
+  final trimmed = source.trim();
+  if (trimmed.isEmpty) {
+    return null;
+  }
+  try {
+    final json = jsonDecode(trimmed);
+    if (json is! Map<String, Object?>) {
+      throw const FormatException('A mock scenario must be a JSON object.');
+    }
+    return CockpitMockScenario.fromJson(json);
+  } on FormatException catch (error) {
+    debugPrint(
+      'flutter_cockpit ignored the mock scenario dart define: ${error.message}',
+    );
+    return null;
+  }
 }
 
 String _normalizeConfiguredRouteName(String routeName) {

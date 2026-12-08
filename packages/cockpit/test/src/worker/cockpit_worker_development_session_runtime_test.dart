@@ -15,6 +15,7 @@ import 'package:cockpit/src/foundation/cockpit_permissions.dart';
 import 'package:cockpit/src/foundation/cockpit_locked_json_store.dart';
 import 'package:cockpit/src/remote/cockpit_android_port_forwarder.dart';
 import 'package:cockpit/src/session/cockpit_flutter_launch_configuration.dart';
+import 'package:cockpit/src/session/cockpit_remote_auth_dart_define_file.dart';
 import 'package:cockpit/src/session/cockpit_remote_session_handle.dart';
 import 'package:cockpit/src/worker/cockpit_worker_development_session_runtime.dart';
 import 'package:cockpit/src/worker/cockpit_worker_logger.dart';
@@ -323,6 +324,102 @@ void main() {
     expect(starterCommands.single, <String>['fvm', 'flutter']);
   });
 
+  test('launch hands the declared mock scenario to the application next to the '
+      'auth token', () async {
+    final project = await Directory.systemTemp.createTemp(
+      'cockpit-worker-mock-define-',
+    );
+    addTearDown(() => project.delete(recursive: true));
+    final entrypoint = File(p.join(project.path, 'cockpit', 'main.dart'));
+    await entrypoint.parent.create(recursive: true);
+    await entrypoint.writeAsString('void main() {}');
+
+    // What each launch gave `flutter run` through its dart define file,
+    // null when it gave none.
+    final defineFiles = <Map<String, Object?>?>[];
+    final launcher = CockpitDevelopmentSessionMachineLauncher(
+      machineClientStarter:
+          ({
+            required projectDir,
+            required target,
+            required deviceId,
+            flavor,
+            flutterCommand,
+            extraArgs = const <String>[],
+            environment,
+          }) async {
+            final argument = extraArgs.singleWhere(
+              (argument) => argument.startsWith('--dart-define-from-file='),
+              orElse: () => '',
+            );
+            defineFiles.add(
+              argument.isEmpty
+                  ? null
+                  : (jsonDecode(
+                              await File(
+                                argument.substring(
+                                  '--dart-define-from-file='.length,
+                                ),
+                              ).readAsString(),
+                            )
+                            as Map<Object?, Object?>)
+                        .cast<String, Object?>(),
+            );
+            return _exitingMachineClient();
+          },
+    );
+    final runtime = CockpitWorkerDevelopmentSessionRuntime(
+      appTempStore: _appTempStore(project),
+      machineLauncher: launcher,
+      flutterVersionReader: (_) async => '3.44.0',
+    );
+    Future<void> launch({
+      bool authenticationEnabled = false,
+      String authToken = '',
+      CockpitMockScenario? mockScenario,
+    }) => expectLater(
+      runtime.launch(
+        CockpitLaunchDevelopmentSessionRequest(
+          projectDir: project.path,
+          target: 'cockpit/main.dart',
+          platform: 'macos',
+          deviceId: 'macos',
+          sessionPort: 47331,
+          authenticationEnabled: authenticationEnabled,
+          authToken: authToken,
+          mockScenario: mockScenario,
+        ),
+      ),
+      throwsA(isA<CockpitApplicationServiceException>()),
+    );
+
+    await launch(
+      authenticationEnabled: true,
+      authToken: 'worker-dev-auth-token',
+      mockScenario: _mockScenario,
+    );
+    await launch(mockScenario: _mockScenario);
+    await launch(
+      authenticationEnabled: true,
+      authToken: 'worker-dev-auth-token',
+    );
+    await launch();
+
+    expect(defineFiles, <Object?>[
+      <String, Object?>{
+        cockpitRemoteAuthDartDefineName: 'worker-dev-auth-token',
+        cockpitMockScenarioDartDefineName: _mockScenario.toJsonText(),
+      },
+      <String, Object?>{
+        cockpitMockScenarioDartDefineName: _mockScenario.toJsonText(),
+      },
+      <String, Object?>{
+        cockpitRemoteAuthDartDefineName: 'worker-dev-auth-token',
+      },
+      null,
+    ]);
+  });
+
   test(
     'runtime recovers a persisted session and detaches without stopping it',
     () async {
@@ -578,6 +675,32 @@ final class _DevelopmentTokenGenerator
     return 'unused-generated-token';
   }
 }
+
+/// A machine client whose process exits as soon as it is started.
+CockpitFlutterRunMachineClient _exitingMachineClient() {
+  final stdoutController = StreamController<String>();
+  final stderrController = StreamController<String>();
+  final exitCode = Completer<int>();
+  final machineClient = CockpitFlutterRunMachineClient(
+    stdoutLines: stdoutController.stream,
+    stderrLines: stderrController.stream,
+    exitCode: exitCode.future,
+    requestWriter: (_) async {},
+  );
+  addTearDown(() async {
+    await stdoutController.close();
+    await stderrController.close();
+    if (!exitCode.isCompleted) exitCode.complete(0);
+    await machineClient.dispose(terminateProcess: false);
+  });
+  scheduleMicrotask(() => exitCode.complete(1));
+  return machineClient;
+}
+
+const _mockScenario = CockpitMockScenario(
+  name: 'relay-degraded',
+  http: [CockpitMockHttpRule(id: 'health', path: '/sync/health', status: 503)],
+);
 
 final class _WorkerRecordingPortForwarder extends CockpitAndroidPortForwarder {
   const _WorkerRecordingPortForwarder(this.onForward);

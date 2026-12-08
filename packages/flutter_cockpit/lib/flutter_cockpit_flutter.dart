@@ -28,6 +28,7 @@ export 'src/runtime/flutter_cockpit_app.dart';
 export 'src/runtime/flutter_cockpit_binding.dart';
 export 'src/runtime/flutter_cockpit_config.dart';
 export 'src/runtime/flutter_cockpit_configuration.dart';
+export 'src/runtime/flutter_cockpit_mock_restart_configuration.dart';
 export 'src/runtime/flutter_cockpit_recorder_config.dart';
 export 'src/runtime/flutter_cockpit_host.dart';
 export 'src/runtime/cockpit_discovery_engine.dart';

@@ -1436,6 +1436,9 @@ Map<String, Object?> _compactDevStatus(
       ? 0
       : _devNetworkFailureCount(network);
   final networkMock = network is Map<Object?, Object?> ? network['mock'] : null;
+  final declaredMock = network is Map<Object?, Object?>
+      ? network['declaredMock']
+      : null;
   final result = <String, Object?>{
     ..._pick(state, const <String>[
       'lifecycle',
@@ -1459,9 +1462,11 @@ Map<String, Object?> _compactDevStatus(
     if (more || errorCount > 0) 'errorCount': errorCount,
     if (more || networkFailureCount > 0)
       'networkFailureCount': networkFailureCount,
-    // An active scenario explains whatever else this status reports.
+    // An active scenario explains whatever else this status reports, and so
+    // does the one the next launch would start from while it is another.
     if (networkMock case final Map<Object?, Object?> mock)
       'mock': ?mock['scenario'],
+    if (declaredMock case final String declared) 'declaredMock': declared,
   };
   if (more) {
     if (ui is Map<Object?, Object?>) {
@@ -1815,8 +1820,9 @@ Map<String, Object?> _compactDevNetwork(
   if (state['continuing'] == true) 'continuing': true,
 };
 
-/// The state of `dev mock`: the scenario in effect, its rule hits, and the
-/// scenario files on disk.
+/// The state of `dev mock`: the scenario in effect, its rule hits, the
+/// scenario the next launch would start from while that is another one, and
+/// the scenario files on disk.
 ///
 /// Whether anything changed is the envelope's to say, so the operation's own
 /// boolean is dropped here.
@@ -1825,6 +1831,8 @@ Map<String, Object?> _compactDevMock(Map<Object?, Object?> state) {
   return <String, Object?>{
     ..._pick(state, const <String>['available']),
     ...?_compactMockState(state),
+    if (state['declaredMock'] case final String declared)
+      'declaredMock': declared,
     if (scenarios is List<Object?>)
       'scenarios': <Object?>[
         for (final scenario in scenarios)
@@ -2214,9 +2222,12 @@ Map<String, Object?> _compactNetworkOutput(
   final summary = output['summary'];
   return <String, Object?>{
     ..._pick(output, const <String>['available', 'routeName']),
-    // A scenario in effect explains whatever the rows below show.
+    // A scenario in effect explains whatever the rows below show, and so
+    // does the one the next launch would start from while it is another.
     if (_compactMockState(output['mock']) case final Map<Object?, Object?> mock)
       'mock': mock,
+    if (output['declaredMock'] case final String declared)
+      'declaredMock': declared,
     if (summary is Map<Object?, Object?>)
       'summary': <String, Object?>{
         'total': summary['totalEntryCount'],

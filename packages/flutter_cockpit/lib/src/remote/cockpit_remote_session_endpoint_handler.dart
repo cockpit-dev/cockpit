@@ -304,7 +304,10 @@ final class CockpitRemoteSessionEndpointHandler {
           final scenario = _decodePayload(
             () => CockpitMockScenario.fromJson(request.jsonBody),
           );
-          applier.apply(scenario);
+          applier.apply(
+            scenario,
+            persist: _persistsMockChange(request.uri.queryParameters),
+          );
           return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
             'changed': true,
             ...applier.state.toJson(),
@@ -314,7 +317,9 @@ final class CockpitRemoteSessionEndpointHandler {
           if (clearer == null) {
             return _mockUnavailableResponse();
           }
-          final changed = clearer.clear();
+          final changed = clearer.clear(
+            persist: _persistsMockChange(request.uri.queryParameters),
+          );
           return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
             'changed': changed,
             ...clearer.state.toJson(),
@@ -486,6 +491,13 @@ final class CockpitRemoteSessionEndpointHandler {
       'error': 'notFound',
       'message': 'Interaction recording is unavailable in this session.',
     }, statusCode: HttpStatus.notFound);
+  }
+
+  /// `persist=false` keeps a mock change to the running isolate. The default
+  /// records it, so a hot restart finds the change again.
+  bool _persistsMockChange(Map<String, String> queryParameters) {
+    final raw = queryParameters['persist'];
+    return raw == null || raw.isEmpty || _parseQueryBool('persist', raw);
   }
 
   /// Parses the client-driven steps cursor: `after` is the number of steps

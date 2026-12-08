@@ -261,7 +261,7 @@ void main() {
     );
     expect(
       dev.subcommands['mock']!.argParser.options.keys,
-      containsAll(<String>['file', 'input', 'session']),
+      containsAll(<String>['file', 'input', 'session', 'transient']),
     );
   });
 

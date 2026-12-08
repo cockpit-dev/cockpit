@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:path/path.dart' as p;
+import 'package:cockpit_protocol/cockpit_protocol.dart';
 
 import '../application/cockpit_app_temp_store.dart';
 import '../application/cockpit_app_handle.dart';
@@ -27,6 +27,7 @@ import '../session/cockpit_remote_auth_dart_define_file.dart';
 import '../session/cockpit_remote_session_launcher.dart';
 import '../session/cockpit_flutter_launch_configuration.dart';
 import '../session/cockpit_session_process_runner.dart';
+import 'cockpit_remote_control_define_file.dart';
 import 'cockpit_worker_session_log_store.dart';
 
 final class CockpitWorkerDevelopmentSessionSnapshot {
@@ -67,6 +68,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
     machineClientAttacher,
     DateTime Function()? utcNow,
   }) : _appTempStore = appTempStore,
+       _defineFile = CockpitRemoteControlDefineFile(appTempStore),
        _portForwarder = portForwarder,
        _iosPortForwarder = iosPortForwarder ?? CockpitIosPortForwarder(),
        _machineLauncher =
@@ -92,6 +94,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
        _utcNow = utcNow ?? (() => DateTime.now().toUtc());
 
   final CockpitAppTempStore _appTempStore;
+  final CockpitRemoteControlDefineFile _defineFile;
   final CockpitDevelopmentSessionMachineLauncher _machineLauncher;
   final CockpitAndroidPortForwarder _portForwarder;
   final CockpitIosPortForwarder _iosPortForwarder;
@@ -184,12 +187,14 @@ final class CockpitWorkerDevelopmentSessionRuntime {
               devicePort: request.sessionPort,
             )
           : request.sessionPort;
-      final authTokenDartDefineFile = authToken.isEmpty
-          ? null
-          : await _writeAuthTokenDartDefineFile(
-              developmentSessionId: developmentSessionId,
-              authToken: authToken,
-            );
+      final dartDefineFile = await _defineFile.write(
+        developmentSessionId,
+        <String, String>{
+          if (authToken.isNotEmpty) cockpitRemoteAuthDartDefineName: authToken,
+          if (request.mockScenario case final scenario?)
+            cockpitMockScenarioDartDefineName: scenario.toJsonText(),
+        },
+      );
       final endpointRequest = CockpitLaunchDevelopmentMachineSessionRequest(
         projectDir: projectDir,
         target: target,
@@ -203,7 +208,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         flutterVersion: flutterVersion,
         launchId: developmentSessionId,
         authToken: authToken,
-        authTokenDartDefineFile: authTokenDartDefineFile,
+        authTokenDartDefineFile: dartDefineFile,
         launchConfiguration: request.launchConfiguration,
       );
       final endpoint = await _machineLauncher.resolveRemoteSessionEndpoint(
@@ -239,7 +244,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         flutterVersion: flutterVersion,
         launchId: developmentSessionId,
         authToken: authToken,
-        authTokenDartDefineFile: authTokenDartDefineFile,
+        authTokenDartDefineFile: dartDefineFile,
         launchConfiguration: await _launchConfiguration(
           developmentSessionId: developmentSessionId,
           platform: request.platform,
@@ -670,37 +675,14 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         port: remote.devicePort,
         flutterVersion: flutterVersion,
         launchId: handle.developmentSessionId,
-        authTokenDartDefineFile: await _existingAuthTokenDartDefineFile(handle),
+        authTokenDartDefineFile: await _defineFile.ofLaunch(
+          handle.developmentSessionId,
+          authToken: handle.authToken,
+        ),
         disableHttpNetworkObserver: disableIpv6UnsafeObservers,
         disableRuntimeObserver: disableIpv6UnsafeObservers,
       ),
     ];
-  }
-
-  Future<String> _writeAuthTokenDartDefineFile({
-    required String developmentSessionId,
-    required String authToken,
-  }) => _appTempStore.writePrivateJson(
-    developmentSessionId,
-    fileName: 'remote-auth-defines.json',
-    value: <String, String>{cockpitRemoteAuthDartDefineName: authToken},
-  );
-
-  Future<String?> _existingAuthTokenDartDefineFile(
-    CockpitDevelopmentSessionHandle handle,
-  ) async {
-    final authToken = handle.authToken;
-    if (authToken.isEmpty) return null;
-    final path = p.join(
-      _appTempStore.root,
-      handle.developmentSessionId,
-      'remote-auth-defines.json',
-    );
-    if (await File(path).exists()) return path;
-    return _writeAuthTokenDartDefineFile(
-      developmentSessionId: handle.developmentSessionId,
-      authToken: authToken,
-    );
   }
 
   Future<CockpitFlutterLaunchConfiguration> _launchConfiguration({

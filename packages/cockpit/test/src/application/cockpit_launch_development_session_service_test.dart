@@ -6,6 +6,7 @@ import 'package:cockpit/src/application/cockpit_launch_development_session_servi
 import 'package:cockpit/src/development/cockpit_development_session_handle.dart';
 import 'package:cockpit/src/development/cockpit_development_session_status.dart';
 import 'package:cockpit/src/session/cockpit_remote_session_handle.dart';
+import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -97,6 +98,7 @@ void main() {
     () async {
       CockpitLaunchDevelopmentSessionRequest? captured;
       final handle = _handle();
+      const mockScenario = CockpitMockScenario(name: 'relay-degraded');
       final service = CockpitLaunchDevelopmentSessionService(
         entrypointResolver: CockpitEntrypointResolver(exists: (_) => true),
         sessionPortAvailabilityChecker: (_) async => false,
@@ -117,10 +119,14 @@ void main() {
           platform: 'ios',
           deviceId: 'FC5B7D0F-B7FB-4A7A-B1B0-FF28BC289BC2',
           sessionPort: 57331,
+          mockScenario: mockScenario,
         ),
       );
 
       expect(captured?.sessionPort, 59331);
+      // The remapped request is a new one: it must not drop what the
+      // application is to start with.
+      expect(captured?.mockScenario, mockScenario);
     },
   );
 

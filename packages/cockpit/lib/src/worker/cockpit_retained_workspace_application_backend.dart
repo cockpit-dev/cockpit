@@ -10,6 +10,7 @@ import 'cockpit_worker_application_support.dart';
 import 'cockpit_worker_development_session_runtime.dart';
 import 'cockpit_worker_document_index.dart';
 import 'cockpit_worker_forwarded_port_handoff.dart';
+import 'cockpit_mock_declaration_store.dart';
 import 'cockpit_worker_interactive_operations.dart';
 import 'cockpit_worker_lifecycle_operations.dart';
 import 'cockpit_worker_process_manager.dart';
@@ -36,6 +37,7 @@ final class CockpitRetainedWorkspaceApplicationBackend
     CockpitVmNetworkProfiler? networkProfiler,
     void Function(String value)? sensitiveValueRegistrar,
     void Function(String message)? diagnosticLogger,
+    CockpitMockDeclarationStore? mockDeclarations,
   }) {
     workerId(workspaceId, r'$.workspaceId');
     workerString(workspaceRoot, r'$.workspaceRoot', maximum: 32768);
@@ -64,6 +66,7 @@ final class CockpitRetainedWorkspaceApplicationBackend
         systemActionService: systemActionService,
         sensitiveValueRegistrar: sensitiveValueRegistrar,
         diagnosticLogger: diagnosticLogger,
+        mockDeclarations: mockDeclarations,
       ),
       remote: CockpitWorkerRemoteOperations(
         workspaceId: workspaceId,
@@ -89,6 +92,7 @@ final class CockpitRetainedWorkspaceApplicationBackend
         networkProfiler: networkProfiler,
         systemControlService: systemControlService,
         systemActionService: systemActionService,
+        mockDeclarations: mockDeclarations,
       ),
       sanitizer: resultSanitizer,
     );

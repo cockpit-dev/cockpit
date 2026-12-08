@@ -17,6 +17,7 @@ import 'cockpit_case_run_adapter.dart';
 import 'cockpit_suite_run_adapter.dart';
 import 'cockpit_worker_case_completion.dart';
 import 'cockpit_worker_case_run_store.dart';
+import 'cockpit_mock_declaration_store.dart';
 import 'cockpit_json_rpc_peer.dart';
 import 'cockpit_retained_workspace_application_backend.dart';
 import 'cockpit_rpc_forwarded_port_handoff.dart';
@@ -241,6 +242,11 @@ final class CockpitWorkerRuntime {
         },
       ),
     );
+    final mockDeclarations = CockpitMockDeclarationStore.file(
+      path: p.join(roots.stateRoot, 'mock-declarations.json'),
+      permissionHardener: _permissionHardener,
+      directorySyncer: _directorySyncer,
+    );
     final registry = CockpitWorkerRuntimeRegistry(
       workspaceId: configuration.workspaceId,
       workspaceRoot: roots.workspaceRoot,
@@ -359,6 +365,7 @@ final class CockpitWorkerRuntime {
           'detail': message,
         },
       ),
+      mockDeclarations: mockDeclarations,
     );
     final secretResolver = _secretResolver(_logger.redactor);
     final caseAdapters = CockpitCaseRunAdapterFactory(

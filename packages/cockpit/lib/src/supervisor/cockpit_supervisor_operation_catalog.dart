@@ -707,11 +707,14 @@ _operationHelp = <String, ({String title, String description})>{
   'mock.apply': (
     title: 'Apply mock scenario',
     description:
-        'Replace the scenario that answers one session\'s HTTP traffic.',
+        'Replace the scenario that answers one session\'s HTTP traffic. The '
+        'change outlives a restart unless persist is false.',
   ),
   'mock.clear': (
     title: 'Clear mocks',
-    description: 'Let one exact session reach the real network again.',
+    description:
+        'Let one exact session reach the real network again. The change '
+        'outlives a restart unless persist is false.',
   ),
   'recording.start': (
     title: 'Start recording',

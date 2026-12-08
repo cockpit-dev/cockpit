@@ -111,13 +111,17 @@ final class CockpitRemoteSessionClient {
   }
 
   /// Replaces the scenario answering the application's HTTP traffic.
+  ///
+  /// The application records the change for a hot restart. A [persist] of
+  /// false keeps it to the isolate that is running.
   Future<CockpitMockResult> applyMock(
     CockpitMockScenario scenario, {
     Duration? requestTimeout,
+    bool persist = true,
   }) async {
     final payload = await _send(
       method: 'POST',
-      path: '/mock/apply',
+      path: '/mock/apply${persist ? '' : '?persist=false'}',
       body: scenario.toJson(),
       requestTimeout: requestTimeout,
     );
@@ -125,10 +129,16 @@ final class CockpitRemoteSessionClient {
   }
 
   /// Returns the application's HTTP traffic to the real network.
-  Future<CockpitMockResult> clearMock({Duration? requestTimeout}) async {
+  ///
+  /// Like [applyMock], the change outlives a hot restart unless [persist] is
+  /// false.
+  Future<CockpitMockResult> clearMock({
+    Duration? requestTimeout,
+    bool persist = true,
+  }) async {
     final payload = await _send(
       method: 'POST',
-      path: '/mock/clear',
+      path: '/mock/clear${persist ? '' : '?persist=false'}',
       requestTimeout: requestTimeout,
     );
     return CockpitMockResult.fromJson(payload);
