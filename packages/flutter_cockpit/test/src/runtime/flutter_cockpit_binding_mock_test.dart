@@ -25,22 +25,27 @@ void main() {
     directory.deleteSync(recursive: true);
   });
 
+  FlutterCockpitConfiguration configuration({
+    String launchScenario = '',
+    String launchId = 'launch-1',
+  }) => FlutterCockpitConfiguration(
+    httpNetworkObserver: const CockpitHttpNetworkObserverConfiguration(),
+    remoteSession: CockpitRemoteSessionConfiguration(
+      enabled: true,
+      launchId: launchId,
+    ),
+    mockRestart: FlutterCockpitMockRestartConfiguration(
+      launchScenario: launchScenario,
+      directory: directory.path,
+    ),
+  );
+
   FlutterCockpitBinding bind({
     String launchScenario = '',
     String launchId = 'launch-1',
   }) {
     final binding = FlutterCockpitBinding(
-      FlutterCockpitConfiguration(
-        httpNetworkObserver: const CockpitHttpNetworkObserverConfiguration(),
-        remoteSession: CockpitRemoteSessionConfiguration(
-          enabled: true,
-          launchId: launchId,
-        ),
-        mockRestart: FlutterCockpitMockRestartConfiguration(
-          launchScenario: launchScenario,
-          directory: directory.path,
-        ),
-      ),
+      configuration(launchScenario: launchScenario, launchId: launchId),
     );
     addTearDown(binding.dispose);
     return binding;
@@ -80,6 +85,58 @@ void main() {
 
     record().write(null);
     expect(scenarioOf(bind(launchScenario: launchScenario)), isNull);
+  });
+
+  test('a binding configured after it was started keeps the launch', () {
+    // Reading the binding, as creating a navigator observer does, starts it
+    // from the default configuration, which knows of no launch.
+    final binding = FlutterCockpitBinding(const FlutterCockpitConfiguration());
+    addTearDown(binding.dispose);
+    final launchScenario = jsonEncode(_launched.toJson());
+
+    binding.updateConfiguration(configuration(launchScenario: launchScenario));
+    expect(scenarioOf(binding), _launched);
+    expect(record().scenario, _launched);
+
+    binding.mockController!.apply(_recorded);
+    expect(record().scenario, _recorded);
+    expect(scenarioOf(bind(launchScenario: launchScenario)), _recorded);
+  });
+
+  test('a binding configured after it was started yields to the record', () {
+    final launchScenario = jsonEncode(_launched.toJson());
+    record().write(null);
+
+    final binding = FlutterCockpitBinding(const FlutterCockpitConfiguration());
+    addTearDown(binding.dispose);
+    binding.updateConfiguration(configuration(launchScenario: launchScenario));
+
+    // The session cleared the compiled-in scenario before the restart.
+    expect(scenarioOf(binding), isNull);
+  });
+
+  test('configuring the same launch again keeps what the session changed', () {
+    final launchScenario = jsonEncode(_launched.toJson());
+    final binding = bind(launchScenario: launchScenario, launchId: '');
+    binding.mockController!.apply(_recorded);
+
+    binding.updateConfiguration(
+      configuration(launchScenario: launchScenario, launchId: ''),
+    );
+
+    expect(scenarioOf(binding), _recorded);
+  });
+
+  test('the application configuration reaches a binding read before it', () {
+    addTearDown(FlutterCockpit.dispose);
+    FlutterCockpit.initialize();
+
+    FlutterCockpit.initialize(
+      configuration(launchScenario: jsonEncode(_launched.toJson())),
+    );
+    FlutterCockpit.binding.mockController!.apply(_recorded);
+
+    expect(record().scenario, _recorded);
   });
 
   test('a broken define does not keep the application from starting', () {

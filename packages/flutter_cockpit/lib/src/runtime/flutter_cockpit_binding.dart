@@ -160,6 +160,19 @@ final class FlutterCockpitBinding {
   /// with, so what the session changed since is kept in a record, which
   /// outranks it. See [CockpitMockController.restore].
   CockpitMockController _createMockController() {
+    final controller = CockpitMockController(
+      transports: <CockpitMockTransport>[CockpitHttpMockTransport()],
+    );
+    _restoreMockScenario(controller, configuration);
+    return controller;
+  }
+
+  /// Starts [controller] from the scenario the launch of [configuration] has
+  /// in effect, and keeps a record for it when the launch names one.
+  void _restoreMockScenario(
+    CockpitMockController controller,
+    FlutterCockpitConfiguration configuration,
+  ) {
     final restart = configuration.mockRestart;
     // The web has no file system to keep a record on.
     final record = kIsWeb
@@ -168,16 +181,16 @@ final class FlutterCockpitBinding {
             launchId: configuration.remoteSession?.launchId,
             directory: restart.directory,
           );
-    final launchScenario = _decodeLaunchMockScenario(restart.launchScenario);
-    final controller = CockpitMockController(
-      transports: <CockpitMockTransport>[CockpitHttpMockTransport()],
-      restartRecord: record,
-    )..restore(launchScenario: launchScenario);
-    if (record != null && !record.exists && launchScenario != null) {
+    controller.attachRestartRecord(
+      record,
+      launchScenario: _decodeLaunchMockScenario(restart.launchScenario),
+    );
+    final scenario = controller.scenario;
+    if (record != null && !record.exists && scenario != null) {
       // The define reaches this isolate alone: an isolate after a
       // recompile, or a recovered launch, starts from the record instead.
       try {
-        record.write(launchScenario);
+        record.write(scenario);
       } on FileSystemException catch (error) {
         debugPrint(
           'flutter_cockpit could not keep the mock scenario it started '
@@ -185,7 +198,22 @@ final class FlutterCockpitBinding {
         );
       }
     }
-    return controller;
+  }
+
+  /// Follows the launch the application names for [next].
+  ///
+  /// Reading the binding before the application configures it, as creating a
+  /// navigator observer does, starts it from the default configuration,
+  /// which knows of no launch to keep a record for.
+  void _reconfigureMockRestart(
+    FlutterCockpitConfiguration previous,
+    FlutterCockpitConfiguration next,
+  ) {
+    if (next.mockRestart == previous.mockRestart &&
+        next.remoteSession?.launchId == previous.remoteSession?.launchId) {
+      return;
+    }
+    _restoreMockScenario(_mockController, next);
   }
 
   Future<bool> queryNativeCaptureAvailability() async {
@@ -380,6 +408,7 @@ final class FlutterCockpitBinding {
     }
 
     _reconfigureNetworkObserver(nextConfiguration);
+    _reconfigureMockRestart(previousConfiguration, nextConfiguration);
     _reconfigureRuntimeObserver(
       previousConfig: previousRuntimeObserverConfig,
       nextConfiguration: nextConfiguration,

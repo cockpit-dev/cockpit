@@ -143,6 +143,20 @@ void main() {
       // A clear is a change too: the old scenario must not come back.
       expect(afterRestart.clear(), isTrue);
       expect(restarted(launchScenario: launched.name).scenario, isNull);
+
+      // Nor when the launch is named only after the compiled-in scenario
+      // was already put in effect.
+      final late = CockpitMockController(
+        transports: <CockpitMockTransport>[CockpitHttpMockTransport()],
+      )..restore(launchScenario: launched);
+      late.attachRestartRecord(
+        CockpitMockRestartRecord.open(
+          launchId: 'launch-1',
+          directory: directory.path,
+        ),
+        launchScenario: launched,
+      );
+      expect(late.scenario, isNull);
     });
 
     test('a transient change leaves the record to the next restart', () {

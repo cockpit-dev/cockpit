@@ -15,7 +15,8 @@ final class CockpitMockController {
   /// Creates a controller driving [transports].
   ///
   /// With a [restartRecord], changes are kept for the next isolate of the
-  /// same launch. See [restore].
+  /// same launch. See [restore], and [attachRestartRecord] for a launch that
+  /// is named only later.
   CockpitMockController({
     required List<CockpitMockTransport> transports,
     CockpitMockRestartRecord? restartRecord,
@@ -25,7 +26,7 @@ final class CockpitMockController {
 
   final List<CockpitMockTransport> _transports;
   final CockpitHttpMockTransport? _http;
-  final CockpitMockRestartRecord? _restartRecord;
+  CockpitMockRestartRecord? _restartRecord;
   CockpitMockScenario? _scenario;
 
   /// The active scenario, or null when every request reaches the network.
@@ -43,10 +44,27 @@ final class CockpitMockController {
   /// [launchScenario] stands. Call it before the application makes requests.
   void restore({CockpitMockScenario? launchScenario}) {
     final record = _restartRecord;
-    final scenario = record?.exists == true ? record!.scenario : launchScenario;
-    if (scenario != null) {
-      _install(scenario);
+    if (record?.exists == true) {
+      _install(record!.scenario);
+      return;
     }
+    if (launchScenario != null) {
+      _install(launchScenario);
+    }
+  }
+
+  /// Keeps the launch's changes in [record] from now on, and starts over the
+  /// way the next isolate would: from the record, or else [launchScenario].
+  ///
+  /// For a launch that is named only after the controller was created. What
+  /// is in effect gives way to the record, since the record is what the
+  /// session last decided.
+  void attachRestartRecord(
+    CockpitMockRestartRecord? record, {
+    CockpitMockScenario? launchScenario,
+  }) {
+    _restartRecord = record;
+    restore(launchScenario: launchScenario);
   }
 
   /// Makes [scenario] answer traffic.
