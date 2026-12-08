@@ -268,6 +268,7 @@ flutter run --target main.dart
 - screenshot and recording requests
 - interaction recording with in-app verify replay and case export
 - remote session status and command endpoints
+- HTTP mock scenarios, applied from the host and kept across restarts
 
 ### Interaction recorder
 
@@ -322,6 +323,36 @@ while profile or release timings are suitable for performance decisions.
 For VM timeline events and GC counts, use
 `flutter_cockpit_test`'s `cockpit.profile`; unsupported platforms are reported
 as unavailable instead of receiving guessed values.
+
+### HTTP mocking
+
+The `dart:io` network observer can also answer HTTP from a mock scenario
+inside the running app, so an error, empty, or slow backend is reachable
+without changing the server and without app code. The remote session status
+advertises it as `httpMock`: false on web, which has no `HttpOverrides`, and
+for a custom network observer. The `cockpit` CLI, the `mock.apply` and
+`mock.clear` operations, and `mock` case steps install scenarios through
+`POST /mock/apply` and `POST /mock/clear`. Matched requests never leave the
+app but are indexed like any other, marked with the scenario and the rule that
+answered them.
+
+A scenario reaches the app with its launch through the
+`FLUTTER_COCKPIT_MOCK_SCENARIO` dart define and is installed before `runApp`,
+so the first request is already answered. Every later change is kept in a
+record in the app's temp directory, named after the
+`FLUTTER_COCKPIT_REMOTE_LAUNCH_ID` define, and read back by the next isolate:
+a hot restart keeps the changed scenario and honors a clear instead of
+falling back to the stale define. For a launch Cockpit did not start,
+`mockRestart.launchScenario` supplies the scenario JSON:
+
+```dart
+const FlutterCockpitConfiguration(
+  mockRestart: FlutterCockpitMockRestartConfiguration(
+    launchScenario:
+        '{"scenario":"offline","http":[{"id":"feed","path":"/feed","status":503}]}',
+  ),
+)
+```
 
 ### Development performance plugins
 

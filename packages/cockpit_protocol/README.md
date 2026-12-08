@@ -96,7 +96,9 @@ The portable action contract includes clipboard-backed `copyText` and
 `pasteText`, cursor-aware `eraseText`, bounded location `travel`, and
 `assertScreenshot`. Visual templates and screenshot baselines are file
 references, not encoded bytes. Hosts confine them to the workspace and publish
-actual, baseline, and diff images as digest-addressed bundle artifacts. Lifecycle
+actual, baseline, and diff images as digest-addressed bundle artifacts. A
+`mock` step answers HTTP from a scenario inside the target, from a
+workspace-confined file or inline rules, and `clearMock` ends that. Lifecycle
 work composes from suite fixtures, case `setup`/`finally`, per-step `evidence`,
 and explicit recording operations; control flow remains available inside each
 scope.
@@ -115,6 +117,28 @@ The schema keeps every retained frame, VM event, memory sample, DevTools
 projection, plugin statistic, and explicit drop count. Missing metrics stay
 absent instead of becoming zero, retention boundaries are explicit, and the
 Dart models round-trip the same JSON they emit.
+
+## Mock scenario contract
+
+A mock scenario is the same document for every entry point: the `mock.apply`
+operation input, a file under `cockpit/mocks/`, and the `mock` step of a case.
+`CockpitMockScenario` holds a name and rules grouped by transport. `http` is
+the only group, so a document that names another one is rejected instead of
+installing mocks silently.
+
+- `CockpitMockHttpRule` matches on `method`, `host`, `path`, and `query`. The
+  first matching rule answers the request with `status`, `headers`, and
+  `body`, after `delayMs`, for its first `times` matches, or fails the
+  connection when `abort` is set.
+- `CockpitMockState` is the scenario in effect inside the app with the hit
+  count of every rule; `CockpitMockResult` adds whether a change was made.
+- `CockpitMockMarker` on a network entry names the scenario and the rule that
+  answered it, and `CockpitRemoteSessionStatus.httpMock` says whether a
+  session can mock at all.
+
+Decoding enforces unique rule ids, statuses from 200 to 599, a body only
+where the status allows one, and bounded size: 64 rules, 128 KiB per body,
+and 512 KiB per encoded scenario.
 
 ## Supervisor foundation contract
 

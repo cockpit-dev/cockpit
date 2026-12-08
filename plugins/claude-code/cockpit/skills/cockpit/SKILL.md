@@ -424,6 +424,29 @@ cockpit suite report --run-id RUN --output-dir /absolute/report
 Use `flutter_cockpit_test` for source-owned Flutter integration tests and
 `case`/`suite` for black-box or cross-technology journeys.
 
+### Mock HTTP With A Scenario
+
+Keep scenario files in `cockpit/mocks/`, next to the Cockpit entrypoint, and
+let the running app answer HTTP from one instead of the real network:
+
+```bash
+cockpit dev mock
+cockpit dev mock --file cockpit/mocks/checkout-error.yaml
+cockpit dev mock --input '{scenario: slow http: [{id: cart path: /api/cart* delayMs: 2000}]}'
+cockpit dev network --uri /api/cart
+cockpit dev mock clear
+```
+
+`dev mock` with no arguments reports whether the session can mock, the
+scenario in effect with the hit count of every rule, and the files `--file`
+accepts. `--file` is relative to the working directory. A scenario is YAML,
+JSON, or LON; the first rule whose method, host, path pattern, and query
+constraints match answers the request, and every other request reaches the
+network. Mocked entries carry `mock: {scenario rule}` in the network index and
+still fail the claim when their status says so. A change survives `dev restart`
+and is what the next launch starts with; `--transient` keeps it to the current
+run of the app. Apply only what the claim needs, assert on it, then clear it.
+
 ### Batch Known Actions And Keep Output Small
 
 Join only known ordered mutations with `&&`; never use a single `&`:
@@ -932,6 +955,10 @@ reads show their current state and body artifact until the response ends. WebSoc
 connections and frame activity are indexed. Text frames may be previewed; binary and
 unsafe payloads stay metadata or files. Raw socket interception is unsupported.
 
+Requests answered by a mock scenario are indexed like any other and carry a
+`mock` marker that names the scenario and the rule. No socket exists behind
+them, so `--body` reports `networkBodyUnavailable` instead of a payload.
+
 ```bash
 cockpit dev network
 cockpit dev network 37
@@ -1133,6 +1160,27 @@ segment may be active, segments may not overlap, and each completed segment is
 published as `performance/<name>.json`. Failure, cancellation, and timeout
 attempt residual performance cleanup. A target without the advertised
 performance capability is blocked before execution.
+
+Black-box cases can answer HTTP from a mock scenario, which keeps a claim
+about an error, empty, or slow state reachable without changing the backend:
+
+```yaml
+- stepId: mockRelay
+  mock: {file: cockpit/mocks/sync-health-degraded.yaml}
+- stepId: openSettings
+  action: {type: tap, locator: {text: Settings}}
+- stepId: expectDegraded
+  action: {type: assertVisible, locator: {text: Relay degraded}}
+- stepId: realRelay
+  clearMock: {}
+```
+
+`mock` takes a workspace-relative `file` or an inline `scenario` with `http`
+rules, and reaches the app before the next step runs. Mock steps are
+transient: a run that used one settles the session back to the scenario it
+declared, or clears it, and records that as `mock.restore` in `finally`. A
+target that cannot mock HTTP, such as a web build, blocks the case before it
+runs; tag such cases and exclude the tag for that target.
 
 For Flutter performance work, use `cockpit.profile` around the smallest
 meaningful interaction. It records the engine's original `FrameTiming` values,

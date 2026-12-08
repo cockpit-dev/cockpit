@@ -119,6 +119,27 @@ out case attempts to stop the active window during cleanup. If the selected
 target does not advertise performance capture, validation/run is blocked with
 a capability error instead of guessing.
 
+Mock steps answer HTTP inside the app from a scenario, so a case can reach an
+error, empty, or slow backend state without a changed server:
+
+```yaml
+- stepId: degradeRelay
+  mock: {file: cockpit/mocks/sync-health-degraded.yaml}
+- stepId: inlineRelay
+  mock:
+    scenario: relay-unavailable
+    http: [{id: health, path: /sync/health, status: 503, delayMs: 2000}]
+- stepId: realRelay
+  clearMock: {}
+```
+
+`mock` takes either `file`, relative to the workspace root and confined to
+it, or `scenario` with `http` rules. Both are literal: variables are not
+interpolated into a scenario. A mock step reaches the running target before
+the next step starts and is reported as `mock.apply`; `clearMock` is reported
+as `mock.clear`. A target that cannot mock HTTP, such as a web build, blocks
+the case before it runs instead of passing against the real network.
+
 Search the bundled schema by action name for exact fields, for example:
 
 ```bash
@@ -151,11 +172,16 @@ silently differ from the baseline scope.
 - `loop`: while its condition is satisfied, runs nested steps up to
   `maxIterations`; it succeeds when the condition becomes unsatisfied.
 - `call`: expands a named fragment without duplicating steps.
+- `mock`/`clearMock`: answer HTTP from a scenario until the case is over.
 - suite fixtures: reusable suite- or case-attempt-scoped setup/teardown.
 
 Use bounded control flow only. Cleanup gets a separate `cleanupTimeoutMs` and
 individual step budgets. Do not add another pre/post DSL outside these
 canonical primitives because it would be absent from the report fact graph.
+
+Mock steps are transient. Once a run used one, it puts the target back to the
+scenario it declared, or clears it, and records that as a `mock.restore` step
+in `finally`, whether the case passed, failed, or was cancelled.
 
 `retry` always restarts its complete nested sequence. Keep non-idempotent
 mutations such as taps, submissions, saves, purchases, deletes, and navigation
@@ -198,6 +224,10 @@ Suites add:
 skip does not invalidate independent cases. Give unrelated cases no dependency
 edge so the scheduler can run them concurrently. Use deterministic fixture
 ownership and isolated output/state when several rows or projects execute.
+
+A web target cannot mock HTTP. Tag cases that use mock steps, such as
+`requires-http-mock`, and put that tag in `excludeTags` for a web run: the
+case is then skipped instead of blocked.
 
 ## Run Protocol
 

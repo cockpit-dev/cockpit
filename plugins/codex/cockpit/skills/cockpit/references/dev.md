@@ -10,6 +10,7 @@ normal Flutter loop.
 - [Mixed-stack boundaries](#mixed-stack-boundaries)
 - [Recovery](#recovery)
 - [Locators](#locators)
+- [Mock HTTP](#mock-http)
 - [Timeouts](#timeouts)
 - [Parallel projects](#parallel-projects)
 - [Advanced operations](#advanced-operations)
@@ -344,6 +345,53 @@ running every category blindly:
 For a visible claim, take one current screenshot after the terminal state. For
 an animation-specific visual claim, capture only named checkpoints; do not emit
 or retain every frame.
+
+## Mock HTTP
+
+A mock scenario is one YAML, JSON, or LON document that makes the running app
+answer matching HTTP requests itself; every other request still reaches the
+network. Keep scenarios in `cockpit/mocks/`, next to the Cockpit entrypoint,
+which is `mocks/` when the project itself is the shell:
+
+```yaml
+scenario: checkout-error
+http:
+  - id: cart-slow
+    method: GET
+    path: /api/cart*
+    delayMs: 2000
+    times: 1
+  - id: cart-error
+    path: /api/cart*
+    status: 500
+    body: {message: upstream unavailable}
+```
+
+`id` and `path` are required. `*` matches within one path segment and `**`
+across segments; `method`, `host` with an optional port, and `query` narrow a
+rule. The first matching rule answers the request, `times` limits how many it
+answers, and `abort: true` fails the connection instead. A `body` object is
+sent as JSON and a string as `text/plain`; a scenario holds at most 64 rules.
+
+```bash
+cockpit dev mock
+cockpit dev mock --file cockpit/mocks/checkout-error.yaml
+cockpit dev mock --input '{scenario: slow http: [{id: cart path: /api/cart delayMs: 2000}]}'
+cockpit dev mock clear
+```
+
+`--file` is relative to the working directory. Without a scenario, `dev mock`
+reports whether the session can mock, the scenario in effect with a hit count
+per rule, and the project's scenario files. Mocked requests appear in
+`dev network` with a `mock` marker and keep their status, so a mocked 500 is
+still a failed request.
+
+A change is what `dev restart` and the next `dev start` start from. Cockpit
+keeps it with the project and device in its own state, never in the
+repository. Add `--transient` to keep a change to the current run of the app.
+`declaredMock` names the scenario the next launch would start from whenever
+it differs from the one in effect. Clear the scenario once the real network
+is needed again.
 
 ## Timeouts
 

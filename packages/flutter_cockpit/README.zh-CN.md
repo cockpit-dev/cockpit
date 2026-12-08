@@ -244,6 +244,7 @@ flutter run --target main.dart
 - 截图和录屏请求
 - 交互录制、replay 验证与用例导出
 - 远程会话状态与命令端点
+- HTTP mock 场景，可从宿主下发并跨重启保留
 
 ### 交互录制器
 
@@ -289,6 +290,32 @@ build/raster/vsync/总耗时、p50/p90/p99/最大值、jank、cache 峰值；集
 数据适合做性能判断。
 VM timeline 和 GC 统计请使用 `flutter_cockpit_test` 的 `cockpit.profile`；不支持的
 平台会返回 unavailable，不会用猜测值填充。
+
+### HTTP mock
+
+`dart:io` 网络观测器还能让运行中的应用直接用 mock 场景应答 HTTP，这样无需改动
+服务端、也无需应用代码，就能进入后端报错、空数据或慢响应的状态。远程会话状态通过
+`httpMock` 声明这一能力：web 没有 `HttpOverrides`，自定义网络观测器不经过
+Cockpit，这两种情况下为 false。`cockpit` CLI、`mock.apply` 与 `mock.clear` 操作、
+以及用例里的 `mock` 步骤，都通过 `POST /mock/apply` 和 `POST /mock/clear`
+下发场景。命中的请求不会离开应用，但会像其它请求一样进入网络索引，并带上应答它的
+场景与规则。
+
+场景随启动通过 `FLUTTER_COCKPIT_MOCK_SCENARIO` dart define 进入应用，并在
+`runApp` 之前装好，因此第一个请求就已经被应答。之后的每次变更都写进应用临时目录里的
+一条记录，记录名取自 `FLUTTER_COCKPIT_REMOTE_LAUNCH_ID` define，由下一个 isolate
+读回：热重启会保留变更后的场景，清除也同样生效，不会退回到启动时那个已经过期的
+define。对于不是由 Cockpit 启动的运行，`mockRestart.launchScenario`
+以场景 JSON 提供启动场景：
+
+```dart
+const FlutterCockpitConfiguration(
+  mockRestart: FlutterCockpitMockRestartConfiguration(
+    launchScenario:
+        '{"scenario":"offline","http":[{"id":"feed","path":"/feed","status":503}]}',
+  ),
+)
+```
 
 ### 开发期性能插件
 
