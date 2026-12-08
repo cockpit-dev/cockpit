@@ -188,6 +188,29 @@ final class CockpitTestStopPerformancePlanOperation
   final int settleMs;
 }
 
+/// Makes [scenario] answer the application's HTTP traffic until the run
+/// changes it again.
+final class CockpitTestMockPlanOperation extends CockpitTestPlanOperation {
+  const CockpitTestMockPlanOperation(this.scenario);
+
+  final CockpitMockScenario scenario;
+}
+
+/// Makes the application reach the real network again until the run changes
+/// that.
+final class CockpitTestClearMockPlanOperation extends CockpitTestPlanOperation {
+  const CockpitTestClearMockPlanOperation();
+}
+
+/// Returns the application to the scenario its target declares, or to the
+/// real network when it declares none.
+///
+/// Only the residual cleanup of a run that mocked issues it.
+final class CockpitTestRestoreMockPlanOperation
+    extends CockpitTestPlanOperation {
+  const CockpitTestRestoreMockPlanOperation();
+}
+
 final class CockpitTestIfPlanOperation extends CockpitTestPlanOperation {
   CockpitTestIfPlanOperation({
     required this.condition,

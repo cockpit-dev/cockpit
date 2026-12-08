@@ -93,6 +93,7 @@ void main() {
           'mixedPlaneBlackBox',
           'locationTravel',
           'matrixEvidence',
+          'mockSyncHealth',
           'nativeBlackBox',
           'recordingLifecycle',
         }),

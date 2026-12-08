@@ -2160,6 +2160,12 @@
         },
         "call": {
           "$ref": "#/$defs/callOperation"
+        },
+        "mock": {
+          "$ref": "#/$defs/mockOperation"
+        },
+        "clearMock": {
+          "$ref": "#/$defs/clearMockOperation"
         }
       },
       "patternProperties": {
@@ -2193,6 +2199,12 @@
         },
         {
           "required": ["call"]
+        },
+        {
+          "required": ["mock"]
+        },
+        {
+          "required": ["clearMock"]
         }
       ],
       "additionalProperties": false
@@ -2255,6 +2267,132 @@
           "maximum": 60000
         }
       },
+      "additionalProperties": false
+    },
+    "mockOperation": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "scenario": {
+          "type": "string",
+          "pattern": "^[^\\s\\u0000-\\u001f\\u007f]{1,64}$"
+        },
+        "http": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/mockHttpRule"
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": ["file"],
+          "not": {
+            "anyOf": [
+              { "required": ["scenario"] },
+              { "required": ["http"] }
+            ]
+          }
+        },
+        {
+          "required": ["scenario"],
+          "not": { "required": ["file"] }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "clearMockOperation": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "mockHttpRule": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "method": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "query": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 200,
+          "maximum": 599
+        },
+        "headers": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 8192,
+            "pattern": "^[^\\r\\n]*$"
+          }
+        },
+        "body": {},
+        "delayMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60000
+        },
+        "times": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "abort": {
+          "type": "boolean"
+        }
+      },
+      "required": ["id", "path"],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "abort": { "const": true } },
+            "required": ["abort"]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                { "required": ["status"] },
+                { "required": ["headers"] },
+                { "required": ["body"] }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "status": { "enum": [204, 304] } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": { "body": { "type": "null" } }
+          }
+        }
+      ],
       "additionalProperties": false
     },
     "ifOperation": {

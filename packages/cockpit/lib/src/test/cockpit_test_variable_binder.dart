@@ -3,15 +3,21 @@ import 'dart:math';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 
+import '../foundation/cockpit_mock_scenario_document.dart';
 import 'cockpit_test_document_compiler.dart';
 import 'cockpit_test_execution_plan.dart';
+import 'cockpit_test_scenario_file.dart';
 import 'cockpit_test_secret_resolver.dart';
 
 final class CockpitTestVariableBinder {
-  CockpitTestVariableBinder({Random? secureRandom})
-    : _random = secureRandom ?? Random.secure();
+  CockpitTestVariableBinder({
+    Random? secureRandom,
+    CockpitTestScenarioFileReader? scenarioFileReader,
+  }) : _random = secureRandom ?? Random.secure(),
+       _scenarioFileReader = scenarioFileReader;
 
   final Random _random;
+  final CockpitTestScenarioFileReader? _scenarioFileReader;
 
   CockpitTestExecutionPlan bind(
     CockpitCompiledTestCase compiled, {
@@ -66,6 +72,7 @@ final class CockpitTestVariableBinder {
       compiled: compiled,
       environment: environment,
       fragments: testCase.fragments,
+      scenarioFileReader: _scenarioFileReader,
     );
     final resolvedInputs = <String, Object?>{
       for (final entry in testCase.variables.entries)
@@ -142,11 +149,13 @@ final class _BindingContext {
     required this.compiled,
     required this.environment,
     required this.fragments,
-  });
+    required CockpitTestScenarioFileReader? scenarioFileReader,
+  }) : _scenarioFileReader = scenarioFileReader;
 
   final CockpitCompiledTestCase compiled;
   final Map<String, Object?> environment;
   final Map<String, List<CockpitTestStepTemplate>> fragments;
+  final CockpitTestScenarioFileReader? _scenarioFileReader;
 
   List<CockpitTestExecutionNode> bindSteps(
     List<CockpitTestStepTemplate> steps, {
@@ -241,6 +250,10 @@ final class _BindingContext {
       CockpitTestStartPerformancePlanOperation(name: name, mode: mode),
     CockpitTestStopPerformanceOperationTemplate(:final settleMs) =>
       CockpitTestStopPerformancePlanOperation(settleMs: settleMs),
+    CockpitTestMockOperationTemplate(:final file, :final scenario) =>
+      CockpitTestMockPlanOperation(scenario ?? readScenarioFile(file!)),
+    CockpitTestClearMockOperationTemplate() =>
+      const CockpitTestClearMockPlanOperation(),
     CockpitTestIfOperationTemplate(
       :final condition,
       :final thenSteps,
@@ -303,6 +316,31 @@ final class _BindingContext {
       'Call operations must be expanded before operation binding.',
     ),
   };
+
+  /// The scenario a `mock` step keeps in [file], read before anything runs so
+  /// that a missing or invalid file fails the case as a binding.
+  CockpitMockScenario readScenarioFile(String file) {
+    final reader = _scenarioFileReader;
+    if (reader == null) {
+      throw _bindingError(
+        'Mock scenario file $file cannot be read because no scenario file '
+        'reader is configured.',
+      );
+    }
+    final String source;
+    try {
+      source = reader(file);
+    } on CockpitTestScenarioFileException catch (error) {
+      throw _bindingError(error.message);
+    }
+    try {
+      return cockpitDecodeMockScenario(source, path: file);
+    } on FormatException catch (error) {
+      throw _bindingError(
+        'Mock scenario file $file is invalid: ${error.message}',
+      );
+    }
+  }
 
   CockpitTestAction bindAction(CockpitTestActionTemplate template) {
     try {

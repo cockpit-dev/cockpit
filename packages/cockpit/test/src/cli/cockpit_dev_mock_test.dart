@@ -443,6 +443,55 @@ http:
     },
   );
 
+  test(
+    'dev mock reports mocks/ when the project is itself the Cockpit shell',
+    () async {
+      final shell = await runtime.bindDevelopmentSession(
+        checkout: await runtime.checkoutIdentity(),
+        projectPath: projectDirectory.path,
+        workspaceId: 'workspace-1',
+        sessionId: 'session-shell',
+        targetId: 'target-1',
+        appId: 'app-shell',
+        entrypoint: 'main.dart',
+        platform: 'macos',
+        deviceId: 'macos',
+      );
+      final mocks = await Directory(
+        p.join(projectDirectory.path, 'mocks'),
+      ).create();
+      await File(
+        p.join(mocks.path, 'relay.yaml'),
+      ).writeAsString('scenario: relay-degraded\n');
+      final dev = CockpitDevRuntime(
+        runtime,
+        operationInvoker: (_, kind, _) async => _result(
+          kind,
+          output: const <String, Object?>{
+            'available': true,
+            'mock': <String, Object?>{'http': <Object?>[]},
+          },
+        ),
+      );
+
+      expect(
+        await CockpitDevMockService(
+          runtime,
+          dev,
+        ).status(sessionReference: shell.handleId),
+        cockpitSuccessExitCode,
+      );
+
+      final output = lon.decode(stdout.toString())! as Map<Object?, Object?>;
+      expect(output['scenarios'], <Object?>[
+        <String, Object?>{
+          'file': 'app/mocks/relay.yaml',
+          'name': 'relay-degraded',
+        },
+      ]);
+    },
+  );
+
   test('dev mock has no next step while a scenario is in effect', () async {
     final dev = CockpitDevRuntime(
       runtime,

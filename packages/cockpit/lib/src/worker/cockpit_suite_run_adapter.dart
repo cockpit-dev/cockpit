@@ -19,6 +19,7 @@ import '../suite/cockpit_suite_scheduler.dart';
 import '../test/cockpit_test_document_compiler.dart';
 import '../test/cockpit_test_execution_plan.dart';
 import '../test/cockpit_test_safety_policy.dart';
+import '../test/cockpit_test_scenario_file.dart';
 import '../test/cockpit_test_secret_resolver.dart';
 import '../test/cockpit_test_variable_binder.dart';
 import 'cockpit_case_run_adapter.dart';
@@ -49,6 +50,7 @@ final class CockpitSuiteRunAdapterFactory {
     required CockpitWorkerRunEventStore eventStore,
     required CockpitWorkerSuiteRunStore runStore,
     CockpitWorkerArtifactPublisher? artifactPublisher,
+    CockpitTestScenarioFileReader? scenarioFileReader,
     DateTime Function()? utcNow,
   }) : _documents = documents,
        _sessions = sessions,
@@ -60,6 +62,7 @@ final class CockpitSuiteRunAdapterFactory {
        _eventStore = eventStore,
        _runStore = runStore,
        _artifactPublisher = artifactPublisher,
+       _scenarioFileReader = scenarioFileReader,
        _utcNow = utcNow ?? (() => DateTime.now().toUtc());
 
   final String workspaceId;
@@ -77,6 +80,7 @@ final class CockpitSuiteRunAdapterFactory {
   final CockpitWorkerRunEventStore _eventStore;
   final CockpitWorkerSuiteRunStore _runStore;
   final CockpitWorkerArtifactPublisher? _artifactPublisher;
+  final CockpitTestScenarioFileReader? _scenarioFileReader;
   final DateTime Function() _utcNow;
 
   CockpitWorkspaceOperationAdapter
@@ -182,6 +186,7 @@ final class CockpitSuiteRunAdapterFactory {
       eventStore: _eventStore,
       runStore: _runStore,
       artifactPublisher: _artifactPublisher,
+      scenarioFileReader: _scenarioFileReader,
       initialSessionBindings: reservation.sessionBindings,
       utcNow: _utcNow,
     );
@@ -480,6 +485,7 @@ final class _SuiteAttemptExecution
     required CockpitWorkerRunEventStore eventStore,
     required CockpitWorkerSuiteRunStore runStore,
     required CockpitWorkerArtifactPublisher? artifactPublisher,
+    required CockpitTestScenarioFileReader? scenarioFileReader,
     required Map<String, String> initialSessionBindings,
     required DateTime Function() utcNow,
   }) : _sessions = sessions,
@@ -491,6 +497,7 @@ final class _SuiteAttemptExecution
        _eventStore = eventStore,
        _runStore = runStore,
        _artifactPublisher = artifactPublisher,
+       _scenarioFileReader = scenarioFileReader,
        _utcNow = utcNow,
        _rowSessionAffinity = CockpitSuiteRowSessionAffinity(
          plan,
@@ -514,6 +521,7 @@ final class _SuiteAttemptExecution
   final CockpitWorkerRunEventStore _eventStore;
   final CockpitWorkerSuiteRunStore _runStore;
   final CockpitWorkerArtifactPublisher? _artifactPublisher;
+  final CockpitTestScenarioFileReader? _scenarioFileReader;
   final DateTime Function() _utcNow;
   final CockpitSuiteRowSessionAffinity _rowSessionAffinity;
   final Map<String, Map<String, Future<_SuiteRowResourceBoundary>>>
@@ -644,7 +652,9 @@ final class _SuiteAttemptExecution
     final startedAt = _utcNow();
     late final CockpitTestExecutionPlan plan;
     try {
-      plan = CockpitTestVariableBinder().bind(compiled, inputs: node.inputs);
+      plan = CockpitTestVariableBinder(
+        scenarioFileReader: _scenarioFileReader,
+      ).bind(compiled, inputs: node.inputs);
     } on CockpitTestBindingException catch (error) {
       return _suiteRuntimeFailure(
         attemptId: attemptId,
@@ -779,6 +789,7 @@ final class _SuiteAttemptExecution
         captureAdapter: session.captureAdapter,
         recordingAdapter: session.recordingAdapter,
         performanceAdapter: session.performanceAdapter,
+        mockAdapter: session.mockAdapter,
         systemAutomationAdapter: session.systemAutomationAdapter,
         systemCaptureAdapter: session.systemCaptureAdapter,
         systemRecordingAdapter: session.systemRecordingAdapter,

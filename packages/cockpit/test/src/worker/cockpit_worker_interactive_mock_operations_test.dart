@@ -9,6 +9,7 @@ import 'package:cockpit/src/application/cockpit_session_registry.dart';
 import 'package:cockpit/src/foundation/cockpit_locked_json_store.dart';
 import 'package:cockpit/src/foundation/cockpit_permissions.dart';
 import 'package:cockpit/src/session/cockpit_remote_session_handle.dart';
+import 'package:cockpit/src/worker/cockpit_case_run_adapter.dart';
 import 'package:cockpit/src/worker/cockpit_json_rpc_peer.dart';
 import 'package:cockpit/src/worker/cockpit_mock_declaration_store.dart';
 import 'package:cockpit/src/worker/cockpit_worker_application_support.dart';
@@ -267,6 +268,58 @@ void main() {
     }
     expect(harness.app.requestCount, 0);
   });
+
+  test(
+    'a session that can mock settles case runs on the declared scenario',
+    () async {
+      final harness = await _Harness.create();
+      addTearDown(harness.dispose);
+      await harness.apply('relay-degraded');
+
+      final mock = (await harness.selectSession()).mockAdapter!;
+      await mock.apply(
+        const CockpitMockScenario(name: 'checkout-error'),
+        timeout: const Duration(seconds: 5),
+      );
+      // A case run never decides what the next launch starts from.
+      expect(harness.app.uris.last, '/mock/apply?persist=false');
+      expect(await harness.declaredName(), 'relay-degraded');
+
+      final restored = await mock.restore(timeout: const Duration(seconds: 5));
+
+      expect(restored.changed, isTrue);
+      expect(harness.app.uris.last, '/mock/apply?persist=false');
+      expect(harness.app.applyBodies.last['scenario'], 'relay-degraded');
+      expect(await harness.declaredName(), 'relay-degraded');
+    },
+  );
+
+  test(
+    'a session with nothing declared settles case runs on the real network',
+    () async {
+      final harness = await _Harness.create();
+      addTearDown(harness.dispose);
+
+      final mock = (await harness.selectSession()).mockAdapter!;
+      await mock.apply(
+        const CockpitMockScenario(name: 'checkout-error'),
+        timeout: const Duration(seconds: 5),
+      );
+      await mock.restore(timeout: const Duration(seconds: 5));
+
+      expect(harness.app.uris.last, '/mock/clear?persist=false');
+    },
+  );
+
+  test('a session that cannot mock offers no mock adapter', () async {
+    final harness = await _Harness.create();
+    addTearDown(harness.dispose);
+    harness.app.unavailable = true;
+
+    final session = await harness.selectSession();
+
+    expect(session.mockAdapter, isNull);
+  });
 }
 
 final class _Harness {
@@ -300,11 +353,13 @@ final class _Harness {
     final stateRoot = p.join(workspaceRoot, 'state');
     await Directory(stateRoot).create();
     final app = await _FakeMockApp.start();
+    final declarations = CockpitMockDeclarationStore.memory();
     final registry = CockpitWorkerRuntimeRegistry(
       workspaceId: 'workspaceA',
       workspaceRoot: workspaceRoot,
       stateRoot: stateRoot,
       stateStore: CockpitInMemoryWorkerRuntimeStateStore(),
+      mockDeclarations: declarations,
     );
     final targetId = await registry.registerTarget(
       const CockpitWorkerTargetRegistration(
@@ -343,7 +398,6 @@ final class _Harness {
       registry: registry,
       artifactRetainer: artifactRetainer,
     );
-    final declarations = CockpitMockDeclarationStore.memory();
     final operations = CockpitWorkerInteractiveOperations(
       workspaceId: 'workspaceA',
       workspaceRoot: workspaceRoot,
@@ -449,6 +503,17 @@ final class _Harness {
     ))?.name;
   }
 
+  /// The session a case run of this target would be given.
+  Future<CockpitWorkerHealthySession> selectSession() =>
+      _registry.selectHealthySession(
+        targetId: targetId,
+        requirements: CockpitTestTargetRequirements(
+          platform: 'android',
+          targetKind: 'flutterApp',
+          plane: CockpitTestPlane.semantic,
+        ),
+      );
+
   /// Runs one operation the way the worker does: the adapter prepares it and
   /// the backend executes it.
   Future<Map<String, Object?>> run(
@@ -497,7 +562,8 @@ final class _NoopDirectorySyncer implements CockpitDirectorySyncer {
   Future<void> sync(String directoryPath) async {}
 }
 
-/// Serves the mock routes of one live app behind a loopback port.
+/// Serves the health routes and the mock routes of one live app behind a
+/// loopback port.
 final class _FakeMockApp {
   _FakeMockApp._(this._server);
 
@@ -540,7 +606,38 @@ final class _FakeMockApp {
     requests.add('${request.method} ${request.uri.path}');
     uris.add(request.uri.toString());
     request.response.headers.contentType = ContentType.json;
-    if (unavailable) {
+    if (request.uri.path == '/ping') {
+      request.response.write(jsonEncode(const <String, Object?>{'ok': true}));
+    } else if (request.uri.path == '/ready') {
+      request.response.write(jsonEncode(const <String, Object?>{'ok': true}));
+    } else if (request.uri.path == '/health') {
+      request.response.write(
+        jsonEncode(
+          CockpitRemoteSessionStatus(
+            sessionId: 'mock-app',
+            platform: 'android',
+            transportType: 'remoteHttp',
+            currentRouteName: '/home',
+            capabilities: CockpitCapabilities(
+              platform: 'android',
+              transportType: 'remoteHttp',
+              supportsInAppControl: true,
+              supportsFlutterViewCapture: true,
+              supportsNativeScreenCapture: false,
+              supportsHostAutomation: false,
+              supportedCommands: const <CockpitCommandType>[],
+              supportedLocatorStrategies: const <CockpitLocatorKind>[],
+            ),
+            recordingCapabilities: CockpitRecordingCapabilities(
+              supportsNativeRecording: false,
+            ),
+            snapshot: CockpitSnapshot(routeName: '/home'),
+            // What the session tells case runs about its mock routes.
+            httpMock: !unavailable,
+          ).toJson(),
+        ),
+      );
+    } else if (unavailable) {
       request.response.statusCode = HttpStatus.notImplemented;
       request.response.write(
         jsonEncode(const <String, Object?>{
@@ -560,7 +657,8 @@ final class _FakeMockApp {
           'changed': true,
           'scenario': body['scenario'],
           'http': <Object?>[
-            for (final rule in body['http']! as List<Object?>)
+            for (final rule
+                in body['http'] as List<Object?>? ?? const <Object?>[])
               <String, Object?>{
                 'id': (rule as Map<Object?, Object?>)['id'],
                 'hits': 0,

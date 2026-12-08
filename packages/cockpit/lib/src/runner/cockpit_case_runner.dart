@@ -2,6 +2,7 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 
 import '../adapters/cockpit_automation_adapter.dart';
 import '../adapters/cockpit_capture_adapter.dart';
+import '../adapters/cockpit_mock_adapter.dart';
 import '../adapters/cockpit_recording_adapter.dart';
 import '../adapters/cockpit_performance_adapter.dart';
 import '../artifacts/cockpit_test_attempt_bundle_writer.dart';
@@ -11,6 +12,7 @@ import '../test/cockpit_test_action_lowerer.dart';
 import '../test/cockpit_test_document_compiler.dart';
 import '../test/cockpit_test_execution_plan.dart';
 import '../test/cockpit_test_safety_policy.dart';
+import '../test/cockpit_test_scenario_file.dart';
 import '../test/cockpit_test_secret_resolver.dart';
 import '../test/cockpit_test_variable_binder.dart';
 import 'cockpit_case_driver_delegate.dart';
@@ -23,6 +25,7 @@ final class CockpitCaseRunner {
     CockpitCaptureAdapter? captureAdapter,
     CockpitRecordingAdapter? recordingAdapter,
     CockpitPerformanceAdapter? performanceAdapter,
+    CockpitMockAdapter? mockAdapter,
     CockpitAutomationAdapter? systemAutomationAdapter,
     CockpitCaptureAdapter? systemCaptureAdapter,
     CockpitRecordingAdapter? systemRecordingAdapter,
@@ -31,10 +34,12 @@ final class CockpitCaseRunner {
     CockpitTestBundlePrePublicationValidator? bundlePrePublicationValidator,
     CockpitMonotonicClock? clock,
     CockpitTestActionLowerer lowerer = const CockpitTestActionLowerer(),
+    CockpitTestScenarioFileReader? scenarioFileReader,
   }) : _automationAdapter = automationAdapter,
        _captureAdapter = captureAdapter,
        _recordingAdapter = recordingAdapter,
        _performanceAdapter = performanceAdapter,
+       _mockAdapter = mockAdapter,
        _systemAutomationAdapter = systemAutomationAdapter,
        _systemCaptureAdapter = systemCaptureAdapter,
        _systemRecordingAdapter = systemRecordingAdapter,
@@ -42,12 +47,14 @@ final class CockpitCaseRunner {
        _safetyPolicy = safetyPolicy,
        _bundlePrePublicationValidator = bundlePrePublicationValidator,
        _clock = clock ?? CockpitSystemMonotonicClock(),
-       _lowerer = lowerer;
+       _lowerer = lowerer,
+       _scenarioFileReader = scenarioFileReader;
 
   final CockpitAutomationAdapter _automationAdapter;
   final CockpitCaptureAdapter? _captureAdapter;
   final CockpitRecordingAdapter? _recordingAdapter;
   final CockpitPerformanceAdapter? _performanceAdapter;
+  final CockpitMockAdapter? _mockAdapter;
   final CockpitAutomationAdapter? _systemAutomationAdapter;
   final CockpitCaptureAdapter? _systemCaptureAdapter;
   final CockpitRecordingAdapter? _systemRecordingAdapter;
@@ -57,6 +64,7 @@ final class CockpitCaseRunner {
   _bundlePrePublicationValidator;
   final CockpitTestActionLowerer _lowerer;
   final CockpitMonotonicClock _clock;
+  final CockpitTestScenarioFileReader? _scenarioFileReader;
   final CockpitTestAttemptBundleWriter _bundleWriter =
       const CockpitTestAttemptBundleWriter();
 
@@ -99,7 +107,9 @@ final class CockpitCaseRunner {
       plan = preparedPlan;
     } else {
       try {
-        plan = CockpitTestVariableBinder().bind(compiled, inputs: inputs);
+        plan = CockpitTestVariableBinder(
+          scenarioFileReader: _scenarioFileReader,
+        ).bind(compiled, inputs: inputs);
       } on CockpitTestBindingException catch (error) {
         return _publishPreparationFailure(
           compiled: compiled,
@@ -180,6 +190,7 @@ final class CockpitCaseRunner {
       captureAdapter: _captureAdapter,
       recordingAdapter: _recordingAdapter,
       performanceAdapter: _performanceAdapter,
+      mockAdapter: _mockAdapter,
       secretResolver: _secretResolver,
       safetyPolicy: _safetyPolicy,
       lowerer: _lowerer,
@@ -353,6 +364,16 @@ final class CockpitCaseRunner {
           message:
               'Performance capture is requested but no performance adapter '
               'is configured.',
+          stepId: node.stepId,
+        );
+      } else if ((operation is CockpitTestMockPlanOperation ||
+              operation is CockpitTestClearMockPlanOperation) &&
+          _mockAdapter == null) {
+        return CockpitTestError(
+          code: CockpitTestErrorCode.unsupportedAction,
+          message:
+              'HTTP mocking is requested but the target cannot mock HTTP '
+              'traffic.',
           stepId: node.stepId,
         );
       }

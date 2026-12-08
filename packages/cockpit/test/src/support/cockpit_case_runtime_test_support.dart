@@ -47,14 +47,23 @@ final class DeterministicCaseDelegate implements CockpitCaseExecutionDelegate {
   hangingActions = <String, Completer<CockpitTestKernelOperationResult>>{};
   final Map<String, Duration> actionTimeouts = <String, Duration>{};
   final Map<String, Duration> conditionTimeouts = <String, Duration>{};
+
+  /// The cleanup the run owes once its steps end.
+  List<CockpitTestExecutionNode> residualNodes = <CockpitTestExecutionNode>[
+    actionNode(
+      'residualCleanup',
+      'finally',
+      executionId: 'finally/residualCleanup',
+    ),
+  ];
   CockpitTestError? residualError;
 
+  /// Failures of individual residual steps, by step id.
+  final Map<String, CockpitTestError> residualErrors =
+      <String, CockpitTestError>{};
+
   @override
-  CockpitTestExecutionNode get residualCleanupNode => actionNode(
-    'residualCleanup',
-    'finally',
-    executionId: 'finally/residualCleanup',
-  );
+  List<CockpitTestExecutionNode> get residualCleanupNodes => residualNodes;
 
   @override
   Future<CockpitTestKernelOperationResult> executeAction({
@@ -143,12 +152,37 @@ final class DeterministicCaseDelegate implements CockpitCaseExecutionDelegate {
   }
 
   @override
+  Future<CockpitTestKernelOperationResult> applyMock({
+    required CockpitTestExecutionNode node,
+    required CockpitTestMockPlanOperation operation,
+    required Duration timeout,
+    required bool cleanup,
+    required CockpitCaseOperationLease lease,
+  }) async {
+    events.add('mock:apply:${node.stepId}');
+    return const CockpitTestKernelOperationResult.success();
+  }
+
+  @override
+  Future<CockpitTestKernelOperationResult> clearMock({
+    required CockpitTestExecutionNode node,
+    required CockpitTestClearMockPlanOperation operation,
+    required Duration timeout,
+    required bool cleanup,
+    required CockpitCaseOperationLease lease,
+  }) async {
+    events.add('mock:clear:${node.stepId}');
+    return const CockpitTestKernelOperationResult.success();
+  }
+
+  @override
   Future<CockpitTestKernelOperationResult> cleanupResidual({
+    required CockpitTestExecutionNode node,
     required Duration timeout,
     required CockpitCaseOperationLease lease,
   }) async {
     events.add('cleanup:residual');
-    final error = residualError;
+    final error = residualErrors[node.stepId] ?? residualError;
     return error == null
         ? const CockpitTestKernelOperationResult.success()
         : CockpitTestKernelOperationResult.failure(error);

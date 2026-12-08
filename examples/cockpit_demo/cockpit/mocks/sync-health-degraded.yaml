@@ -1,8 +1,11 @@
 # Answers the demo's relay health probe with a 503, so Settings reports a
 # degraded relay without turning on the app's own failure-mode switch.
 #
-# Apply it with:
-#   cockpit dev mock --file cockpit/mocks/sync-health-degraded.yaml
+# Apply it from this shell directory with:
+#   cockpit dev mock --file mocks/sync-health-degraded.yaml
+#
+# e2e/cases/mock_sync_health.case.yaml applies the same file from a case step,
+# where the path is relative to the workspace root.
 #
 # The relay listens on a port chosen at launch, so the rule matches the path
 # on any host.

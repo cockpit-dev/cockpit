@@ -16,6 +16,7 @@ import '../development/cockpit_development_session_handle.dart';
 import '../foundation/cockpit_ids.dart';
 import '../remote/cockpit_remote_automation_adapter.dart';
 import '../remote/cockpit_remote_capture_adapter.dart';
+import '../remote/cockpit_remote_mock_adapter.dart';
 import '../remote/cockpit_remote_performance_adapter.dart';
 import '../remote/cockpit_remote_recording_adapter.dart';
 import '../remote/cockpit_remote_session_client.dart';
@@ -29,6 +30,7 @@ import '../system_control/cockpit_system_test_automation_adapter.dart';
 import '../system_control/cockpit_system_test_evidence_adapters.dart';
 import '../system_control/cockpit_system_test_target.dart';
 import 'cockpit_case_run_adapter.dart';
+import 'cockpit_mock_declaration_store.dart';
 import 'cockpit_worker_artifact_registry.dart';
 import 'cockpit_worker_document_index.dart';
 import 'cockpit_worker_resource_identity.dart';
@@ -194,6 +196,7 @@ final class CockpitWorkerRuntimeRegistry
     CockpitSystemControlService? systemControlService,
     CockpitSystemControlActionService? systemActionService,
     CockpitTokenGenerator? tokenGenerator,
+    CockpitMockDeclarationStore? mockDeclarations,
     DateTime Function()? utcNow,
   }) : _stateStore = stateStore,
        _stopAppService = stopAppService ?? CockpitStopAppService(),
@@ -203,6 +206,8 @@ final class CockpitWorkerRuntimeRegistry
            runOwnershipAuthority ??
            const CockpitDenyAllWorkerRunOwnershipAuthority(),
        _tokenGenerator = tokenGenerator ?? CockpitSecureTokenGenerator(),
+       _mockDeclarations =
+           mockDeclarations ?? CockpitMockDeclarationStore.memory(),
        _utcNow = utcNow ?? (() => DateTime.now().toUtc()) {
     _systemControlService =
         systemControlService ?? CockpitSystemControlService();
@@ -230,6 +235,7 @@ final class CockpitWorkerRuntimeRegistry
   final CockpitWorkerDevelopmentSessionRestarter? _developmentSessionRestarter;
   final CockpitWorkerRunOwnershipAuthority _runOwnershipAuthority;
   final CockpitTokenGenerator _tokenGenerator;
+  final CockpitMockDeclarationStore _mockDeclarations;
   final DateTime Function() _utcNow;
   late final CockpitSystemControlService _systemControlService;
   late final CockpitSystemControlActionService _systemActionService;
@@ -1281,6 +1287,7 @@ final class CockpitWorkerRuntimeRegistry
       try {
         if (!await client.ping() || !await client.ready()) continue;
         final status = await client.readStatus();
+        final registration = _targets[candidate.targetId]?.registration;
         if (requirements.buildMode != null &&
             status.buildMode != requirements.buildMode!.name) {
           continue;
@@ -1312,6 +1319,18 @@ final class CockpitWorkerRuntimeRegistry
           recordingAdapter: CockpitRemoteRecordingAdapter(client: client),
           performanceAdapter: status.performanceCapture
               ? CockpitRemotePerformanceAdapter(client: client)
+              : null,
+          // A case run leaves the application on the scenario its target
+          // declares, which is read when the run ends rather than now.
+          mockAdapter: status.httpMock
+              ? CockpitRemoteMockAdapter(
+                  client: client,
+                  declaredScenario: () => registration == null
+                      ? Future<CockpitMockScenario?>.value()
+                      : _mockDeclarations.scenarioOf(
+                          cockpitMockDeclarationKey(registration),
+                        ),
+                )
               : null,
           systemAutomationAdapter: systemDriver?.automation,
           systemCaptureAdapter: systemDriver?.capture,

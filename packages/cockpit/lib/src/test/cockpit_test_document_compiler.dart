@@ -619,7 +619,9 @@ List<CockpitTestDiagnostic> _validate(
         case CockpitTestStartRecordingOperationTemplate() ||
             CockpitTestStopRecordingOperationTemplate() ||
             CockpitTestStartPerformanceOperationTemplate() ||
-            CockpitTestStopPerformanceOperationTemplate():
+            CockpitTestStopPerformanceOperationTemplate() ||
+            CockpitTestMockOperationTemplate() ||
+            CockpitTestClearMockOperationTemplate():
           if (operation case CockpitTestStartPerformanceOperationTemplate(
             :final name,
           )) {
@@ -989,7 +991,9 @@ int _expandedStepCount(
             CockpitTestStartRecordingOperationTemplate() ||
             CockpitTestStopRecordingOperationTemplate() ||
             CockpitTestStartPerformanceOperationTemplate() ||
-            CockpitTestStopPerformanceOperationTemplate():
+            CockpitTestStopPerformanceOperationTemplate() ||
+            CockpitTestMockOperationTemplate() ||
+            CockpitTestClearMockOperationTemplate():
           break;
       }
     }

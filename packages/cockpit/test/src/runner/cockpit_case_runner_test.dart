@@ -416,15 +416,16 @@ void main() {
       lease: CockpitCaseOperationLease(),
     );
     expect(stopped.error?.code, CockpitTestErrorCode.recordingFailed);
-    expect(delegate.residualCleanupNode, isNotNull);
+    expect(delegate.residualCleanupNodes, hasLength(1));
 
     final cleanup = await delegate.cleanupResidual(
+      node: delegate.residualCleanupNodes.single,
       timeout: const Duration(seconds: 1),
       lease: CockpitCaseOperationLease(),
     );
     expect(cleanup.isSuccess, isTrue);
     expect(recording.stopCount, 2);
-    expect(delegate.residualCleanupNode, isNull);
+    expect(delegate.residualCleanupNodes, isEmpty);
   });
 
   test('auto recording prefers the available system driver', () async {

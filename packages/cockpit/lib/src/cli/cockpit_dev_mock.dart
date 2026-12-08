@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:path/path.dart' as p;
 
-import '../foundation/cockpit_structured_input.dart';
+import '../foundation/cockpit_mock_scenario_document.dart';
 import 'cockpit_cli_runtime.dart';
 import 'cockpit_cli_session_handles.dart';
 import 'cockpit_dev_runtime.dart';
@@ -41,7 +41,7 @@ final class CockpitDevMockService {
         );
       }
     }
-    return _decodeScenario(source, path);
+    return cockpitDecodeMockScenario(source, path: path);
   }
 
   /// Makes [scenario] answer the session's HTTP traffic.
@@ -75,7 +75,7 @@ final class CockpitDevMockService {
       );
 
   /// Reports whether the session can mock, what it is mocking, and which
-  /// scenario files `cockpit/mocks/` offers.
+  /// scenario files the project's `mocks/` directory offers.
   Future<int> status({required String? sessionReference}) async {
     final read = await dev.invokeRead(
       await runtime.resolveDevelopmentSession(sessionReference),
@@ -163,19 +163,13 @@ final class CockpitDevMockService {
     );
   }
 
-  /// The scenario files under `cockpit/mocks/`, in path order, each with the
-  /// path `--file` accepts and either the name it declares or why it cannot be
-  /// applied.
+  /// The scenario files in the project's `mocks/` directory, in path order,
+  /// each with the path `--file` accepts and either the name it declares or
+  /// why it cannot be applied.
   Future<List<Map<String, Object?>>> _scenarios(
     CockpitCliSessionHandle session,
   ) async {
-    final directory = Directory(
-      p.join(
-        session.projectPath ?? runtime.workingDirectory,
-        'cockpit',
-        'mocks',
-      ),
-    );
+    final directory = Directory(_scenarioDirectory(session));
     if (!await directory.exists()) return const <Map<String, Object?>>[];
     final files =
         directory
@@ -195,13 +189,25 @@ final class CockpitDevMockService {
     ];
   }
 
+  /// Where a project keeps its scenario files: next to its Cockpit shell,
+  /// which is the `cockpit/` directory of a Flutter project, or the project
+  /// itself when its entrypoint is `main.dart` at the root.
+  String _scenarioDirectory(CockpitCliSessionHandle session) {
+    final project = session.projectPath ?? runtime.workingDirectory;
+    final entrypoint = session.entrypoint;
+    final shell = entrypoint != null && p.posix.dirname(entrypoint) == '.'
+        ? project
+        : p.join(project, 'cockpit');
+    return p.join(shell, 'mocks');
+  }
+
   /// The scenario name a file declares, or why it cannot be applied.
   Future<Map<String, Object?>> _describe(File file) async {
     try {
       return <String, Object?>{
-        'name': _decodeScenario(
+        'name': cockpitDecodeMockScenario(
           await file.readAsString(),
-          _displayPath(file.path),
+          path: _displayPath(file.path),
         ).name,
       };
     } on FormatException catch (error) {
@@ -219,17 +225,6 @@ final class CockpitDevMockService {
     final relative = p.relative(path, from: runtime.workingDirectory);
     return relative.startsWith('..') ? path : p.normalize(relative);
   }
-}
-
-CockpitMockScenario _decodeScenario(String source, String path) {
-  final document = decodeCockpitStructuredInput(source);
-  if (document is! Map<Object?, Object?>) {
-    throw FormatException('A mock scenario must be an object at $path.');
-  }
-  return CockpitMockScenario.fromJson(
-    Map<String, Object?>.from(document),
-    path: path,
-  );
 }
 
 const Set<String> _scenarioExtensions = <String>{'.yaml', '.yml', '.json'};

@@ -11,6 +11,7 @@ import '../foundation/cockpit_storage_key.dart';
 import '../application/cockpit_application_service_exception.dart';
 import '../adapters/cockpit_automation_adapter.dart';
 import '../adapters/cockpit_capture_adapter.dart';
+import '../adapters/cockpit_mock_adapter.dart';
 import '../adapters/cockpit_recording_adapter.dart';
 import '../adapters/cockpit_performance_adapter.dart';
 import '../runner/cockpit_case_execution_control.dart';
@@ -19,6 +20,7 @@ import '../test/cockpit_test_document_compiler.dart';
 import '../test/cockpit_test_action_lowerer.dart';
 import '../test/cockpit_test_execution_plan.dart';
 import '../test/cockpit_test_safety_policy.dart';
+import '../test/cockpit_test_scenario_file.dart';
 import '../test/cockpit_test_secret_resolver.dart';
 import '../test/cockpit_test_variable_binder.dart';
 import 'cockpit_json_rpc_peer.dart';
@@ -48,6 +50,7 @@ final class CockpitWorkerHealthySession {
     this.captureAdapter,
     this.recordingAdapter,
     this.performanceAdapter,
+    this.mockAdapter,
     this.systemAutomationAdapter,
     this.systemCaptureAdapter,
     this.systemRecordingAdapter,
@@ -67,6 +70,7 @@ final class CockpitWorkerHealthySession {
   final CockpitCaptureAdapter? captureAdapter;
   final CockpitRecordingAdapter? recordingAdapter;
   final CockpitPerformanceAdapter? performanceAdapter;
+  final CockpitMockAdapter? mockAdapter;
   final CockpitAutomationAdapter? systemAutomationAdapter;
   final CockpitCaptureAdapter? systemCaptureAdapter;
   final CockpitRecordingAdapter? systemRecordingAdapter;
@@ -468,6 +472,7 @@ final class CockpitCaseRunAdapterFactory {
     CockpitWorkerRunEventStore? eventStore,
     CockpitWorkerArtifactPublisher? artifactPublisher,
     CockpitWorkerCaseResultSanitizer? resultSanitizer,
+    CockpitTestScenarioFileReader? scenarioFileReader,
     DateTime Function()? utcNow,
   }) : _caseIndex = caseIndex,
        _sessions = sessions,
@@ -481,6 +486,7 @@ final class CockpitCaseRunAdapterFactory {
        _eventStore = eventStore,
        _artifactPublisher = artifactPublisher,
        _resultSanitizer = resultSanitizer,
+       _scenarioFileReader = scenarioFileReader,
        _utcNow = utcNow ?? (() => DateTime.now().toUtc());
 
   final String workspaceId;
@@ -498,6 +504,7 @@ final class CockpitCaseRunAdapterFactory {
   final CockpitWorkerRunEventStore? _eventStore;
   final CockpitWorkerArtifactPublisher? _artifactPublisher;
   final CockpitWorkerCaseResultSanitizer? _resultSanitizer;
+  final CockpitTestScenarioFileReader? _scenarioFileReader;
   final DateTime Function() _utcNow;
 
   CockpitWorkspaceOperationAdapter validationAdapter() =>
@@ -550,10 +557,9 @@ final class CockpitCaseRunAdapterFactory {
       final compiled = await _compiled(source);
       late final CockpitTestExecutionPlan plan;
       try {
-        plan = CockpitTestVariableBinder().bind(
-          compiled,
-          inputs: submission.inputs,
-        );
+        plan = CockpitTestVariableBinder(
+          scenarioFileReader: _scenarioFileReader,
+        ).bind(compiled, inputs: submission.inputs);
       } on CockpitTestBindingException catch (error) {
         throw CockpitApplicationServiceException(
           code: error.error.code.name,
@@ -816,6 +822,7 @@ final class CockpitCaseRunAdapterFactory {
         captureAdapter: session.captureAdapter,
         recordingAdapter: session.recordingAdapter,
         performanceAdapter: session.performanceAdapter,
+        mockAdapter: session.mockAdapter,
         systemAutomationAdapter: session.systemAutomationAdapter,
         systemCaptureAdapter: session.systemCaptureAdapter,
         systemRecordingAdapter: session.systemRecordingAdapter,

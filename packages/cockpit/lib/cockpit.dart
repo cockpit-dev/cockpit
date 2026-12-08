@@ -24,6 +24,7 @@ export 'src/artifacts/cockpit_test_attempt_bundle_writer.dart'
 export 'src/adapters/cockpit_automation_adapter.dart';
 export 'src/adapters/cockpit_active_operation_aborter.dart';
 export 'src/adapters/cockpit_capture_adapter.dart';
+export 'src/adapters/cockpit_mock_adapter.dart';
 export 'src/adapters/cockpit_recording_adapter.dart';
 export 'src/adapters/cockpit_performance_adapter.dart';
 export 'src/application/cockpit_application_service_exception.dart';
@@ -120,6 +121,7 @@ export 'src/remote/cockpit_android_port_forwarder.dart';
 export 'src/remote/cockpit_ios_port_forwarder.dart';
 export 'src/remote/cockpit_remote_automation_adapter.dart';
 export 'src/remote/cockpit_remote_capture_adapter.dart';
+export 'src/remote/cockpit_remote_mock_adapter.dart';
 export 'src/remote/cockpit_remote_recording_adapter.dart';
 export 'src/remote/cockpit_remote_performance_adapter.dart';
 export 'src/remote/cockpit_remote_session_client.dart';
@@ -158,6 +160,7 @@ export 'src/supervisor/cockpit_supervisor_runtime.dart'
 export 'src/test/cockpit_control_workflow_importer.dart';
 export 'src/test/cockpit_test_document_compiler.dart';
 export 'src/test/cockpit_test_safety_policy.dart';
+export 'src/test/cockpit_test_scenario_file.dart';
 export 'src/test/cockpit_test_secret_resolver.dart'
     show CockpitTestSecretResolver;
 export 'src/test/cockpit_automation_tester.dart';

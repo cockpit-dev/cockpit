@@ -286,6 +286,93 @@ void main() {
       throwsFormatException,
     );
   });
+
+  test('mock steps take a confined file or an inline scenario', () {
+    CockpitTestStepTemplate step(Map<String, Object?> mock) =>
+        CockpitTestStepTemplate.fromJson(<String, Object?>{
+          'stepId': 'mockStep',
+          'mock': mock,
+        }, path: r'$.steps[0]');
+
+    final inline = step(<String, Object?>{
+      'scenario': 'relay-degraded',
+      'http': <Object?>[
+        <String, Object?>{
+          'id': 'health',
+          'path': '/sync/health',
+          'status': 503,
+        },
+      ],
+    });
+    final inlineOperation =
+        inline.operation as CockpitTestMockOperationTemplate;
+    expect(inlineOperation.file, isNull);
+    expect(
+      inlineOperation.scenario,
+      const CockpitMockScenario(
+        name: 'relay-degraded',
+        http: <CockpitMockHttpRule>[
+          CockpitMockHttpRule(id: 'health', path: '/sync/health', status: 503),
+        ],
+      ),
+    );
+    expect(
+      step(inline.toJson()['mock']! as Map<String, Object?>).toJson(),
+      inline.toJson(),
+    );
+
+    final fromFile = step(<String, Object?>{
+      'file': 'cockpit/mocks/relay.yaml',
+    });
+    final fileOperation =
+        fromFile.operation as CockpitTestMockOperationTemplate;
+    expect(fileOperation.file, 'cockpit/mocks/relay.yaml');
+    expect(fileOperation.scenario, isNull);
+    expect(fromFile.toJson(), <String, Object?>{
+      'stepId': 'mockStep',
+      'mock': <String, Object?>{'file': 'cockpit/mocks/relay.yaml'},
+    });
+
+    final clear = CockpitTestStepTemplate.fromJson(<String, Object?>{
+      'stepId': 'clear',
+      'clearMock': <String, Object?>{},
+    }, path: r'$.steps[0]');
+    expect(clear.operation.wireName, 'clearMock');
+    expect(clear.toJson(), <String, Object?>{
+      'stepId': 'clear',
+      'clearMock': <String, Object?>{},
+    });
+
+    for (final mock in <Map<String, Object?>>[
+      <String, Object?>{},
+      <String, Object?>{'file': 'a.yaml', 'scenario': 'a'},
+      <String, Object?>{'http': <Object?>[]},
+      <String, Object?>{'file': '../outside.yaml'},
+      <String, Object?>{'file': '/etc/passwd'},
+      <String, Object?>{'file': r'cockpit\mocks\relay.yaml'},
+    ]) {
+      expect(() => step(mock), throwsFormatException, reason: '$mock');
+    }
+    expect(
+      () => step(<String, Object?>{
+        'scenario': 'relay',
+        'http': <Object?>[
+          <String, Object?>{
+            'id': 'health',
+            'path': '/sync/health',
+            'status': 700,
+          },
+        ],
+      }),
+      throwsA(
+        isA<FormatException>().having(
+          (error) => error.message,
+          'message',
+          contains(r'$.steps[0].mock.http[0].status'),
+        ),
+      ),
+    );
+  });
 }
 
 void _expectRoundTrip<T>(T value, T Function(Object?, {String path}) fromJson) {

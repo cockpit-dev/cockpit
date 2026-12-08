@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "cockpit.test/v2",
+  "kind": "case",
+  "id": "invalid-mock-abort",
+  "target": {
+    "platform": "flutter",
+    "targetKind": "flutterApp",
+    "plane": "semantic"
+  },
+  "steps": [
+    { "stepId": "mock", "mock": { "scenario": "abort", "http": [{ "id": "a", "path": "/a", "abort": true, "status": 500 }] } }
+  ]
+}

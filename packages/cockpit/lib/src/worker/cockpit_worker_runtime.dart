@@ -14,6 +14,7 @@ import '../foundation/cockpit_locked_json_store.dart';
 import '../foundation/cockpit_permissions.dart';
 import '../test/cockpit_test_safety_policy.dart';
 import 'cockpit_case_run_adapter.dart';
+import 'cockpit_case_scenario_files.dart';
 import 'cockpit_suite_run_adapter.dart';
 import 'cockpit_worker_case_completion.dart';
 import 'cockpit_worker_case_run_store.dart';
@@ -257,6 +258,7 @@ final class CockpitWorkerRuntime {
         directorySyncer: _directorySyncer,
       ),
       runOwnershipAuthority: caseRunStore,
+      mockDeclarations: mockDeclarations,
       developmentSessionAborter: developmentRuntime.forceStop,
       developmentSessionRestarter: (handle) async =>
           (await developmentRuntime.reload(
@@ -368,6 +370,9 @@ final class CockpitWorkerRuntime {
       mockDeclarations: mockDeclarations,
     );
     final secretResolver = _secretResolver(_logger.redactor);
+    final scenarioFileReader = cockpitWorkspaceScenarioFileReader(
+      roots.workspaceRoot,
+    );
     final caseAdapters = CockpitCaseRunAdapterFactory(
       workspaceId: configuration.workspaceId,
       projectId: configuration.projectId,
@@ -392,6 +397,7 @@ final class CockpitWorkerRuntime {
                 runId: runId,
                 committedBundleRoot: committedBundleRoot,
               ),
+      scenarioFileReader: scenarioFileReader,
     );
     final suiteAdapters = CockpitSuiteRunAdapterFactory(
       workspaceId: configuration.workspaceId,
@@ -417,6 +423,7 @@ final class CockpitWorkerRuntime {
         directorySyncer: _directorySyncer,
       ),
       artifactPublisher: artifactPublisher,
+      scenarioFileReader: scenarioFileReader,
     );
     final targetRegistration = CockpitWorkerTargetRegistrationDispatcher(
       workspaceId: configuration.workspaceId,

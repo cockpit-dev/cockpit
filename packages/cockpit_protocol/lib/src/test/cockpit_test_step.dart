@@ -1,3 +1,5 @@
+import '../foundation/cockpit_foundation_value_reader.dart';
+import '../mock/cockpit_mock_scenario.dart';
 import 'cockpit_test_action.dart';
 import 'cockpit_test_condition.dart';
 import 'cockpit_test_policy.dart';
@@ -64,6 +66,8 @@ final class CockpitTestStepTemplate {
       'retry',
       'loop',
       'call',
+      'mock',
+      'clearMock',
     };
     CockpitTestValueReader.keys(
       json,
@@ -122,6 +126,14 @@ final class CockpitTestStepTemplate {
         path: '$path.$operationName',
       ),
       'call' => CockpitTestCallOperationTemplate.fromJson(
+        json[operationName],
+        path: '$path.$operationName',
+      ),
+      'mock' => CockpitTestMockOperationTemplate.fromJson(
+        json[operationName],
+        path: '$path.$operationName',
+      ),
+      'clearMock' => CockpitTestClearMockOperationTemplate.fromJson(
         json[operationName],
         path: '$path.$operationName',
       ),
@@ -428,6 +440,91 @@ final class CockpitTestStopPerformanceOperationTemplate
               maximum: 60000,
             ),
     );
+  }
+}
+
+/// Makes a scenario answer the application's HTTP traffic from this step on.
+///
+/// The scenario is read from a file under the workspace, or declared by the
+/// step itself. Either way it lasts for the run only: when the run ends, the
+/// runner returns the application to the scenario its target declares, or to
+/// the real network when it declares none.
+final class CockpitTestMockOperationTemplate
+    extends CockpitTestOperationTemplate {
+  /// Reads the scenario from [file], a path relative to the workspace root
+  /// that stays inside it.
+  CockpitTestMockOperationTemplate.file(String file)
+    : scenario = null,
+      file = CockpitFoundationValueReader.relativePath(file, r'$.file');
+
+  /// Takes the scenario as the step declares it.
+  const CockpitTestMockOperationTemplate.inline(this.scenario) : file = null;
+
+  final String? file;
+  final CockpitMockScenario? scenario;
+
+  @override
+  String get wireName => 'mock';
+
+  @override
+  Object? toJson() {
+    final file = this.file;
+    return file == null ? scenario!.toJson() : <String, Object?>{'file': file};
+  }
+
+  factory CockpitTestMockOperationTemplate.fromJson(
+    Object? value, {
+    required String path,
+  }) {
+    final json = CockpitTestValueReader.object(value, path);
+    CockpitTestValueReader.keys(json, const <String>{
+      'file',
+      'scenario',
+      'http',
+    }, path);
+    final inline = <String, Object?>{
+      if (json['scenario'] != null) 'scenario': json['scenario'],
+      if (json['http'] != null) 'http': json['http'],
+    };
+    final file = json['file'];
+    if ((file != null) == inline.isNotEmpty) {
+      throw FormatException(
+        'A mock step takes a file or a scenario at $path, not both.',
+      );
+    }
+    return file == null
+        ? CockpitTestMockOperationTemplate.inline(
+            CockpitMockScenario.fromJson(inline, path: path),
+          )
+        : CockpitTestMockOperationTemplate.file(file as String);
+  }
+}
+
+/// Makes the application reach the real network again from this step on.
+///
+/// Like a `mock` step it lasts for the run: when the run ends, the runner
+/// returns the application to the scenario its target declares, if any.
+final class CockpitTestClearMockOperationTemplate
+    extends CockpitTestOperationTemplate {
+  /// Creates a CockpitTestClearMockOperationTemplate.
+  const CockpitTestClearMockOperationTemplate();
+
+  @override
+  String get wireName => 'clearMock';
+
+  @override
+  Object? toJson() => const <String, Object?>{};
+
+  factory CockpitTestClearMockOperationTemplate.fromJson(
+    Object? value, {
+    required String path,
+  }) {
+    CockpitTestValueReader.keys(
+      CockpitTestValueReader.object(value, path),
+      const <String>{},
+      path,
+    );
+    return const CockpitTestClearMockOperationTemplate();
   }
 }
 

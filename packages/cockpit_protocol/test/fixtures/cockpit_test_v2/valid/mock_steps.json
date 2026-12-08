@@ -1,0 +1,60 @@
+{
+  "schemaVersion": "cockpit.test/v2",
+  "kind": "case",
+  "id": "mock-steps",
+  "target": {
+    "platform": "flutter",
+    "targetKind": "flutterApp",
+    "plane": "semantic"
+  },
+  "setup": [
+    {
+      "stepId": "degradeRelay",
+      "mock": {
+        "file": "cockpit/mocks/sync-health-degraded.yaml"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "stepId": "slowCart",
+      "mock": {
+        "scenario": "slow-cart",
+        "http": [
+          {
+            "id": "cart",
+            "method": "GET",
+            "host": "api.example.com:8443",
+            "path": "/api/cart*",
+            "query": { "expand": "items" },
+            "status": 503,
+            "headers": { "retry-after": "30" },
+            "body": { "message": "upstream unavailable" },
+            "delayMs": 300
+          },
+          {
+            "id": "cart-once",
+            "path": "/api/cart",
+            "times": 1,
+            "abort": true
+          }
+        ]
+      }
+    },
+    {
+      "stepId": "answerEverywhere",
+      "mock": {
+        "scenario": "offline",
+        "http": [{ "id": "all", "path": "/**", "status": 204 }]
+      }
+    },
+    {
+      "stepId": "noRules",
+      "mock": { "scenario": "named" }
+    },
+    {
+      "stepId": "backToRealNetwork",
+      "clearMock": {}
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "cockpit.test/v2",
+  "kind": "case",
+  "id": "invalid-clear-mock",
+  "target": {
+    "platform": "flutter",
+    "targetKind": "flutterApp",
+    "plane": "semantic"
+  },
+  "steps": [
+    { "stepId": "clear", "clearMock": { "persist": true } }
+  ]
+}

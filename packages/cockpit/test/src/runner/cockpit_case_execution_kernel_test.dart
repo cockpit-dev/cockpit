@@ -571,7 +571,77 @@ void main() {
       'cleanup:residual',
     ]);
   });
+
+  test('every residual is settled even when an earlier one fails', () async {
+    final clock = ManualCockpitClock();
+    final delegate = DeterministicCaseDelegate()
+      ..residualNodes = <CockpitTestExecutionNode>[
+        _residualNode(
+          'residualRecording',
+          const CockpitTestStopRecordingPlanOperation(settleMs: 0),
+        ),
+        _residualNode(
+          'residualMock',
+          const CockpitTestRestoreMockPlanOperation(),
+        ),
+      ]
+      ..residualErrors['residualRecording'] = CockpitTestError(
+        code: CockpitTestErrorCode.recordingFailed,
+        message: 'Recording failed to stop.',
+        stepId: 'residualRecording',
+      );
+    final recorder = CockpitTestAttemptRecorder(clock: clock);
+    final result = await _kernel(clock, delegate, recorder).run(
+      plan: testExecutionPlan(
+        steps: <CockpitTestExecutionNode>[actionNode('mainAction', 'main')],
+      ),
+      control: CockpitCaseExecutionControl(),
+    );
+
+    expect(result.outcome, CockpitTestOutcome.failed);
+    expect(result.primaryError?.stepId, 'residualRecording');
+    expect(result.cleanupErrors.map((error) => error.stepId), <String?>[
+      'residualRecording',
+    ]);
+    expect(delegate.events, <String>[
+      'action:mainAction:primary',
+      'cleanup:residual',
+      'cleanup:residual',
+    ]);
+    expect(recorder.steps.map((step) => step.operation), <String>[
+      'action.back',
+      'recording.stop',
+      'mock.restore',
+    ]);
+    expect(recorder.steps.map((step) => step.section), <String>[
+      'main',
+      'finally',
+      'finally',
+    ]);
+    expect(recorder.steps.map((step) => step.status), <CockpitTestStepStatus>[
+      CockpitTestStepStatus.passed,
+      CockpitTestStepStatus.failed,
+      CockpitTestStepStatus.passed,
+    ]);
+  });
 }
+
+CockpitTestExecutionNode _residualNode(
+  String id,
+  CockpitTestPlanOperation operation,
+) => CockpitTestExecutionNode(
+  stepId: id,
+  executionId: 'finally/$id',
+  section: 'finally',
+  timeoutMs: 1000,
+  evidence: const CockpitTestEvidencePolicy(
+    screenshot: CockpitTestEvidenceMode.none,
+    snapshot: CockpitTestEvidenceMode.none,
+  ),
+  safety: CockpitTestSafetyDeclaration(),
+  sourcePath: r'$.finally',
+  operation: operation,
+);
 
 CockpitCaseExecutionKernel _kernel(
   ManualCockpitClock clock,

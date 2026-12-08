@@ -6,6 +6,7 @@ import '../application/cockpit_application_service_exception.dart';
 import '../adapters/cockpit_automation_adapter.dart';
 import '../adapters/cockpit_active_operation_aborter.dart';
 import '../adapters/cockpit_capture_adapter.dart';
+import '../adapters/cockpit_mock_adapter.dart';
 import '../adapters/cockpit_recording_adapter.dart';
 import '../adapters/cockpit_performance_adapter.dart';
 import '../artifacts/cockpit_test_attempt_recorder.dart';
@@ -22,6 +23,7 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
     CockpitCaptureAdapter? captureAdapter,
     CockpitRecordingAdapter? recordingAdapter,
     CockpitPerformanceAdapter? performanceAdapter,
+    CockpitMockAdapter? mockAdapter,
     required CockpitTestSecretResolver secretResolver,
     required CockpitTestSafetyPolicy safetyPolicy,
     required CockpitTestActionLowerer lowerer,
@@ -38,6 +40,7 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
        _captureAdapter = captureAdapter,
        _recordingAdapter = recordingAdapter,
        _performanceAdapter = performanceAdapter,
+       _mockAdapter = mockAdapter,
        _secretResolver = secretResolver,
        _safetyPolicy = safetyPolicy,
        _lowerer = lowerer,
@@ -55,6 +58,7 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
   final CockpitCaptureAdapter? _captureAdapter;
   final CockpitRecordingAdapter? _recordingAdapter;
   final CockpitPerformanceAdapter? _performanceAdapter;
+  final CockpitMockAdapter? _mockAdapter;
   final CockpitTestSecretResolver _secretResolver;
   final CockpitTestSafetyPolicy _safetyPolicy;
   final CockpitTestActionLowerer _lowerer;
@@ -73,6 +77,7 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
   String? _activeRecordingDriverId;
   String? _activeRecordingDegradationReason;
   CockpitPerformanceCaptureSession? _performanceSession;
+  bool _mockTouched = false;
 
   @override
   Future<CockpitTestKernelOperationResult> executeAction({
@@ -396,7 +401,7 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
         lease.clearAbort();
         failures.add(<String, Object?>{
           'driverId': candidate.driverId,
-          ..._recordingExceptionDetails(error),
+          ..._adapterExceptionDetails(error),
         });
       }
     }
@@ -543,49 +548,131 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
   }
 
   @override
-  CockpitTestExecutionNode? get residualCleanupNode => _recordingSession == null
-      ? (_performanceSession == null
-            ? null
-            : CockpitTestExecutionNode(
-                stepId: 'residualPerformance',
-                executionId: 'finally/residualPerformance',
-                section: 'finally',
-                timeoutMs: _plan.defaults.cleanupTimeoutMs,
-                evidence: _plan.defaults.evidence,
-                safety: CockpitTestSafetyDeclaration(),
-                sourcePath: r'$.finally',
-                operation: const CockpitTestStopPerformancePlanOperation(
-                  settleMs: 0,
-                ),
-              ))
-      : CockpitTestExecutionNode(
-          stepId: 'residualRecording',
-          executionId: 'finally/residualRecording',
-          section: 'finally',
-          timeoutMs: _plan.defaults.cleanupTimeoutMs,
-          evidence: _plan.defaults.evidence,
-          safety: CockpitTestSafetyDeclaration(),
-          sourcePath: r'$.finally',
-          operation: const CockpitTestStopRecordingPlanOperation(settleMs: 0),
-        );
+  Future<CockpitTestKernelOperationResult> applyMock({
+    required CockpitTestExecutionNode node,
+    required CockpitTestMockPlanOperation operation,
+    required Duration timeout,
+    required bool cleanup,
+    required CockpitCaseOperationLease lease,
+  }) => _changeMock(
+    node,
+    lease,
+    failure: 'The mock scenario failed to be applied.',
+    change: (adapter) => adapter.apply(operation.scenario, timeout: timeout),
+  );
+
+  @override
+  Future<CockpitTestKernelOperationResult> clearMock({
+    required CockpitTestExecutionNode node,
+    required CockpitTestClearMockPlanOperation operation,
+    required Duration timeout,
+    required bool cleanup,
+    required CockpitCaseOperationLease lease,
+  }) => _changeMock(
+    node,
+    lease,
+    failure: 'Mocking failed to be cleared.',
+    change: (adapter) => adapter.clear(timeout: timeout),
+  );
+
+  Future<CockpitTestKernelOperationResult> _changeMock(
+    CockpitTestExecutionNode node,
+    CockpitCaseOperationLease lease, {
+    required String failure,
+    required Future<CockpitMockResult> Function(CockpitMockAdapter adapter)
+    change,
+  }) async {
+    final adapter = _mockAdapter;
+    if (adapter == null) {
+      return CockpitTestKernelOperationResult.failure(
+        _mockError(node, 'Mock adapter is unavailable.'),
+      );
+    }
+    if (!lease.isActive) return _abortedOperation(node);
+    // The application may be halfway through the change when the call fails,
+    // so the run owes it a restore from the first attempt on.
+    _mockTouched = true;
+    try {
+      await change(adapter);
+    } on Object catch (error) {
+      if (!lease.isActive) return _abortedOperation(node);
+      return CockpitTestKernelOperationResult.failure(
+        _mockError(node, failure, details: _adapterExceptionDetails(error)),
+      );
+    }
+    if (!lease.isActive) return _abortedOperation(node);
+    return const CockpitTestKernelOperationResult.success(
+      actualPlane: CockpitTestPlane.semantic,
+      driverId: 'httpMock',
+    );
+  }
+
+  @override
+  List<CockpitTestExecutionNode> get residualCleanupNodes =>
+      <CockpitTestExecutionNode>[
+        ?_captureResidualNode,
+        if (_mockTouched)
+          _residualNode(
+            'residualMock',
+            const CockpitTestRestoreMockPlanOperation(),
+          ),
+      ];
+
+  CockpitTestExecutionNode? get _captureResidualNode {
+    if (_recordingSession != null) {
+      return _residualNode(
+        'residualRecording',
+        const CockpitTestStopRecordingPlanOperation(settleMs: 0),
+      );
+    }
+    if (_performanceSession != null) {
+      return _residualNode(
+        'residualPerformance',
+        const CockpitTestStopPerformancePlanOperation(settleMs: 0),
+      );
+    }
+    return null;
+  }
+
+  CockpitTestExecutionNode _residualNode(
+    String stepId,
+    CockpitTestPlanOperation operation,
+  ) => CockpitTestExecutionNode(
+    stepId: stepId,
+    executionId: 'finally/$stepId',
+    section: 'finally',
+    timeoutMs: _plan.defaults.cleanupTimeoutMs,
+    evidence: _plan.defaults.evidence,
+    safety: CockpitTestSafetyDeclaration(),
+    sourcePath: r'$.finally',
+    operation: operation,
+  );
 
   @override
   Future<CockpitTestKernelOperationResult> cleanupResidual({
+    required CockpitTestExecutionNode node,
     required Duration timeout,
     required CockpitCaseOperationLease lease,
   }) async {
-    final node = residualCleanupNode;
-    if (node == null) {
-      return const CockpitTestKernelOperationResult.success();
+    final operation = node.operation;
+    if (operation is CockpitTestStopRecordingPlanOperation) {
+      return _stopRecording(node, lease);
     }
-    if (_recordingSession != null) return _stopRecording(node, lease);
-    if (_performanceSession != null) {
+    if (operation is CockpitTestStopPerformancePlanOperation) {
       return stopPerformance(
         node: node,
-        operation: const CockpitTestStopPerformancePlanOperation(settleMs: 0),
+        operation: operation,
         timeout: timeout,
         cleanup: true,
         lease: lease,
+      );
+    }
+    if (operation is CockpitTestRestoreMockPlanOperation) {
+      return _changeMock(
+        node,
+        lease,
+        failure: 'The declared mock scenario failed to be restored.',
+        change: (adapter) => adapter.restore(timeout: timeout),
       );
     }
     return const CockpitTestKernelOperationResult.success();
@@ -684,7 +771,7 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
         _recordingError(
           node,
           'Recording failed to stop.',
-          details: _recordingExceptionDetails(error),
+          details: _adapterExceptionDetails(error),
         ),
         actualPlane: actualPlane,
         driverId: driverId,
@@ -1035,7 +1122,18 @@ CockpitTestError _performanceError(
   details: details,
 );
 
-Map<String, Object?> _recordingExceptionDetails(Object error) =>
+CockpitTestError _mockError(
+  CockpitTestExecutionNode node,
+  String message, {
+  Map<String, Object?> details = const <String, Object?>{},
+}) => CockpitTestError(
+  code: CockpitTestErrorCode.driverFailed,
+  message: message,
+  stepId: node.stepId,
+  details: details,
+);
+
+Map<String, Object?> _adapterExceptionDetails(Object error) =>
     <String, Object?>{
       'errorType': error.runtimeType.toString(),
       'reason': '$error',

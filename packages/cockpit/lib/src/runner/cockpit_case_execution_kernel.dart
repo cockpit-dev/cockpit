@@ -107,9 +107,28 @@ abstract interface class CockpitCaseExecutionDelegate {
     required CockpitCaseOperationLease lease,
   });
 
-  CockpitTestExecutionNode? get residualCleanupNode;
+  Future<CockpitTestKernelOperationResult> applyMock({
+    required CockpitTestExecutionNode node,
+    required CockpitTestMockPlanOperation operation,
+    required Duration timeout,
+    required bool cleanup,
+    required CockpitCaseOperationLease lease,
+  });
+
+  Future<CockpitTestKernelOperationResult> clearMock({
+    required CockpitTestExecutionNode node,
+    required CockpitTestClearMockPlanOperation operation,
+    required Duration timeout,
+    required bool cleanup,
+    required CockpitCaseOperationLease lease,
+  });
+
+  /// What the run still owes the target when its steps end, in the order the
+  /// delegate has to settle it.
+  List<CockpitTestExecutionNode> get residualCleanupNodes;
 
   Future<CockpitTestKernelOperationResult> cleanupResidual({
+    required CockpitTestExecutionNode node,
     required Duration timeout,
     required CockpitCaseOperationLease lease,
   });
@@ -210,15 +229,13 @@ final class CockpitCaseExecutionKernel {
       if (!cleanupErrors.contains(cleanupError)) {
         cleanupErrors.addAll(<CockpitTestError>[?cleanupError]);
       }
-      final residualError = await _runResidualCleanup(
+      await _runResidualCleanup(
         plan: plan,
         control: control,
         cleanupControl: cleanupControl,
         deadline: cleanupDeadline,
+        collectedErrors: cleanupErrors,
       );
-      if (residualError != null) {
-        cleanupErrors.add(residualError);
-      }
     } on CockpitDeadlineExceeded {
       cleanupErrors.add(_KernelErrors.timeout());
     } on CockpitCaseHardShutdown {
@@ -276,71 +293,73 @@ final class CockpitCaseExecutionKernel {
     return firstError;
   }
 
-  Future<CockpitTestError?> _runResidualCleanup({
+  Future<void> _runResidualCleanup({
     required CockpitTestExecutionPlan plan,
     required CockpitCaseExecutionControl control,
     required CockpitCaseCleanupControl cleanupControl,
     required CockpitMonotonicDeadline deadline,
+    required List<CockpitTestError> collectedErrors,
   }) async {
-    final node = _delegate.residualCleanupNode;
-    if (node == null) {
-      return null;
-    }
-    final handle = _recorder.startStep(node);
-    try {
-      final result = await _controlled(
-        (lease) => _delegate.cleanupResidual(
-          timeout: deadline.remaining,
-          lease: lease,
-        ),
-        control: control,
-        cleanupControl: cleanupControl,
-        deadline: deadline,
-      );
-      final error = result.error;
-      if (error == null) {
+    // Each residual stands on its own: a recording that will not stop must
+    // not keep a mock scenario in the target.
+    for (final node in _delegate.residualCleanupNodes) {
+      final handle = _recorder.startStep(node);
+      try {
+        final result = await _controlled(
+          (lease) => _delegate.cleanupResidual(
+            node: node,
+            timeout: deadline.remaining,
+            lease: lease,
+          ),
+          control: control,
+          cleanupControl: cleanupControl,
+          deadline: deadline,
+        );
+        final error = result.error;
+        if (error == null) {
+          _recorder.finishStep(
+            handle,
+            status: CockpitTestStepStatus.passed,
+            actualPlane: result.actualPlane,
+            driverId: result.driverId,
+            locatorResolution: result.locatorResolution,
+            degradationReason: result.degradationReason,
+            evidence: result.evidence,
+          );
+        } else {
+          _finishFailure(
+            handle,
+            error,
+            _requestedPlane(node, plan),
+            actualPlane: result.actualPlane,
+            driverId: result.driverId,
+            locatorResolution: result.locatorResolution,
+            degradationReason: result.degradationReason,
+            evidence: result.evidence,
+          );
+          collectedErrors.add(error);
+        }
+      } on CockpitDeadlineExceeded {
+        final error = _KernelErrors.timeout(node.stepId);
+        _finishFailure(handle, error, _requestedPlane(node, plan));
+        collectedErrors.add(error);
+      } on CockpitCaseHardShutdown {
+        final error = _KernelErrors.hardShutdown(node.stepId);
         _recorder.finishStep(
           handle,
-          status: CockpitTestStepStatus.passed,
-          actualPlane: result.actualPlane,
-          driverId: result.driverId,
-          locatorResolution: result.locatorResolution,
-          degradationReason: result.degradationReason,
-          evidence: result.evidence,
+          status: CockpitTestStepStatus.cancelled,
+          error: error,
         );
-      } else {
-        _finishFailure(
-          handle,
-          error,
-          _requestedPlane(node, plan),
-          actualPlane: result.actualPlane,
-          driverId: result.driverId,
-          locatorResolution: result.locatorResolution,
-          degradationReason: result.degradationReason,
-          evidence: result.evidence,
+        rethrow;
+      } catch (_) {
+        final error = CockpitTestError(
+          code: CockpitTestErrorCode.internalFailure,
+          message: 'Internal residual cleanup failure.',
+          stepId: node.stepId,
         );
+        _finishFailure(handle, error, _requestedPlane(node, plan));
+        collectedErrors.add(error);
       }
-      return error;
-    } on CockpitDeadlineExceeded {
-      final error = _KernelErrors.timeout(node.stepId);
-      _finishFailure(handle, error, _requestedPlane(node, plan));
-      return error;
-    } on CockpitCaseHardShutdown {
-      final error = _KernelErrors.hardShutdown(node.stepId);
-      _recorder.finishStep(
-        handle,
-        status: CockpitTestStepStatus.cancelled,
-        error: error,
-      );
-      rethrow;
-    } catch (_) {
-      final error = CockpitTestError(
-        code: CockpitTestErrorCode.internalFailure,
-        message: 'Internal residual cleanup failure.',
-        stepId: node.stepId,
-      );
-      _finishFailure(handle, error, _requestedPlane(node, plan));
-      return error;
     }
   }
 
@@ -578,6 +597,52 @@ final class CockpitCaseExecutionKernel {
           locatorResolution: result.locatorResolution,
           degradationReason: result.degradationReason,
           evidence: result.evidence,
+        );
+      case CockpitTestMockPlanOperation():
+        final applied = await _controlled(
+          (lease) => _delegate.applyMock(
+            node: node,
+            operation: operation,
+            timeout: deadline.remaining,
+            cleanup: cleanupControl != null,
+            lease: lease,
+          ),
+          control: control,
+          cleanupControl: cleanupControl,
+          deadline: deadline,
+        );
+        return _KernelNodeOutcome(
+          error: applied.error,
+          actualPlane: applied.actualPlane,
+          driverId: applied.driverId,
+          locatorResolution: applied.locatorResolution,
+          degradationReason: applied.degradationReason,
+          evidence: applied.evidence,
+        );
+      case CockpitTestClearMockPlanOperation():
+        final cleared = await _controlled(
+          (lease) => _delegate.clearMock(
+            node: node,
+            operation: operation,
+            timeout: deadline.remaining,
+            cleanup: cleanupControl != null,
+            lease: lease,
+          ),
+          control: control,
+          cleanupControl: cleanupControl,
+          deadline: deadline,
+        );
+        return _KernelNodeOutcome(
+          error: cleared.error,
+          actualPlane: cleared.actualPlane,
+          driverId: cleared.driverId,
+          locatorResolution: cleared.locatorResolution,
+          degradationReason: cleared.degradationReason,
+          evidence: cleared.evidence,
+        );
+      case CockpitTestRestoreMockPlanOperation():
+        throw StateError(
+          'Restoring a mock scenario belongs to the residual cleanup.',
         );
       case CockpitTestIfPlanOperation():
         final conditionResult = await _evaluateCondition(
@@ -822,7 +887,10 @@ final class CockpitCaseExecutionKernel {
       CockpitTestStartRecordingPlanOperation() ||
       CockpitTestStopRecordingPlanOperation() ||
       CockpitTestStartPerformancePlanOperation() ||
-      CockpitTestStopPerformancePlanOperation() => Duration.zero,
+      CockpitTestStopPerformancePlanOperation() ||
+      CockpitTestMockPlanOperation() ||
+      CockpitTestClearMockPlanOperation() ||
+      CockpitTestRestoreMockPlanOperation() => Duration.zero,
     };
   }
 
