@@ -455,15 +455,17 @@ CockpitLeafCommand _world(
   runtime: runtime,
   name: 'world',
   description:
-      'Apply, clear, or report the deterministic cockpit.world/v1 world for a '
-      'dev session.',
-  invocationSuffix: '[apply|clear|status] [arguments]',
+      'Apply, clear, capture, or report the deterministic cockpit.world/v1 '
+      'world for a dev session.',
+  invocationSuffix: '[apply|clear|status|capture] [arguments]',
   example: 'cockpit dev world apply --file cockpit/worlds/checkout-error.yaml',
   configure: (parser) {
     cockpitAddDevSessionOption(parser);
     parser
       ..addOption('file', help: 'World file as YAML, JSON, or LON.')
       ..addOption('input', help: 'World document as LON, JSON, or YAML.')
+      ..addOption('name', help: 'World name for `capture`.')
+      ..addOption('out', help: 'Output YAML file path for `capture`.')
       ..addFlag(
         'transient',
         negatable: false,
@@ -479,9 +481,16 @@ CockpitLeafCommand _world(
     final action = arguments.rest.firstOrNull;
     final file = arguments.option('file');
     final input = arguments.option('input');
+    final name = arguments.option('name');
+    final out = arguments.option('out');
     final sessionReference = arguments.option('session');
     final persist = !arguments.flag('transient');
     final service = CockpitDevWorldService(runtime, dev);
+    if (action != 'capture' && (name != null || out != null)) {
+      throw const FormatException(
+        '--name and --out are supported only with `dev world capture`.',
+      );
+    }
     return switch (action) {
       'clear' => () {
         if (file != null || input != null) {
@@ -497,6 +506,23 @@ CockpitLeafCommand _world(
         sessionReference: sessionReference,
         persist: persist,
       ),
+      'capture' => () {
+        if (file != null || input != null) {
+          throw const FormatException(
+            'dev world capture takes no world input.',
+          );
+        }
+        if (!persist) {
+          throw const FormatException(
+            'dev world capture does not accept --transient.',
+          );
+        }
+        return service.capture(
+          sessionReference: sessionReference,
+          name: name,
+          out: out,
+        );
+      }(),
       'status' => () {
         if (file != null || input != null) {
           throw const FormatException('dev world status takes no world input.');
@@ -524,7 +550,7 @@ CockpitLeafCommand _world(
         return service.status(sessionReference: sessionReference);
       }(),
       _ => throw const FormatException(
-        'dev world accepts only `apply`, `clear`, or `status`.',
+        'dev world accepts only `apply`, `clear`, `status`, or `capture`.',
       ),
     };
   },

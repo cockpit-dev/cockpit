@@ -704,6 +704,74 @@ void main() {
       expect(results.every((result) => result.result.success), isTrue);
     },
   );
+
+  cockpitTestWidgets(
+    'supports L3 MethodChannel and EventChannel world rules via TestDefaultBinaryMessenger',
+    app: () => const _TestApp(),
+    body: (cockpit) async {
+      expect(
+        FlutterCockpit.worldController.supportedTransports,
+        contains('channel'),
+      );
+
+      final world = CockpitWorld(
+        world: 'channel-demo',
+        channel: <CockpitWorldChannelRule>[
+          CockpitWorldChannelRule(
+            id: 'battery',
+            name: 'example.cockpit/battery',
+            method: 'level',
+            result: 88,
+          ),
+          CockpitWorldChannelRule(
+            id: 'events',
+            name: 'example.cockpit/events',
+            kind: CockpitWorldChannelKind.eventStream,
+            events: <CockpitWorldChannelEvent>[
+              CockpitWorldChannelEvent.value('tick-1', delayMs: 0),
+              CockpitWorldChannelEvent.value('tick-2', delayMs: 0),
+            ],
+          ),
+        ],
+      );
+
+      final applied = await FlutterCockpit.worldController.apply(
+        world,
+        persist: false,
+      );
+      expect(applied.state.active, isTrue);
+
+      const methodChannel = MethodChannel('example.cockpit/battery');
+      final level = await methodChannel.invokeMethod<int>('level');
+      expect(level, 88);
+
+      const eventChannel = EventChannel('example.cockpit/events');
+      final received = <Object?>[];
+      final done = Completer<void>();
+      final sub = eventChannel.receiveBroadcastStream().listen((event) {
+        received.add(event);
+        if (received.length == 2 && !done.isCompleted) {
+          done.complete();
+        }
+      });
+      addTearDown(sub.cancel);
+
+      await cockpit.flutter.runAsync(
+        () => done.future.timeout(const Duration(seconds: 2)),
+      );
+      expect(received, const <Object?>['tick-1', 'tick-2']);
+
+      final status = FlutterCockpit.worldController.state;
+      final batteryHits = status.rules
+          .firstWhere((r) => r.id == 'battery')
+          .hits;
+      final eventsHits = status.rules.firstWhere((r) => r.id == 'events').hits;
+      expect(batteryHits, 1);
+      expect(eventsHits, 1);
+
+      await FlutterCockpit.worldController.clear(persist: false);
+    },
+  );
 }
 
 Future<CockpitCommandExecution> _successfulHostCommand(

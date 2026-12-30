@@ -4,8 +4,10 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
+import 'package:flutter_cockpit/src/world/cockpit_http_world_transport.dart';
 import 'package:http/io_client.dart';
 import 'package:test/test.dart';
+import 'package:web_socket_channel/io.dart';
 
 void main() {
   test('explicit parent overrides are retained for advanced setups', () {
@@ -772,6 +774,143 @@ void main() {
     );
     expect(observer.snapshot(maxEntries: 5).totalEntryCount, 1);
   });
+
+  test(
+    'intercepts WebSocket.connect and IOWebSocketChannel with original URI, world marker, and loopback self-exclusion',
+    () async {
+      final httpTransport = CockpitHttpWorldTransport();
+      final wsTransport = CockpitWsWorldTransport();
+      final assets = CockpitWorldAssetStore();
+      addTearDown(wsTransport.dispose);
+      addTearDown(httpTransport.dispose);
+
+      final world = CockpitWorld(
+        world: 'ws-live',
+        unmatchedPolicy: CockpitWorldUnmatchedPolicy.fail,
+        ws: <CockpitWorldWsRule>[
+          CockpitWorldWsRule(
+            id: 'ticker',
+            host: 'api.example.com',
+            path: '/ws/market',
+            mode: CockpitWorldWsMode.script,
+            frames: <CockpitWorldWsFrame>[
+              CockpitWorldWsFrame(text: '{"symbol":"BTC","price":"98000"}'),
+            ],
+          ),
+          CockpitWorldWsRule(
+            id: 'denied',
+            host: 'api.example.com',
+            path: '/ws/denied',
+            mode: CockpitWorldWsMode.abort,
+          ),
+        ],
+      );
+      await httpTransport.apply(world, assets);
+      await wsTransport.apply(world, assets);
+
+      final observer = CockpitHttpNetworkObserver(
+        maxRetainedEntries: 10,
+        wsWorld: wsTransport,
+      )..world = httpTransport;
+
+      // Internal loopback stub port is excluded automatically from observation.
+      expect(
+        observer.captures(
+          'GET',
+          Uri.parse('http://127.0.0.1:${wsTransport.loopbackPort}/ws/market'),
+        ),
+        isFalse,
+      );
+
+      await HttpOverrides.runZoned(() async {
+        // 1. dart:io WebSocket.connect
+        final socket = await WebSocket.connect(
+          'ws://api.example.com/ws/market',
+          compression: CompressionOptions.compressionOff,
+          customClient: observer.createHttpClient(null),
+        );
+        final first = await socket.first.timeout(const Duration(seconds: 2));
+        expect(first, '{"symbol":"BTC","price":"98000"}');
+        await socket.close();
+
+        // 2. IOWebSocketChannel.connect (uses HttpOverrides.current when
+        // initialized globally; pass customClient here to avoid polluting
+        // WebSocket's process-wide static _httpClient across unit tests).
+        final channel = IOWebSocketChannel.connect(
+          Uri.parse('ws://api.example.com/ws/market'),
+          customClient: observer.createHttpClient(null),
+        );
+        final channelFirst = await channel.stream.first.timeout(
+          const Duration(seconds: 2),
+        );
+        expect(channelFirst, '{"symbol":"BTC","price":"98000"}');
+        await channel.sink.close();
+
+        // 3. abort mode rejects upgrade with 502 and records failure entry
+        await expectLater(
+          WebSocket.connect(
+            'ws://api.example.com/ws/denied',
+            compression: CompressionOptions.compressionOff,
+            customClient: observer.createHttpClient(null),
+          ),
+          throwsA(
+            isA<WebSocketException>().having(
+              (error) => error.httpStatusCode,
+              'httpStatusCode',
+              HttpStatus.badGateway,
+            ),
+          ),
+        );
+
+        // 4. Plain HTTP GET without Upgrade header falls through to HTTP world
+        final httpClient = HttpClient();
+        await expectLater(
+          httpClient
+              .getUrl(Uri.parse('http://api.example.com/ws/market'))
+              .then((req) => req.close()),
+          throwsA(isA<HttpException>()),
+        );
+        httpClient.close(force: true);
+      }, createHttpClient: observer.createHttpClient);
+
+      final entries = observer.snapshot(maxEntries: 10).entries;
+      final wsEntries = entries
+          .where((entry) => entry.protocol == CockpitNetworkProtocol.webSocket)
+          .toList();
+      expect(wsEntries, hasLength(2));
+      for (final entry in wsEntries) {
+        final recordedUri = Uri.parse(entry.uri);
+        expect(recordedUri.host, 'api.example.com');
+        expect(recordedUri.path, '/ws/market');
+        expect(entry.uri, isNot(contains('${wsTransport.loopbackPort}')));
+        expect(
+          entry.world,
+          const CockpitWorldMarker(
+            world: 'ws-live',
+            ruleId: 'ticker',
+            mode: 'script',
+          ),
+        );
+      }
+
+      final abortEntry = entries.singleWhere(
+        (entry) => entry.uri.contains('/ws/denied'),
+      );
+      expect(abortEntry.statusCode, HttpStatus.badGateway);
+      expect(abortEntry.protocol, CockpitNetworkProtocol.http);
+      expect(abortEntry.isFailure, isTrue);
+      expect(
+        abortEntry.world,
+        const CockpitWorldMarker(
+          world: 'ws-live',
+          ruleId: 'denied',
+          mode: 'abort',
+        ),
+      );
+      expect(httpTransport.unmatchedCount, 1);
+      expect(observer.snapshot(maxEntries: 10).inFlightCount, 0);
+    },
+  );
 }
 
 String? _header(Map<String, String> headers, String name) => headers.entries

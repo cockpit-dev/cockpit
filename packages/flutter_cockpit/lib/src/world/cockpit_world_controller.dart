@@ -34,15 +34,18 @@ final class CockpitWorldController {
     required List<CockpitWorldTransport> transports,
     CockpitWorldAssetStore? assets,
     CockpitWorldRestartRecord? restartRecord,
-  }) : _transports = List<CockpitWorldTransport>.unmodifiable(transports),
+    List<String> Function()? unappliedEnvironmentFieldsProvider,
+  }) : _transports = List<CockpitWorldTransport>.of(transports),
        _transportsById = _indexTransports(transports),
        _assets = assets ?? CockpitWorldAssetStore(),
-       _restartRecord = restartRecord;
+       _restartRecord = restartRecord,
+       _unappliedEnvironmentFieldsProvider = unappliedEnvironmentFieldsProvider;
 
   final List<CockpitWorldTransport> _transports;
   final Map<String, CockpitWorldTransport> _transportsById;
   CockpitWorldAssetStore _assets;
   CockpitWorldRestartRecord? _restartRecord;
+  final List<String> Function()? _unappliedEnvironmentFieldsProvider;
   CockpitWorld? _activeWorld;
   CockpitWorld? _recordedWorld;
   DateTime? _appliedAt;
@@ -76,6 +79,9 @@ final class CockpitWorldController {
         unmatchedCount: unmatched,
       );
     }
+    final unappliedEnvironmentFields = List<String>.unmodifiable(
+      _unappliedEnvironmentFieldsProvider?.call() ?? const <String>[],
+    );
     return CockpitWorldState(
       active: true,
       world: active.world,
@@ -84,7 +90,37 @@ final class CockpitWorldController {
       transports: supportedTransports,
       rules: List<CockpitWorldRuleState>.unmodifiable(rules),
       unmatchedCount: unmatched,
+      unappliedEnvironmentFields: unappliedEnvironmentFields,
     );
+  }
+
+  /// Dynamically registers a [CockpitWorldTransport] (for example from a
+  /// [CockpitAppExtension]) so `world.extensions.<id>` and capability reports
+  /// reflect it immediately.
+  void registerTransport(CockpitWorldTransport transport) {
+    final existing = _transportsById[transport.id];
+    if (identical(existing, transport)) {
+      return;
+    }
+    if (existing != null) {
+      throw ArgumentError.value(
+        transport.id,
+        'transport',
+        'Duplicate world transport id "${transport.id}".',
+      );
+    }
+    _transports.add(transport);
+    _transportsById[transport.id] = transport;
+  }
+
+  /// Dynamically unregisters the transport with [id] and clears it if active.
+  Future<void> unregisterTransport(String id) {
+    final removed = _transportsById.remove(id);
+    if (removed == null) {
+      return Future<void>.value();
+    }
+    _transports.remove(removed);
+    return _serialize(() => removed.apply(null, _assets));
   }
 
   /// Restores the world this launch should run with.
@@ -188,7 +224,7 @@ final class CockpitWorldController {
 
   /// Disposes every registered transport.
   Future<void> dispose() async {
-    for (final transport in _transports) {
+    for (final transport in List<CockpitWorldTransport>.of(_transports)) {
       await transport.dispose();
     }
   }
@@ -235,7 +271,7 @@ final class CockpitWorldController {
     CockpitWorld? world, {
     DateTime? appliedAtOverride,
   }) async {
-    for (final transport in _transports) {
+    for (final transport in List<CockpitWorldTransport>.of(_transports)) {
       await transport.apply(world, _assets);
     }
     _activeWorld = world;
@@ -296,7 +332,7 @@ final class CockpitWorldController {
       }
       indexed[transport.id] = transport;
     }
-    return Map<String, CockpitWorldTransport>.unmodifiable(indexed);
+    return indexed;
   }
 
   static Set<String> _referencedAssets(

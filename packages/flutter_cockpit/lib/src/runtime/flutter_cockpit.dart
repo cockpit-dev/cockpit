@@ -7,10 +7,15 @@ import '../control/cockpit_command_status.dart';
 import '../control/cockpit_command_type.dart';
 import '../control/cockpit_locator.dart';
 import '../control/cockpit_locator_resolution.dart';
+import '../extensions/cockpit_app_extension.dart';
+import '../extensions/cockpit_extension_registry.dart';
 import '../model/cockpit_artifact_ref.dart';
 import '../model/cockpit_observation.dart';
 import '../runtime/cockpit_snapshot.dart';
 import '../model/cockpit_step_record.dart';
+import '../world/cockpit_environment_world_transport.dart';
+import '../world/cockpit_widgets_flutter_binding.dart';
+import '../world/cockpit_world_controller.dart';
 import 'cockpit_flutter_runtime_observer.dart';
 import 'flutter_cockpit_binding.dart';
 import 'flutter_cockpit_config.dart';
@@ -46,17 +51,43 @@ abstract final class FlutterCockpit {
 
   static bool get isInitialized => _binding != null;
 
+  /// Reactive L2 environment overrides for collaborative app-shell bindings
+  /// (for example `locale` and `themeMode`).
+  static foundation.ValueListenable<CockpitEnvironmentOverride>
+  get environment => binding.environmentWorldTransport.listenable;
+
+  /// The deterministic world controller owned by the active runtime binding.
+  static CockpitWorldController get worldController => binding.worldController;
+
+  /// The dynamic extension registry owned by the active runtime binding.
+  static CockpitExtensionRegistry get extensionRegistry =>
+      binding.extensionRegistry;
+
+  /// Dynamically registers [extension] on the active runtime binding.
+  static Future<void> Function() registerExtension(
+    CockpitAppExtension extension, {
+    bool replaceExisting = false,
+  }) => binding.registerExtension(extension, replaceExisting: replaceExisting);
+
+  /// Attaches or clears an external [CockpitPlatformChannelMockHost] (for
+  /// example a `TestDefaultBinaryMessenger` adapter in widget/integration tests).
+  static void attachPlatformChannelMockHost(
+    CockpitPlatformChannelMockHost? host,
+  ) => binding.attachPlatformChannelMockHost(host);
+
   static FlutterCockpitBinding bootstrap([
     FlutterCockpitConfig config = const FlutterCockpitConfig.production(),
   ]) {
     return initialize(config.toRuntimeConfiguration());
   }
 
-  static FlutterCockpitBinding ensureInitialized([
+  static Future<FlutterCockpitBinding> ensureInitialized([
     FlutterCockpitConfig config = const FlutterCockpitConfig.production(),
-  ]) {
+  ]) async {
     widgets.WidgetsFlutterBinding.ensureInitialized();
-    return bootstrap(config);
+    final activeBinding = bootstrap(config);
+    await activeBinding.prepareBootstrapRemoteSession();
+    return activeBinding;
   }
 
   static void runApp(

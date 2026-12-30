@@ -36,6 +36,7 @@ import '../recorder/cockpit_interaction_recorder.dart';
 import '../recorder/ui/cockpit_recorder_controller.dart';
 import '../recorder/ui/cockpit_recorder_host.dart';
 import '../recorder/ui/cockpit_recorder_scope.dart';
+import '../world/cockpit_environment_world_transport.dart';
 import 'cockpit_target_geometry_resolver.dart';
 import 'cockpit_flutter_runtime_observer.dart';
 import 'flutter_cockpit.dart';
@@ -123,6 +124,10 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
   // generic type identity and make the remote bridge look ready but unusable.
   final GlobalKey _surfaceKey = GlobalKey();
   CockpitRemoteSessionServer? _remoteSessionServer;
+  CockpitRemoteSessionRootDelegate? _adoptedRootDelegate;
+  bool _adoptedRemoteSession = false;
+  Future<void> Function()? _legacyHooksDisposer;
+  BuildContext? _rootContextProvider() => mounted ? context : null;
   CockpitRemoteSessionBridgeClient? _remoteSessionBridgeClient;
   CockpitRemoteSessionEndpointHandler? _remoteSessionEndpointHandler;
   Future<void>? _remoteSessionStartFuture;
@@ -158,13 +163,16 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
   @override
   void initState() {
     super.initState();
+    FlutterCockpit.binding.setRootContextProvider(_rootContextProvider);
+    _syncLegacyExtensionHooks();
     _scheduleRouteInformationDiscovery(restart: true);
     _syncTapFeedbackController();
     _syncInteractionRecorder();
-    final configuration = FlutterCockpit.binding.configuration.remoteSession;
+    final binding = FlutterCockpit.binding;
+    final configuration = binding.configuration.remoteSession;
     if (configuration != null &&
         configuration.enabled &&
-        configuration.autoStart) {
+        (configuration.autoStart || binding.remoteSessionBaseUri != null)) {
       _remoteSessionStartFuture = _beginRemoteSessionStart(ignoreFailure: true);
     }
   }
@@ -172,9 +180,21 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
   @override
   void didUpdateWidget(covariant FlutterCockpitRoot oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.appStateProvider, widget.appStateProvider) ||
+        !identical(oldWidget.appActions, widget.appActions)) {
+      _syncLegacyExtensionHooks();
+    }
     _syncTapFeedbackController();
     _syncInteractionRecorder();
     _scheduleRouteInformationDiscovery(restart: true);
+  }
+
+  void _syncLegacyExtensionHooks() {
+    _legacyHooksDisposer = FlutterCockpit.binding.extensionRegistry
+        .registerLegacyHooks(
+          appStateProvider: widget.appStateProvider,
+          appActions: widget.appActions,
+        );
   }
 
   @override
@@ -401,47 +421,133 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       }
     }
 
-    final snapshotData = effectiveRequest.includeSnapshot
-        ? surfaceState.snapshot(
-            options:
-                effectiveRequest.snapshotOptions ??
-                _defaultSnapshotOptionsFor(effectiveRequest.reason),
-          )
-        : null;
+    return FlutterCockpit.binding.environmentWorldTransport.runWithCaptureFreeze(
+      () async {
+        final snapshotData = effectiveRequest.includeSnapshot
+            ? surfaceState.snapshot(
+                options:
+                    effectiveRequest.snapshotOptions ??
+                    _defaultSnapshotOptionsFor(effectiveRequest.reason),
+              )
+            : null;
 
-    final prefersNativeCapture = cockpitCaptureProfilePrefersNative(
-      effectiveProfile,
-      isWeb: kIsWeb,
-      platform: defaultTargetPlatform,
-    );
-    // Platform-view reroute for the default chain only: `toImage` silently
-    // drops native content, so when the caller left the profile unspecified,
-    // allows fallback, and the running platform is a mobile one, a detected
-    // PlatformViewLayer upgrades the capture into the native branch below
-    // (which still checks availability and falls back to the Flutter view on
-    // failure, with the platformViewExcluded annotation applied by the
-    // surface capture). Explicit profiles always force the requested chain;
-    // desktop and web never reroute and rely on the annotation instead.
-    final preferNativeForPlatformViews =
-        profile == null &&
-        request.profile == null &&
-        effectiveAllowFallback &&
-        !prefersNativeCapture &&
-        !kIsWeb &&
-        switch (defaultTargetPlatform) {
-          TargetPlatform.android || TargetPlatform.iOS => true,
-          _ => false,
-        } &&
-        surfaceState.hasPlatformViewLayers() as bool;
-    if (prefersNativeCapture || preferNativeForPlatformViews) {
-      if (effectiveRequest.cropLocator != null) {
-        if (!effectiveAllowFallback) {
-          throw PlatformException(
-            code: 'nativeElementCropUnavailable',
-            message:
-                'Element-scoped capture requires the Flutter view capture profile.',
-          );
+        final prefersNativeCapture = cockpitCaptureProfilePrefersNative(
+          effectiveProfile,
+          isWeb: kIsWeb,
+          platform: defaultTargetPlatform,
+        );
+        // Platform-view reroute for the default chain only: `toImage` silently
+        // drops native content, so when the caller left the profile unspecified,
+        // allows fallback, and the running platform is a mobile one, a detected
+        // PlatformViewLayer upgrades the capture into the native branch below
+        // (which still checks availability and falls back to the Flutter view on
+        // failure, with the platformViewExcluded annotation applied by the
+        // surface capture). Explicit profiles always force the requested chain;
+        // desktop and web never reroute and rely on the annotation instead.
+        final preferNativeForPlatformViews =
+            profile == null &&
+            request.profile == null &&
+            effectiveAllowFallback &&
+            !prefersNativeCapture &&
+            !kIsWeb &&
+            switch (defaultTargetPlatform) {
+              TargetPlatform.android || TargetPlatform.iOS => true,
+              _ => false,
+            } &&
+            surfaceState.hasPlatformViewLayers() as bool;
+        if (prefersNativeCapture || preferNativeForPlatformViews) {
+          if (effectiveRequest.cropLocator != null) {
+            if (!effectiveAllowFallback) {
+              throw PlatformException(
+                code: 'nativeElementCropUnavailable',
+                message:
+                    'Element-scoped capture requires the Flutter view capture profile.',
+              );
+            }
+            final screenshot = await surfaceState.captureScreenshot(
+              effectiveRequest,
+            );
+            return CockpitCaptureResult(
+              screenshot: screenshot,
+              requestedProfile: effectiveProfile,
+              resolvedCaptureKind: CockpitCaptureKind.flutterView,
+              usedFallback: true,
+              degradationReason: _mergeDegradationReasons(
+                'nativeElementCropUnavailable',
+                screenshot.degradationReason,
+              ),
+            );
+          }
+          final nativeCaptureAvailable = await FlutterCockpit.binding
+              .queryNativeCaptureAvailability();
+          if (!nativeCaptureAvailable) {
+            if (!effectiveAllowFallback) {
+              throw PlatformException(
+                code: 'nativeCaptureUnavailable',
+                message: 'Native screenshot capture is unavailable.',
+              );
+            }
+            final screenshot = await surfaceState.captureScreenshot(
+              effectiveRequest,
+            );
+            return CockpitCaptureResult(
+              screenshot: screenshot,
+              requestedProfile: effectiveProfile,
+              resolvedCaptureKind: CockpitCaptureKind.flutterView,
+              usedFallback: true,
+              degradationReason: _mergeDegradationReasons(
+                'nativeCaptureUnavailable',
+                screenshot.degradationReason,
+              ),
+            );
+          }
+
+          try {
+            final screenshot = await FlutterCockpit.binding.nativeCapture
+                .capture(
+                  request: effectiveRequest,
+                  profile: effectiveProfile,
+                  snapshot: snapshotData,
+                );
+            return CockpitCaptureResult(
+              screenshot: screenshot,
+              requestedProfile: effectiveProfile,
+              resolvedCaptureKind: CockpitCaptureKind.appNative,
+            );
+          } on Object catch (error, stackTrace) {
+            if (!effectiveAllowFallback) {
+              rethrow;
+            }
+
+            final CockpitCapturedScreenshot screenshot;
+            try {
+              screenshot = await surfaceState.captureScreenshot(
+                effectiveRequest,
+              );
+            } on Object catch (fallbackError, fallbackStackTrace) {
+              Error.throwWithStackTrace(
+                CockpitCaptureFallbackException(
+                  primaryError: error,
+                  primaryStackTrace: stackTrace,
+                  fallbackError: fallbackError,
+                  fallbackStackTrace: fallbackStackTrace,
+                ),
+                stackTrace,
+              );
+            }
+            return CockpitCaptureResult(
+              screenshot: screenshot,
+              requestedProfile: effectiveProfile,
+              resolvedCaptureKind: CockpitCaptureKind.flutterView,
+              usedFallback: true,
+              degradationReason: _mergeDegradationReasons(
+                _captureFailureReason(error),
+                screenshot.degradationReason,
+              ),
+            );
+          }
         }
+
         final screenshot = await surfaceState.captureScreenshot(
           effectiveRequest,
         );
@@ -449,86 +555,9 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
           screenshot: screenshot,
           requestedProfile: effectiveProfile,
           resolvedCaptureKind: CockpitCaptureKind.flutterView,
-          usedFallback: true,
-          degradationReason: _mergeDegradationReasons(
-            'nativeElementCropUnavailable',
-            screenshot.degradationReason,
-          ),
+          degradationReason: screenshot.degradationReason,
         );
-      }
-      final nativeCaptureAvailable = await FlutterCockpit.binding
-          .queryNativeCaptureAvailability();
-      if (!nativeCaptureAvailable) {
-        if (!effectiveAllowFallback) {
-          throw PlatformException(
-            code: 'nativeCaptureUnavailable',
-            message: 'Native screenshot capture is unavailable.',
-          );
-        }
-        final screenshot = await surfaceState.captureScreenshot(
-          effectiveRequest,
-        );
-        return CockpitCaptureResult(
-          screenshot: screenshot,
-          requestedProfile: effectiveProfile,
-          resolvedCaptureKind: CockpitCaptureKind.flutterView,
-          usedFallback: true,
-          degradationReason: _mergeDegradationReasons(
-            'nativeCaptureUnavailable',
-            screenshot.degradationReason,
-          ),
-        );
-      }
-
-      try {
-        final screenshot = await FlutterCockpit.binding.nativeCapture.capture(
-          request: effectiveRequest,
-          profile: effectiveProfile,
-          snapshot: snapshotData,
-        );
-        return CockpitCaptureResult(
-          screenshot: screenshot,
-          requestedProfile: effectiveProfile,
-          resolvedCaptureKind: CockpitCaptureKind.appNative,
-        );
-      } on Object catch (error, stackTrace) {
-        if (!effectiveAllowFallback) {
-          rethrow;
-        }
-
-        final CockpitCapturedScreenshot screenshot;
-        try {
-          screenshot = await surfaceState.captureScreenshot(effectiveRequest);
-        } on Object catch (fallbackError, fallbackStackTrace) {
-          Error.throwWithStackTrace(
-            CockpitCaptureFallbackException(
-              primaryError: error,
-              primaryStackTrace: stackTrace,
-              fallbackError: fallbackError,
-              fallbackStackTrace: fallbackStackTrace,
-            ),
-            stackTrace,
-          );
-        }
-        return CockpitCaptureResult(
-          screenshot: screenshot,
-          requestedProfile: effectiveProfile,
-          resolvedCaptureKind: CockpitCaptureKind.flutterView,
-          usedFallback: true,
-          degradationReason: _mergeDegradationReasons(
-            _captureFailureReason(error),
-            screenshot.degradationReason,
-          ),
-        );
-      }
-    }
-
-    final screenshot = await surfaceState.captureScreenshot(effectiveRequest);
-    return CockpitCaptureResult(
-      screenshot: screenshot,
-      requestedProfile: effectiveProfile,
-      resolvedCaptureKind: CockpitCaptureKind.flutterView,
-      degradationReason: screenshot.degradationReason,
+      },
     );
   }
 
@@ -618,10 +647,23 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       unbind();
     }
     _routeInformationUnbinders.clear();
-    unawaited(_remoteSessionServer?.close());
+    FlutterCockpit.binding.clearRootContextProvider(_rootContextProvider);
+    final legacyDisposer = _legacyHooksDisposer;
+    _legacyHooksDisposer = null;
+    if (legacyDisposer != null) {
+      unawaited(legacyDisposer());
+    }
+    final adoptedDelegate = _adoptedRootDelegate;
+    if (_adoptedRemoteSession && adoptedDelegate != null) {
+      FlutterCockpit.binding.detachRemoteSessionRoot(adoptedDelegate);
+    } else {
+      unawaited(_remoteSessionServer?.close());
+      FlutterCockpit.binding.setRemoteSessionPort(null);
+    }
     unawaited(_remoteSessionBridgeClient?.close());
     unawaited(_remoteSessionEndpointHandler?.close());
-    FlutterCockpit.binding.setRemoteSessionPort(null);
+    _adoptedRootDelegate = null;
+    _adoptedRemoteSession = false;
     _remoteSessionServer = null;
     _remoteSessionBridgeClient = null;
     _remoteSessionEndpointHandler = null;
@@ -652,79 +694,82 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
   @override
   Widget build(BuildContext context) {
     final binding = FlutterCockpit.binding;
-    return ValueListenableBuilder<String>(
-      valueListenable: binding.currentRouteName,
-      builder: (context, routeName, child) {
-        final surface = CockpitSurface(
-          key: _surfaceKey,
-          routeName: routeName,
-          registry: binding.registry,
-          gestureDelay: binding.configuration.gestureDelay,
-          discoveryPolicy: binding.configuration.discoveryPolicy,
-          rebuildTracker: binding.rebuildTracker,
-          tapFeedbackController: _tapFeedbackController,
-          child: child ?? const SizedBox.shrink(),
-        );
-        // The capture layer wraps the surface so its translucent Listener is
-        // an ancestor of every app hit; the recorder HUD host mounts as a
-        // later Stack sibling above both, keeping its taps out of the
-        // recorded stream and out of the surface repaint boundary.
-        final interactionRecorder = _interactionRecorder;
-        final observedSurface = interactionRecorder == null
-            ? surface
-            : CockpitInteractionCapture(
-                recorder: interactionRecorder,
-                registry: binding.registry,
-                routeName: routeName,
-                defaults: binding.configuration.recorder.defaults,
-                child: surface,
-              );
-        final tapFeedbackController = _tapFeedbackController;
-        final recorderController = _recorderController;
-        final recorderConfiguration = binding.configuration.recorder;
-        // Host modes guest and headless mount no HUD: apps embed
-        // CockpitRecorderPanel themselves or drive the recorder through
-        // commands only, while the scope below still provides the
-        // controller.
-        final recorderHost =
-            recorderController != null &&
-                recorderConfiguration.host ==
-                    CockpitRecorderHostMode.floatingBall
-            ? CockpitRecorderHost(controller: recorderController)
-            : null;
-        if (tapFeedbackController == null &&
-            interactionRecorder == null &&
-            recorderHost == null) {
-          return observedSurface;
-        }
-        Widget content = Stack(
-          // Non-directional alignment: the root sits above the app's
-          // MaterialApp, so no Directionality ancestor exists here, and all
-          // children fill the stack anyway.
-          alignment: Alignment.topLeft,
-          fit: StackFit.expand,
-          children: <Widget>[
-            observedSurface,
-            if (tapFeedbackController != null)
-              Positioned.fill(
-                child: CockpitTapFeedbackOverlay(
-                  controller: tapFeedbackController,
+    return CockpitEnvironmentScope(
+      transport: binding.environmentWorldTransport,
+      child: ValueListenableBuilder<String>(
+        valueListenable: binding.currentRouteName,
+        builder: (context, routeName, child) {
+          final surface = CockpitSurface(
+            key: _surfaceKey,
+            routeName: routeName,
+            registry: binding.registry,
+            gestureDelay: binding.configuration.gestureDelay,
+            discoveryPolicy: binding.configuration.discoveryPolicy,
+            rebuildTracker: binding.rebuildTracker,
+            tapFeedbackController: _tapFeedbackController,
+            child: child ?? const SizedBox.shrink(),
+          );
+          // The capture layer wraps the surface so its translucent Listener is
+          // an ancestor of every app hit; the recorder HUD host mounts as a
+          // later Stack sibling above both, keeping its taps out of the
+          // recorded stream and out of the surface repaint boundary.
+          final interactionRecorder = _interactionRecorder;
+          final observedSurface = interactionRecorder == null
+              ? surface
+              : CockpitInteractionCapture(
+                  recorder: interactionRecorder,
+                  registry: binding.registry,
+                  routeName: routeName,
+                  defaults: binding.configuration.recorder.defaults,
+                  child: surface,
+                );
+          final tapFeedbackController = _tapFeedbackController;
+          final recorderController = _recorderController;
+          final recorderConfiguration = binding.configuration.recorder;
+          // Host modes guest and headless mount no HUD: apps embed
+          // CockpitRecorderPanel themselves or drive the recorder through
+          // commands only, while the scope below still provides the
+          // controller.
+          final recorderHost =
+              recorderController != null &&
+                  recorderConfiguration.host ==
+                      CockpitRecorderHostMode.floatingBall
+              ? CockpitRecorderHost(controller: recorderController)
+              : null;
+          if (tapFeedbackController == null &&
+              interactionRecorder == null &&
+              recorderHost == null) {
+            return observedSurface;
+          }
+          Widget content = Stack(
+            // Non-directional alignment: the root sits above the app's
+            // MaterialApp, so no Directionality ancestor exists here, and all
+            // children fill the stack anyway.
+            alignment: Alignment.topLeft,
+            fit: StackFit.expand,
+            children: <Widget>[
+              observedSurface,
+              if (tapFeedbackController != null)
+                Positioned.fill(
+                  child: CockpitTapFeedbackOverlay(
+                    controller: tapFeedbackController,
+                  ),
                 ),
-              ),
-            if (recorderHost != null) Positioned.fill(child: recorderHost),
-          ],
-        );
-        // The scope wraps the whole Stack so both the app (an embedded panel
-        // needs the controller) and the HUD host resolve the same scope.
-        if (recorderController == null) {
-          return content;
-        }
-        return CockpitRecorderScope(
-          controller: recorderController,
-          child: content,
-        );
-      },
-      child: widget.child,
+              if (recorderHost != null) Positioned.fill(child: recorderHost),
+            ],
+          );
+          // The scope wraps the whole Stack so both the app (an embedded panel
+          // needs the controller) and the HUD host resolve the same scope.
+          if (recorderController == null) {
+            return content;
+          }
+          return CockpitRecorderScope(
+            controller: recorderController,
+            child: content,
+          );
+        },
+        child: widget.child,
+      ),
     );
   }
 
@@ -1124,6 +1169,29 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       activeCommandCancellationToken?.cancel(reason);
     }
 
+    if (!kIsWeb) {
+      final delegate = CockpitRemoteSessionRootDelegate(
+        statusProvider: _buildRemoteSessionStatus,
+        readyProvider: _buildRemoteSessionReady,
+        snapshotProvider: remoteSnapshot,
+        commandExecutor: executeRemoteCommand,
+        viewportResizer: _resizeRemoteViewport,
+        startRecording: startRecording,
+        stopRecording: stopRecording,
+        recorderProvider: () => _interactionRecorder,
+        startPerformance: startPerformance,
+        stopPerformance: stopPerformance,
+        onCommandTimeout: cancelActiveRemoteCommand,
+      );
+      final adopted = FlutterCockpit.binding.adoptRemoteSessionServer(delegate);
+      if (adopted != null) {
+        _adoptedRootDelegate = delegate;
+        _adoptedRemoteSession = true;
+        _remoteSessionServer = adopted;
+        return;
+      }
+    }
+
     if (kIsWeb) {
       final endpointHandler = CockpitRemoteSessionEndpointHandler(
         configuration: configuration,
@@ -1139,6 +1207,10 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
         stopRecording: stopRecording,
         recorderProvider: () => _interactionRecorder,
         worldControllerProvider: () => FlutterCockpit.binding.worldController,
+        onBootstrapRelease: FlutterCockpit.binding.releaseBootstrap,
+        capturedBodyReader: (id) => FlutterCockpit.binding.httpNetworkObserver
+            ?.readCapturedBody(id)
+            ?.toJson(),
         startPerformance: startPerformance,
         stopPerformance: stopPerformance,
         onCommandTimeout: cancelActiveRemoteCommand,
@@ -1179,6 +1251,10 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       stopRecording: stopRecording,
       recorderProvider: () => _interactionRecorder,
       worldControllerProvider: () => FlutterCockpit.binding.worldController,
+      onBootstrapRelease: FlutterCockpit.binding.releaseBootstrap,
+      capturedBodyReader: (id) => FlutterCockpit.binding.httpNetworkObserver
+          ?.readCapturedBody(id)
+          ?.toJson(),
       startPerformance: startPerformance,
       stopPerformance: stopPerformance,
       onCommandTimeout: cancelActiveRemoteCommand,
@@ -1196,6 +1272,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
     final surfaceMounted = _surfaceStateOrNull != null;
     return <String, Object?>{
       'ready': surfaceMounted,
+      'phase': surfaceMounted ? 'ready' : 'bootstrapping',
       'currentRouteName': FlutterCockpit.binding.currentRouteName.value,
       'supportsInAppControl': surfaceMounted,
     };
@@ -1339,10 +1416,9 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       recordingCapabilities:
           await _recordingCapabilitiesForRemoteSessionHealth(),
       performanceCapture: true,
-      world: FlutterCockpit.binding.worldController?.state,
+      world: FlutterCockpit.binding.worldController.state,
       worldTransports:
-          FlutterCockpit.binding.worldController?.supportedTransports ??
-          const <String>{},
+          FlutterCockpit.binding.worldController.supportedTransports,
       phase: _surfaceStateOrNull != null ? 'ready' : 'bootstrapping',
       buildMode: FlutterCockpit.binding.performanceCollector.buildMode,
       snapshot: _snapshotForRemoteSessionHealth(currentRouteName),

@@ -237,4 +237,32 @@ void main() {
     await expectLater(controller.clear(), throwsA(isA<FileSystemException>()));
     expect(controller.activeWorld, _worldA);
   });
+
+  test(
+    'writes and checks isolated bootstrapped sentinel per launchId',
+    () async {
+      final recordA = CockpitWorldRestartRecord.open(
+        launchId: 'launch-a',
+        directory: tempDir.path,
+      )!;
+      final recordB = CockpitWorldRestartRecord.open(
+        launchId: 'launch-b',
+        directory: tempDir.path,
+      )!;
+
+      expect(await recordA.hasBootstrappedSentinel(), isFalse);
+      expect(await recordB.hasBootstrappedSentinel(), isFalse);
+
+      await recordA.writeBootstrappedSentinel();
+
+      expect(await recordA.hasBootstrappedSentinel(), isTrue);
+      expect(await recordB.hasBootstrappedSentinel(), isFalse);
+      expect(
+        File(
+          '${tempDir.path}/cockpit-world/launch-a/bootstrapped',
+        ).existsSync(),
+        isTrue,
+      );
+    },
+  );
 }

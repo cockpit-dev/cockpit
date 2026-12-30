@@ -1,19 +1,35 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:path/path.dart' as p;
 
+import '../application/cockpit_world_capture_service.dart';
 import '../foundation/cockpit_world_document.dart';
 import 'cockpit_cli_runtime.dart';
 import 'cockpit_cli_session_handles.dart';
 import 'cockpit_dev_runtime.dart';
 
-/// Applies, clears, and reports the deterministic world of a dev session.
+typedef CockpitDevWorldArtifactReader =
+    Future<List<int>> Function(
+      CockpitCliSessionHandle session, {
+      required String artifactId,
+      required String name,
+      required String mediaType,
+    });
+
+/// Applies, clears, captures, and reports the deterministic world of a dev
+/// session.
 final class CockpitDevWorldService {
-  CockpitDevWorldService(this.runtime, this.dev);
+  CockpitDevWorldService(
+    this.runtime,
+    this.dev, {
+    CockpitDevWorldArtifactReader? artifactReader,
+  }) : _artifactReader = artifactReader;
 
   final CockpitCliRuntime runtime;
   final CockpitDevRuntime dev;
+  final CockpitDevWorldArtifactReader? _artifactReader;
 
   /// Reads and decodes a `cockpit.world/v1` document from [file] or [input].
   CockpitWorld world(String? file, String? input) {
@@ -158,6 +174,208 @@ final class CockpitDevWorldService {
                 '--session ${read.session.handleId}'
           : null,
     );
+  }
+
+  /// Captures live HTTP exchanges from `network.read` + `network.body` into a
+  /// redacted, deduplicated `cockpit.world/v1` YAML document.
+  Future<int> capture({
+    required String? sessionReference,
+    String? name,
+    String? out,
+    Set<String> excludedHosts = const <String>{},
+    bool includeBinary = false,
+  }) async {
+    final read = await dev.invokeRead(
+      await runtime.resolveDevelopmentSession(sessionReference),
+      'network.read',
+      const <String, Object?>{'includeEntries': true, 'maxEntries': 100},
+      accepts: dev.diagnosticReadSucceeded,
+    );
+    final unavailable = read.unavailable;
+    if (unavailable != null) {
+      return dev.writeUnavailable(action: 'world', resolution: unavailable);
+    }
+    final session = read.session;
+    final networkResult = read.result!;
+    if (!dev.diagnosticReadSucceeded(networkResult)) {
+      return dev.writeOperation(
+        action: 'world',
+        session: session,
+        result: networkResult,
+        state: networkResult.output,
+        changed: 'none',
+      );
+    }
+
+    final rawEntries = networkResult.output?['entries'];
+    final exchanges = <CockpitCapturedHttpExchange>[];
+    if (rawEntries is List<Object?>) {
+      for (final raw in rawEntries) {
+        if (raw is! Map<Object?, Object?>) {
+          continue;
+        }
+        final entry = CockpitNetworkEntry.fromJson(
+          Map<String, Object?>.from(raw),
+        );
+        if (entry.protocol != CockpitNetworkProtocol.http) {
+          continue;
+        }
+        final uri = Uri.tryParse(entry.uri);
+        if (uri == null) {
+          continue;
+        }
+        var responseBody = entry.responseBodyPreview;
+        var truncated = entry.responseBodyTruncated;
+        var isBinary = false;
+        final status = entry.statusCode;
+        final needsBody =
+            entry.world == null &&
+            status != null &&
+            status >= 200 &&
+            status <= 599 &&
+            status != 204 &&
+            status != 304 &&
+            (uri.isScheme('http') || uri.isScheme('https'));
+        if (needsBody) {
+          final fetched = await _fetchResponseBody(session, entry.requestId);
+          if (fetched != null) {
+            responseBody = fetched.text;
+            isBinary = fetched.isBinary;
+            truncated = false;
+          }
+        }
+        exchanges.add(
+          CockpitCapturedHttpExchange(
+            requestId: entry.requestId,
+            method: entry.method,
+            uri: uri,
+            statusCode: entry.statusCode,
+            responseHeaders: entry.responseHeaders,
+            responseBody: responseBody,
+            responseBodyTruncated: truncated,
+            isBinary: isBinary,
+            worldAnswered: entry.world != null,
+          ),
+        );
+      }
+    }
+
+    final worldName = name ?? 'captured-${session.handleId}';
+    final result = cockpitBuildCapturedWorld(
+      worldName: worldName,
+      exchanges: exchanges,
+      excludedHosts: excludedHosts,
+      includeBinary: includeBinary,
+    );
+
+    String? writtenPath;
+    if (out != null) {
+      final targetPath = p.normalize(
+        p.isAbsolute(out) ? out : p.join(runtime.workingDirectory, out),
+      );
+      final file = File(targetPath);
+      await file.parent.create(recursive: true);
+      await file.writeAsString(result.yaml, flush: true);
+      writtenPath = _displayPath(targetPath);
+    }
+
+    return dev.writeEnvelope(
+      action: 'world',
+      session: session,
+      ok: true,
+      state: <String, Object?>{
+        'world': result.world.world,
+        'ruleCount': result.world.http.length,
+        'includedExchangeCount': result.includedExchangeCount,
+        'skippedCount': result.skipped.length,
+        if (result.skipped.isNotEmpty)
+          'skipped': result.skipped
+              .map((item) => item.toJson())
+              .toList(growable: false),
+        'out': ?writtenPath,
+        'yaml': result.yaml,
+      },
+      changed: writtenPath != null ? 'captured' : read.changed,
+      evidence: writtenPath == null
+          ? const <String, Object?>{}
+          : <String, Object?>{'world': writtenPath},
+    );
+  }
+
+  Future<({String? text, bool isBinary})?> _fetchResponseBody(
+    CockpitCliSessionHandle session,
+    String requestId,
+  ) async {
+    final captured = await dev.invoke(
+      session,
+      'network.body',
+      <String, Object?>{
+        'sessionId': session.sessionId,
+        'requestId': requestId,
+        'body': 'response',
+      },
+    );
+    if (!dev.operationSucceeded(captured)) {
+      return null;
+    }
+    final output = captured.output;
+    final responsePart = output?['response'];
+    final responseMap = responsePart is Map<Object?, Object?>
+        ? responsePart
+        : null;
+    final artifactValue = responseMap?['artifact'];
+    final artifactMap = artifactValue is Map<Object?, Object?>
+        ? artifactValue
+        : null;
+    final referenceValue = artifactMap?['artifactRef'];
+    final reference = referenceValue is Map<Object?, Object?>
+        ? referenceValue
+        : null;
+    final artifactId = reference?['artifactId'];
+    final name = reference?['name'];
+    final mediaType = reference?['mediaType'];
+    if (artifactId is! String || name is! String || mediaType is! String) {
+      return null;
+    }
+    final bytes = await (_artifactReader ?? _readArtifactBytes)(
+      session,
+      artifactId: artifactId,
+      name: name,
+      mediaType: mediaType,
+    );
+    try {
+      final decoded = utf8.decode(bytes, allowMalformed: false);
+      return (text: decoded, isBinary: decoded.contains('\u0000'));
+    } on FormatException {
+      return (text: null, isBinary: true);
+    }
+  }
+
+  Future<List<int>> _readArtifactBytes(
+    CockpitCliSessionHandle session, {
+    required String artifactId,
+    required String name,
+    required String mediaType,
+  }) async {
+    final tempDir = await Directory.systemTemp.createTemp(
+      'cockpit-world-capture-',
+    );
+    try {
+      final destination = File(p.join(tempDir.path, p.basename(name)));
+      final receipt = await (await runtime.client())
+          .downloadDevelopmentArtifactToFile(
+            workspaceId: session.workspaceId,
+            sessionId: session.sessionId,
+            artifactId: artifactId,
+            mediaType: mediaType,
+            destination: destination,
+          );
+      return await receipt.file.readAsBytes();
+    } finally {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
   }
 
   Future<int> _change(

@@ -6,6 +6,7 @@ import 'dart:developer' as developer;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -69,7 +70,11 @@ void cockpitTestWidgets(
     final startupClock = Stopwatch()..start();
     final application = app();
     final appBuildMs = startupClock.elapsed.inMilliseconds;
-    FlutterCockpit.ensureInitialized(options.config);
+    FlutterCockpit.bootstrap(options.config);
+    final channelMockHost = _TestBinaryMessengerMockHost(
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger,
+    );
+    FlutterCockpit.attachPlatformChannelMockHost(channelMockHost);
     final ownsRuntime =
         application is! FlutterCockpitApp && application is! FlutterCockpitRoot;
     await flutterTester.pumpWidget(
@@ -127,6 +132,7 @@ void cockpitTestWidgets(
       cockpit.debug.restore();
       await cockpit.native.close();
       await cockpit._pumpQueue.drain();
+      FlutterCockpit.attachPlatformChannelMockHost(null);
       await flutterTester.pumpWidget(const SizedBox.shrink());
       await flutterTester.pump();
       if (!ownsRuntime) {
@@ -136,6 +142,30 @@ void cockpitTestWidgets(
 
     await body(cockpit);
   });
+}
+
+final class _TestBinaryMessengerMockHost
+    implements CockpitPlatformChannelMockHost {
+  _TestBinaryMessengerMockHost(this._messenger);
+
+  final TestDefaultBinaryMessenger _messenger;
+
+  @override
+  void setOutboundHandler(
+    String channel,
+    CockpitPlatformChannelHandler? handler,
+  ) => _messenger.setMockMessageHandler(channel, handler);
+
+  @override
+  Future<void> sendInboundMessage(String channel, ByteData? data) {
+    final completer = Completer<void>();
+    _messenger.handlePlatformMessage(
+      channel,
+      data,
+      (_) => completer.complete(),
+    );
+    return completer.future;
+  }
 }
 
 /// Registers a shared platform-neutral scenario on Flutter's official test runner.

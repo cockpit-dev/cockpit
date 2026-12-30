@@ -257,11 +257,18 @@ void main() {
     );
     expect(
       dev.subcommands['world']!.invocation,
-      'cockpit dev world [apply|clear|status] [arguments]',
+      'cockpit dev world [apply|clear|status|capture] [arguments]',
     );
     expect(
       dev.subcommands['world']!.argParser.options.keys,
-      containsAll(<String>['file', 'input', 'session', 'transient']),
+      containsAll(<String>[
+        'file',
+        'input',
+        'name',
+        'out',
+        'session',
+        'transient',
+      ]),
     );
   });
 

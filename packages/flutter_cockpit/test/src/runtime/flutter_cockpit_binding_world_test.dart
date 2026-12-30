@@ -88,13 +88,13 @@ void main() {
       final restarted = FlutterCockpitBinding(config(launchWorld: launchJson));
       addTearDown(restarted.dispose);
       await Future<void>.delayed(Duration.zero);
-      expect(restarted.worldController!.activeWorld, _recorded);
+      expect(restarted.worldController.activeWorld, _recorded);
 
       record.write(null);
       final cleared = FlutterCockpitBinding(config(launchWorld: launchJson));
       addTearDown(cleared.dispose);
       await Future<void>.delayed(Duration.zero);
-      expect(cleared.worldController!.activeWorld, isNull);
+      expect(cleared.worldController.activeWorld, isNull);
     },
   );
 
@@ -118,14 +118,28 @@ void main() {
     );
   });
 
-  test('binding exposes no worldController for a custom network observer', () {
-    final binding = FlutterCockpitBinding(
-      FlutterCockpitConfiguration(networkObserver: _SilentObserver()),
-    );
-    addTearDown(binding.dispose);
+  test(
+    'binding omits http and ws transports for a custom network observer',
+    () {
+      final binding = FlutterCockpitBinding(
+        FlutterCockpitConfiguration(networkObserver: _SilentObserver()),
+      );
+      addTearDown(binding.dispose);
 
-    expect(binding.worldController, isNull);
-  });
+      expect(
+        binding.worldController.supportedTransports,
+        isNot(contains('http')),
+      );
+      expect(
+        binding.worldController.supportedTransports,
+        isNot(contains('ws')),
+      );
+      expect(
+        binding.worldController.supportedTransports,
+        containsAll(<String>['environment', 'fixtures']),
+      );
+    },
+  );
 }
 
 final class _SilentObserver implements CockpitNetworkObserver {

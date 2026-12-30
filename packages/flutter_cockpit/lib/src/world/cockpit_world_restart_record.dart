@@ -20,11 +20,15 @@ final class CockpitWorldRestartRecord {
 
   static const String rootFolderName = 'cockpit-world';
   static const String stateFileName = 'state.json';
+  static const String bootstrappedSentinelFileName = 'bootstrapped';
   static const String assetsFolderName = 'assets';
   static const Duration defaultStaleAge = Duration(hours: 24);
   static final RegExp _launchIdPattern = RegExp(r'^[A-Za-z0-9._-]{1,128}$');
 
   final File _stateFile;
+
+  File get _bootstrappedSentinelFile =>
+      File(_join(_stateFile.parent.path, bootstrappedSentinelFileName));
 
   /// Directory holding uploaded binary assets for this launch.
   final Directory assetsDirectory;
@@ -95,6 +99,19 @@ final class CockpitWorldRestartRecord {
       jsonEncode(<String, Object?>{'world': world?.toJson()}),
     );
     temporary.renameSync(_stateFile.path);
+  }
+
+  /// Whether cold-start bootstrap has already completed for this launch id.
+  Future<bool> hasBootstrappedSentinel() => _bootstrappedSentinelFile.exists();
+
+  /// Atomically writes `<baseDir>/cockpit-world/<launchId>/bootstrapped` so
+  /// subsequent hot restarts with the same launch id skip the cold-start gate.
+  Future<void> writeBootstrappedSentinel() async {
+    final sentinel = _bootstrappedSentinelFile;
+    final temporary = File('${sentinel.path}.tmp');
+    await sentinel.parent.create(recursive: true);
+    await temporary.writeAsString(DateTime.now().toUtc().toIso8601String());
+    await temporary.rename(sentinel.path);
   }
 
   static CockpitWorld? _readWorld(File file) {

@@ -1,9 +1,11 @@
 import '../capture/cockpit_native_capture.dart';
+import '../extensions/cockpit_app_extension.dart';
 import '../gesture/cockpit_gesture_engine.dart';
 import '../network/cockpit_http_network_observer_configuration.dart';
 import '../network/cockpit_network_observer.dart';
 import '../remote/cockpit_remote_session_configuration.dart';
 import '../recording/cockpit_native_recording.dart';
+import '../world/cockpit_fixtures_world_transport.dart';
 import 'cockpit_runtime_observer.dart';
 import 'cockpit_runtime_observer_configuration.dart';
 import '../session/cockpit_session_controller.dart';
@@ -30,6 +32,8 @@ final class FlutterCockpitConfiguration {
     this.httpNetworkObserver,
     this.performanceCollector,
     this.performancePlugins = const <CockpitPerformancePlugin>[],
+    this.extensions = const <CockpitAppExtension>[],
+    this.worldFixtures = const <CockpitWorldFixtureHandler>[],
     this.runtimeObserver,
     this.runtimeObserverConfiguration =
         const CockpitRuntimeObserverConfiguration(),
@@ -52,6 +56,8 @@ final class FlutterCockpitConfiguration {
   final CockpitHttpNetworkObserverConfiguration? httpNetworkObserver;
   final CockpitPerformanceCollector? performanceCollector;
   final List<CockpitPerformancePlugin> performancePlugins;
+  final List<CockpitAppExtension> extensions;
+  final List<CockpitWorldFixtureHandler> worldFixtures;
   final CockpitRuntimeObserver? runtimeObserver;
   final CockpitRuntimeObserverConfiguration runtimeObserverConfiguration;
   final CockpitInteractionPolicy interactionPolicy;
@@ -73,6 +79,8 @@ final class FlutterCockpitConfiguration {
     CockpitHttpNetworkObserverConfiguration? httpNetworkObserver,
     CockpitPerformanceCollector? performanceCollector,
     Iterable<CockpitPerformancePlugin>? performancePlugins,
+    Iterable<CockpitAppExtension>? extensions,
+    Iterable<CockpitWorldFixtureHandler>? worldFixtures,
     CockpitRuntimeObserver? runtimeObserver,
     CockpitRuntimeObserverConfiguration? runtimeObserverConfiguration,
     CockpitInteractionPolicy? interactionPolicy,
@@ -130,6 +138,12 @@ final class FlutterCockpitConfiguration {
       performancePlugins: performancePlugins == null
           ? this.performancePlugins
           : List<CockpitPerformancePlugin>.unmodifiable(performancePlugins),
+      extensions: extensions == null
+          ? this.extensions
+          : List<CockpitAppExtension>.unmodifiable(extensions),
+      worldFixtures: worldFixtures == null
+          ? this.worldFixtures
+          : List<CockpitWorldFixtureHandler>.unmodifiable(worldFixtures),
       runtimeObserver: clearRuntimeObserver
           ? null
           : (runtimeObserver ?? this.runtimeObserver),
@@ -167,7 +181,9 @@ final class FlutterCockpitConfiguration {
             other.networkObserver == networkObserver &&
             other.httpNetworkObserver == httpNetworkObserver &&
             other.performanceCollector == performanceCollector &&
-            _samePlugins(other.performancePlugins, performancePlugins) &&
+            _sameList(other.performancePlugins, performancePlugins) &&
+            _sameList(other.extensions, extensions) &&
+            _sameList(other.worldFixtures, worldFixtures) &&
             other.runtimeObserver == runtimeObserver &&
             other.runtimeObserverConfiguration ==
                 runtimeObserverConfiguration &&
@@ -179,7 +195,7 @@ final class FlutterCockpitConfiguration {
   }
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll(<Object?>[
     initialRouteName,
     flutterVersion,
     registry,
@@ -192,6 +208,8 @@ final class FlutterCockpitConfiguration {
     httpNetworkObserver,
     performanceCollector,
     Object.hashAll(performancePlugins),
+    Object.hashAll(extensions),
+    Object.hashAll(worldFixtures),
     runtimeObserver,
     runtimeObserverConfiguration,
     interactionPolicy,
@@ -199,13 +217,10 @@ final class FlutterCockpitConfiguration {
     diagnostics,
     recorder,
     worldRestart,
-  );
+  ]);
 }
 
-bool _samePlugins(
-  List<CockpitPerformancePlugin> left,
-  List<CockpitPerformancePlugin> right,
-) {
+bool _sameList<T>(List<T> left, List<T> right) {
   if (identical(left, right)) return true;
   if (left.length != right.length) return false;
   for (var index = 0; index < left.length; index += 1) {

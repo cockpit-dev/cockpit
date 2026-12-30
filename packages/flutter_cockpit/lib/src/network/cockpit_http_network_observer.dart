@@ -5,9 +5,11 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../world/cockpit_deferred_http_request.dart';
+import '../world/cockpit_http_world_headers.dart';
 import '../world/cockpit_http_world_request.dart';
 import '../world/cockpit_http_world_router.dart';
 import '../world/cockpit_http_world_transport.dart';
+import '../world/cockpit_ws_world_transport.dart';
 import 'cockpit_network_entry.dart';
 import 'cockpit_network_endpoint_summary.dart';
 import 'cockpit_network_observer.dart';
@@ -34,6 +36,14 @@ final class CockpitCapturedNetworkBody {
   final String? responseBody;
   final bool requestBodyTruncated;
   final bool responseBodyTruncated;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'requestId': requestId,
+    if (requestBody != null) 'requestBody': requestBody,
+    if (responseBody != null) 'responseBody': responseBody,
+    if (requestBodyTruncated) 'requestBodyTruncated': true,
+    if (responseBodyTruncated) 'responseBodyTruncated': true,
+  };
 }
 
 final class CockpitHttpNetworkObserver extends HttpOverrides
@@ -52,6 +62,7 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
     this.maxWebSocketFrames = 24,
     this.maxWebSocketPreviewBytes = 1024,
     this.captureFilter,
+    this.wsWorld,
     CockpitNetworkTickHandler? tickHandler,
   }) : _tickHandler = tickHandler ?? _defaultTickHandler;
 
@@ -79,6 +90,10 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
   /// Null leaves every request to the network; matching is independent of
   /// [captureFilter], so a filtered request is still handled by world rules.
   CockpitHttpWorldTransport? world;
+
+  /// The WebSocket world transport consulted for matching `ws`/`wss` or
+  /// `Upgrade: websocket` requests.
+  CockpitWsWorldTransport? wsWorld;
 
   /// Optional callback fired for non-fatal world patching warnings (e.g. `br`
   /// encoding or oversized upstream responses).
@@ -186,6 +201,10 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
   bool captures(String method, Uri uri) {
     final selfPort = excludedLoopbackPort;
     if (selfPort != null && _isLoopbackUriToPort(uri, selfPort)) {
+      return false;
+    }
+    final wsPort = wsWorld?.loopbackPort;
+    if (wsPort != null && _isLoopbackUriToPort(uri, wsPort)) {
       return false;
     }
     final filter = captureFilter;
@@ -424,14 +443,53 @@ final class _CockpitObservedHttpClient implements HttpClient {
       _captureSafely(() => observer._markRequestStarted(pending));
     }
     try {
-      final routed = await _routeWorld(
-        normalizedMethod,
-        url,
-        pending,
-        const <RedirectInfo>[],
-        null,
-      );
-      final request = routed ?? await _delegate.openUrl(normalizedMethod, url);
+      final wsTransport = observer.wsWorld;
+      final HttpClientRequest request;
+      if (wsTransport != null && (url.isScheme('ws') || url.isScheme('wss'))) {
+        final match = wsTransport.matchUpgrade(url);
+        if (match != null) {
+          pending?.setWorldAnswer(
+            match.worldName,
+            match.ruleId,
+            match.mode.name,
+          );
+          request = await _delegate.openUrl(
+            normalizedMethod,
+            match.uri.replace(scheme: 'http'),
+          );
+        } else {
+          request = await _delegate.openUrl(normalizedMethod, url);
+        }
+      } else if (wsTransport != null &&
+          normalizedMethod == 'GET' &&
+          (url.isScheme('http') || url.isScheme('https')) &&
+          wsTransport.hasMatchingRule(url)) {
+        request = _CockpitWsUpgradeCandidateRequest(
+          method: normalizedMethod,
+          uri: url,
+          wsTransport: wsTransport,
+          delegate: _delegate,
+          pending: pending,
+          openHttp: () async =>
+              await _routeWorld(
+                normalizedMethod,
+                url,
+                pending,
+                const <RedirectInfo>[],
+                null,
+              ) ??
+              await _delegate.openUrl(normalizedMethod, url),
+        );
+      } else {
+        final routed = await _routeWorld(
+          normalizedMethod,
+          url,
+          pending,
+          const <RedirectInfo>[],
+          null,
+        );
+        request = routed ?? await _delegate.openUrl(normalizedMethod, url);
+      }
       return pending == null
           ? request
           : _CockpitObservedHttpClientRequest(
@@ -932,6 +990,9 @@ final class _CockpitObservedHttpClientRequest implements HttpClientRequest {
     if (delegate is CockpitDeferredHttpRequest) {
       return delegate.networkRedirects;
     }
+    if (delegate is _CockpitWsUpgradeCandidateRequest) {
+      return delegate.networkRedirects;
+    }
     return const <RedirectInfo>[];
   }
 
@@ -1037,12 +1098,16 @@ final class _CockpitObservedHttpClientResponse extends Stream<List<int>>
     try {
       pending.statusCode = _delegate.statusCode;
       pending.responseStarted = true;
-      pending.webSocketOpened = true;
       _captureSafely(
         () => pending.captureResponseHeaders(
           observer.snapshotHeaders(_delegate.headers),
         ),
       );
+      if (_delegate.statusCode != HttpStatus.switchingProtocols) {
+        _captureSafely(() => observer._finish(pending));
+        return await _delegate.detachSocket();
+      }
+      pending.webSocketOpened = true;
       _captureSafely(() => observer._markWebSocketOpened(pending));
       final socket = await _delegate.detachSocket();
       return _CockpitObservedWebSocket(
@@ -1362,6 +1427,239 @@ final class _CockpitObservedWebSocket extends Stream<Uint8List>
     if (error != null) pending.error = error.toString();
     observer._markActivity(pending);
     observer._finish(pending);
+  }
+}
+
+final class _CockpitWsUpgradeCandidateRequest implements HttpClientRequest {
+  _CockpitWsUpgradeCandidateRequest({
+    required this.method,
+    required this.uri,
+    required CockpitWsWorldTransport wsTransport,
+    required HttpClient delegate,
+    required _CockpitPendingNetworkRecord? pending,
+    required Future<HttpClientRequest> Function() openHttp,
+  }) : _wsTransport = wsTransport,
+       _delegate = delegate,
+       _pending = pending,
+       _openHttp = openHttp;
+
+  @override
+  final String method;
+  @override
+  final Uri uri;
+  final CockpitWsWorldTransport _wsTransport;
+  final HttpClient _delegate;
+  final _CockpitPendingNetworkRecord? _pending;
+  final Future<HttpClientRequest> Function() _openHttp;
+
+  @override
+  final CockpitHttpWorldHeaders headers = CockpitHttpWorldHeaders();
+  @override
+  bool followRedirects = true;
+  @override
+  int maxRedirects = 5;
+  @override
+  bool persistentConnection = true;
+  @override
+  final List<Cookie> cookies = <Cookie>[];
+
+  Encoding _encoding = utf8;
+  bool _bufferOutput = true;
+  final BytesBuilder _body = BytesBuilder(copy: false);
+  final Completer<HttpClientResponse> _doneCompleter =
+      Completer<HttpClientResponse>();
+  HttpClientRequest? _activeRequest;
+  bool _closeStarted = false;
+  bool _aborted = false;
+  Object? _abortError;
+  StackTrace? _abortStackTrace;
+
+  List<RedirectInfo> get networkRedirects {
+    final active = _activeRequest;
+    if (active is CockpitHttpWorldRequest) {
+      return active.networkRedirects;
+    }
+    if (active is CockpitDeferredHttpRequest) {
+      return active.networkRedirects;
+    }
+    return const <RedirectInfo>[];
+  }
+
+  @override
+  Encoding get encoding => _encoding;
+
+  @override
+  set encoding(Encoding value) => _encoding = value;
+
+  @override
+  bool get bufferOutput => _bufferOutput;
+
+  @override
+  set bufferOutput(bool value) => _bufferOutput = value;
+
+  @override
+  HttpConnectionInfo? get connectionInfo => _activeRequest?.connectionInfo;
+
+  @override
+  int get contentLength => headers.contentLength;
+
+  @override
+  set contentLength(int value) => headers.contentLength = value;
+
+  @override
+  Future<HttpClientResponse> get done => _doneCompleter.future;
+
+  @override
+  void add(List<int> data) {
+    if (!_aborted && data.isNotEmpty) {
+      _body.add(data);
+    }
+  }
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) =>
+      abort(error, stackTrace);
+
+  @override
+  Future<void> addStream(Stream<List<int>> stream) async {
+    await for (final chunk in stream) {
+      if (_aborted) {
+        break;
+      }
+      _body.add(chunk);
+    }
+  }
+
+  @override
+  void write(Object? object) {
+    final text = '${object ?? ''}';
+    if (text.isNotEmpty) {
+      add(_encoding.encode(text));
+    }
+  }
+
+  @override
+  void writeAll(Iterable<Object?> objects, [String separator = '']) {
+    final text = objects.map((item) => '${item ?? ''}').join(separator);
+    if (text.isNotEmpty) {
+      add(_encoding.encode(text));
+    }
+  }
+
+  @override
+  void writeCharCode(int charCode) =>
+      add(_encoding.encode(String.fromCharCode(charCode)));
+
+  @override
+  void writeln([Object? object = '']) =>
+      add(_encoding.encode('${object ?? ''}\n'));
+
+  @override
+  Future<void> flush() async {}
+
+  @override
+  void abort([Object? exception, StackTrace? stackTrace]) {
+    if (_aborted) {
+      return;
+    }
+    _aborted = true;
+    final error = exception ?? HttpException('Request aborted', uri: uri);
+    final trace = stackTrace ?? StackTrace.current;
+    _abortError = error;
+    _abortStackTrace = trace;
+    _activeRequest?.abort(error, trace);
+    if (!_doneCompleter.isCompleted) {
+      _doneCompleter.completeError(error, trace);
+      if (!_closeStarted) {
+        _doneCompleter.future.ignore();
+      }
+    }
+  }
+
+  @override
+  Future<HttpClientResponse> close() {
+    if (_closeStarted || _doneCompleter.isCompleted) {
+      return _doneCompleter.future;
+    }
+    _closeStarted = true;
+    unawaited(_dispatch());
+    return _doneCompleter.future;
+  }
+
+  Future<void> _dispatch() async {
+    try {
+      final upgrade = headers.value(HttpHeaders.upgradeHeader);
+      final isWebSocketUpgrade =
+          upgrade != null && upgrade.toLowerCase() == 'websocket';
+      final match = isWebSocketUpgrade ? _wsTransport.matchUpgrade(uri) : null;
+
+      final HttpClientRequest target;
+      final bool isWsStub;
+      if (match != null) {
+        isWsStub = true;
+        _pending?.setWorldAnswer(
+          match.worldName,
+          match.ruleId,
+          match.mode.name,
+        );
+        target = await _delegate.openUrl(
+          method,
+          match.uri.replace(scheme: 'http'),
+        );
+      } else {
+        isWsStub = false;
+        target = await _openHttp();
+      }
+
+      _activeRequest = target;
+      _copyTo(target, isWsStub: isWsStub);
+      final bodyBytes = _body.takeBytes();
+      if (!isWsStub && bodyBytes.isNotEmpty) {
+        target.contentLength = bodyBytes.length;
+        target.add(bodyBytes);
+      } else if (!isWsStub && headers.contentLength == 0) {
+        target.contentLength = 0;
+      }
+      if (_aborted) {
+        target.abort(_abortError, _abortStackTrace);
+        Error.throwWithStackTrace(
+          _abortError ?? HttpException('Request aborted', uri: uri),
+          _abortStackTrace ?? StackTrace.current,
+        );
+      }
+      final response = await target.close();
+      if (!_doneCompleter.isCompleted) {
+        _doneCompleter.complete(response);
+      }
+    } on Object catch (error, stackTrace) {
+      if (!_doneCompleter.isCompleted) {
+        _doneCompleter.completeError(error, stackTrace);
+      }
+    }
+  }
+
+  void _copyTo(HttpClientRequest target, {required bool isWsStub}) {
+    target
+      ..followRedirects = followRedirects
+      ..maxRedirects = maxRedirects
+      ..persistentConnection = persistentConnection
+      ..bufferOutput = bufferOutput;
+    if (target is CockpitHttpWorldRequest ||
+        target is CockpitDeferredHttpRequest) {
+      target.encoding = _encoding;
+    }
+    headers.forEach((name, values) {
+      if (isWsStub &&
+          (name == HttpHeaders.hostHeader ||
+              name == HttpHeaders.contentLengthHeader ||
+              name == HttpHeaders.transferEncodingHeader)) {
+        return;
+      }
+      target.headers.set(name, values);
+    });
+    if (cookies.isNotEmpty) {
+      target.cookies.addAll(cookies);
+    }
   }
 }
 

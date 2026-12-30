@@ -10,11 +10,20 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 
 import '../model/cockpit_environment.dart';
 import '../capture/cockpit_native_capture.dart';
+import '../extensions/cockpit_app_extension.dart';
+import '../extensions/cockpit_extension_registry.dart';
+import '../remote/cockpit_remote_session_endpoint_handler.dart';
+import '../remote/cockpit_remote_session_server.dart';
+import '../world/cockpit_channel_world_transport.dart';
+import '../world/cockpit_environment_world_transport.dart';
+import '../world/cockpit_fixtures_world_transport.dart';
 import '../world/cockpit_http_world_transport.dart';
+import '../world/cockpit_widgets_flutter_binding.dart';
 import '../world/cockpit_world_asset_store.dart';
 import '../world/cockpit_world_controller.dart';
 import '../world/cockpit_world_restart_record.dart';
 import '../world/cockpit_world_transport.dart';
+import '../world/cockpit_ws_world_transport.dart';
 import '../network/cockpit_http_network_observer.dart';
 import '../network/cockpit_http_network_observer_configuration.dart';
 import '../network/cockpit_network_observer.dart';
@@ -26,7 +35,13 @@ import '../recording/cockpit_recording_request.dart';
 import '../recording/cockpit_recording_result.dart';
 import '../recording/cockpit_recording_session.dart';
 import '../recording/cockpit_recording_state.dart';
+import 'cockpit_capabilities.dart';
+import 'cockpit_native_viewport.dart';
+import 'cockpit_process_id.dart';
+import 'cockpit_remote_session_platform.dart';
 import 'cockpit_short_id.dart';
+import 'cockpit_snapshot.dart';
+import 'cockpit_snapshot_options.dart';
 import '../session/cockpit_session_controller.dart';
 import 'flutter_cockpit_configuration.dart';
 import '../model/cockpit_observation.dart';
@@ -40,6 +55,36 @@ import 'cockpit_runtime_step_buffer.dart';
 import 'cockpit_target_registry.dart';
 import '../performance/cockpit_performance_collector.dart';
 import '../performance/cockpit_performance_plugin.dart';
+
+/// Live root callbacks attached to a binding-owned remote session server once
+/// [FlutterCockpitRoot] mounts.
+final class CockpitRemoteSessionRootDelegate {
+  const CockpitRemoteSessionRootDelegate({
+    required this.statusProvider,
+    required this.readyProvider,
+    required this.snapshotProvider,
+    required this.commandExecutor,
+    required this.viewportResizer,
+    required this.startRecording,
+    required this.stopRecording,
+    required this.recorderProvider,
+    required this.startPerformance,
+    required this.stopPerformance,
+    required this.onCommandTimeout,
+  });
+
+  final CockpitRemoteSessionStatusProvider statusProvider;
+  final CockpitRemoteSessionReadyProvider readyProvider;
+  final CockpitRemoteSessionSnapshotProvider snapshotProvider;
+  final CockpitRemoteSessionCommandExecutor commandExecutor;
+  final CockpitRemoteViewportResizer viewportResizer;
+  final CockpitRemoteRecordingStarter startRecording;
+  final CockpitRemoteRecordingStopper stopRecording;
+  final CockpitRemoteInteractionRecorderProvider recorderProvider;
+  final CockpitRemotePerformanceStarter startPerformance;
+  final CockpitRemotePerformanceStopper stopPerformance;
+  final void Function(String reason) onCommandTimeout;
+}
 
 final class FlutterCockpitBinding {
   FlutterCockpitBinding(FlutterCockpitConfiguration configuration)
@@ -129,8 +174,26 @@ final class FlutterCockpitBinding {
   bool _isDisposed = false;
   HttpOverrides? _previousHttpOverrides;
   bool _installedGlobalNetworkOverride = false;
+  late final CockpitExtensionRegistry extensionRegistry;
   late final CockpitHttpWorldTransport _httpWorldTransport;
+  late final CockpitWsWorldTransport wsWorldTransport;
+  late final CockpitEnvironmentWorldTransport environmentWorldTransport;
+  late CockpitFixturesWorldTransport _fixturesWorldTransport;
+  CockpitChannelWorldTransport? _channelWorldTransport;
+  CockpitPlatformChannelMockHost? _attachedChannelMockHost;
+  final Map<String, CockpitWorldTransport> _registeredExtensionTransports =
+      <String, CockpitWorldTransport>{};
+  final Map<String, Future<void> Function()> _configExtensionDisposers =
+      <String, Future<void> Function()>{};
   late final CockpitWorldController _worldController;
+  CockpitWorldRestartRecord? _activeRestartRecord;
+  Future<void>? _worldRestoreFuture;
+  CockpitRemoteSessionServer? _ownedRemoteSessionServer;
+  CockpitRemoteSessionRootDelegate? _rootDelegate;
+  BuildContext? Function()? _rootContextProvider;
+  Completer<void>? _bootstrapReleaseCompleter;
+  bool _bootstrapGateCompleted = false;
+  ({int width, int height})? _savedNativeViewportSize;
   int? _remoteSessionPort;
   int _configurationVersion = 0;
   int _routeNameUpdateGeneration = 0;
@@ -161,15 +224,66 @@ final class FlutterCockpitBinding {
   CockpitPerformanceCaptureSession? get activePerformanceSession =>
       _activePerformanceSession;
 
-  /// The world controller, or null while the app cannot intercept HTTP traffic.
+  /// The HTTP network observer when Cockpit's default `dart:io` observer is
+  /// active, or null for web or custom observers.
+  CockpitHttpNetworkObserver? get httpNetworkObserver =>
+      !kIsWeb && networkObserver is CockpitHttpNetworkObserver
+      ? networkObserver! as CockpitHttpNetworkObserver
+      : null;
+
+  /// The deterministic world controller owned by this binding.
   ///
-  /// The web has no dart:io HTTP stack to intercept, and a custom network
-  /// observer is not routed through Cockpit's.
-  CockpitWorldController? get worldController =>
-      _canWorldHttp ? _worldController : null;
+  /// Transport layers honestly reflect runtime capability: `http` and `ws` are
+  /// registered only when Cockpit owns a `dart:io` [CockpitHttpNetworkObserver],
+  /// and `channel` is registered only when [CockpitWidgetsFlutterBinding] or a
+  /// [CockpitPlatformChannelMockHost] is attached.
+  CockpitWorldController get worldController => _worldController;
 
   bool get _canWorldHttp =>
       !kIsWeb && networkObserver is CockpitHttpNetworkObserver;
+
+  /// Bound URI of the binding-owned bootstrap remote session server, if started.
+  Uri? get remoteSessionBaseUri => _ownedRemoteSessionServer?.baseUri;
+
+  /// Registers an application extension dynamically on [extensionRegistry].
+  Future<void> Function() registerExtension(
+    CockpitAppExtension extension, {
+    bool replaceExisting = false,
+  }) => extensionRegistry.register(extension, replaceExisting: replaceExisting);
+
+  /// Attaches or clears an external [CockpitPlatformChannelMockHost] (such as
+  /// `TestDefaultBinaryMessenger` in `cockpitTestWidgets`).
+  void attachPlatformChannelMockHost(CockpitPlatformChannelMockHost? host) {
+    if (_isDisposed || identical(_attachedChannelMockHost, host)) {
+      return;
+    }
+    _attachedChannelMockHost = host;
+    final previous = _channelWorldTransport;
+    if (previous != null) {
+      unawaited(_worldController.unregisterTransport(previous.id));
+      _channelWorldTransport = null;
+    }
+    final useDefaultBinding =
+        host == null && CockpitWidgetsFlutterBinding.maybeInstance != null;
+    if (host != null || useDefaultBinding) {
+      final next = CockpitChannelWorldTransport(host: host);
+      _channelWorldTransport = next;
+      _worldController.registerTransport(next);
+    }
+  }
+
+  /// Records the active [FlutterCockpitRoot] context provider for fallback
+  /// environment and fixture actions.
+  void setRootContextProvider(BuildContext? Function()? provider) {
+    _rootContextProvider = provider;
+  }
+
+  /// Clears [provider] only if it is still the registered root context source.
+  void clearRootContextProvider(BuildContext? Function() provider) {
+    if (_rootContextProvider == provider) {
+      _rootContextProvider = null;
+    }
+  }
 
   /// Records the loopback port of Cockpit's remote session server so the
   /// network observer excludes Cockpit's own bridge traffic by default.
@@ -181,13 +295,372 @@ final class FlutterCockpitBinding {
     }
   }
 
-  CockpitWorldController _createWorldController() {
-    _httpWorldTransport = CockpitHttpWorldTransport();
-    final controller = CockpitWorldController(
-      transports: <CockpitWorldTransport>[_httpWorldTransport],
+  /// Starts the binding-owned remote session server before `runApp()` when the
+  /// cold-start bootstrap gate is enabled, and waits for `POST /bootstrap/release`
+  /// (or [bootstrapTimeout]) unless the `<launchId>/bootstrapped` sentinel
+  /// already exists from an earlier boot of the same launch.
+  Future<void> prepareBootstrapRemoteSession({
+    bool? awaitBootstrap,
+    Duration? bootstrapTimeout,
+  }) async {
+    if (_isDisposed || kIsWeb) {
+      return;
+    }
+    final remoteSession = configuration.remoteSession;
+    if (remoteSession == null || !remoteSession.enabled) {
+      return;
+    }
+    final shouldAwait =
+        awaitBootstrap ??
+        configuration.worldRestart.awaitBootstrap ??
+        const bool.fromEnvironment(cockpitWorldAwaitBootstrapDartDefineName);
+    if (!shouldAwait) {
+      return;
+    }
+
+    if (_ownedRemoteSessionServer == null) {
+      final server = CockpitRemoteSessionServer(
+        configuration: remoteSession,
+        statusProvider: () =>
+            _rootDelegate?.statusProvider() ?? _buildBootstrapStatus(),
+        readyProvider: () =>
+            _rootDelegate?.readyProvider() ?? _buildBootstrapReady(),
+        snapshotProvider: ({required options}) =>
+            _rootDelegate?.snapshotProvider(options: options) ??
+            CockpitSnapshot(
+              routeName: currentRouteName.value,
+              diagnosticLevel: options.profile,
+            ),
+        commandExecutor: (command) =>
+            _rootDelegate?.commandExecutor(command) ??
+            Future<CockpitCommandExecution>.value(
+              CockpitCommandExecution(
+                result: CockpitCommandResult(
+                  success: false,
+                  commandId: command.commandId,
+                  commandType: command.commandType,
+                  durationMs: 0,
+                  error: CockpitCommandError(
+                    code: 'sessionBootstrapping',
+                    message: 'Application root is still bootstrapping.',
+                  ),
+                ),
+              ),
+            ),
+        viewportResizer: (request) =>
+            _rootDelegate?.viewportResizer(request) ??
+            Future<CockpitViewportResizeResult>.value(
+              CockpitViewportResizeResult(
+                available: false,
+                changed: false,
+                requestedWidth: request.width,
+                requestedHeight: request.height,
+                platform: resolveCockpitRemoteSessionPlatform(
+                  isWeb: kIsWeb,
+                  targetPlatform: defaultTargetPlatform,
+                ),
+                logicalWidth: 0,
+                logicalHeight: 0,
+                physicalWidth: 0,
+                physicalHeight: 0,
+                devicePixelRatio: 1,
+                reason: 'sessionBootstrapping',
+              ),
+            ),
+        runtimeStepDrainer: ({required clear}) =>
+            runtimeStepBuffer.drain(clear: clear),
+        startRecording: (request) =>
+            _rootDelegate?.startRecording(request) ??
+            Future<CockpitRecordingSession>.error(
+              StateError('Application root is still bootstrapping.'),
+            ),
+        stopRecording: () =>
+            _rootDelegate?.stopRecording() ??
+            Future<CockpitRecordingResult>.error(
+              StateError('Application root is still bootstrapping.'),
+            ),
+        recorderProvider: () => _rootDelegate?.recorderProvider(),
+        worldControllerProvider: () => _worldController,
+        onBootstrapRelease: releaseBootstrap,
+        capturedBodyReader: (id) =>
+            httpNetworkObserver?.readCapturedBody(id)?.toJson(),
+        startPerformance: (request) =>
+            _rootDelegate?.startPerformance(request) ??
+            Future<CockpitPerformanceCaptureSession>.error(
+              StateError('Application root is still bootstrapping.'),
+            ),
+        stopPerformance: () =>
+            _rootDelegate?.stopPerformance() ??
+            Future<CockpitPerformanceReport>.error(
+              StateError('Application root is still bootstrapping.'),
+            ),
+        onCommandTimeout: (reason) => _rootDelegate?.onCommandTimeout(reason),
+      );
+      await server.start();
+      if (_isDisposed) {
+        await server.close();
+        return;
+      }
+      _ownedRemoteSessionServer = server;
+      setRemoteSessionPort(server.baseUri?.port);
+    }
+
+    await _worldRestoreFuture;
+    if (_isDisposed || _bootstrapGateCompleted) {
+      return;
+    }
+
+    final record = _activeRestartRecord;
+    final alreadyBootstrapped =
+        record != null && await record.hasBootstrappedSentinel();
+    if (_isDisposed || _bootstrapGateCompleted) {
+      return;
+    }
+    if (alreadyBootstrapped) {
+      _bootstrapGateCompleted = true;
+      return;
+    }
+
+    final completer = _bootstrapReleaseCompleter ??= Completer<void>();
+    final timeout =
+        bootstrapTimeout ?? configuration.worldRestart.bootstrapTimeout;
+    if (timeout > Duration.zero && !completer.isCompleted) {
+      await completer.future.timeout(timeout, onTimeout: () {});
+    }
+    if (_isDisposed) {
+      return;
+    }
+    _bootstrapGateCompleted = true;
+    if (record != null) {
+      try {
+        await record.writeBootstrappedSentinel();
+      } on FileSystemException catch (error) {
+        debugPrint(
+          'flutter_cockpit could not write bootstrap sentinel: $error',
+        );
+      }
+    }
+  }
+
+  /// Idempotently releases the cold-start bootstrap gate.
+  Future<void> releaseBootstrap() async {
+    _bootstrapGateCompleted = true;
+    final completer = _bootstrapReleaseCompleter;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+  }
+
+  /// Attaches [delegate] to the binding-owned remote session server if one was
+  /// started during bootstrap, returning that server without re-binding its port.
+  CockpitRemoteSessionServer? adoptRemoteSessionServer(
+    CockpitRemoteSessionRootDelegate delegate,
+  ) {
+    final server = _ownedRemoteSessionServer;
+    if (server == null) {
+      return null;
+    }
+    _rootDelegate = delegate;
+    return server;
+  }
+
+  /// Detaches [delegate] when its owning [FlutterCockpitRoot] unmounts while
+  /// keeping the binding-owned server alive until [dispose].
+  void detachRemoteSessionRoot(CockpitRemoteSessionRootDelegate delegate) {
+    if (identical(_rootDelegate, delegate)) {
+      _rootDelegate = null;
+    }
+  }
+
+  Map<String, Object?> _buildBootstrapReady() => <String, Object?>{
+    'ready': false,
+    'phase': 'bootstrapping',
+    'currentRouteName': currentRouteName.value,
+    'supportsInAppControl': false,
+  };
+
+  Future<CockpitRemoteSessionStatus> _buildBootstrapStatus() async {
+    final platform = resolveCockpitRemoteSessionPlatform(
+      isWeb: kIsWeb,
+      targetPlatform: defaultTargetPlatform,
     );
+    final configuredLaunchId = configuration.remoteSession?.launchId.trim();
+    final sessionId = configuredLaunchId == null || configuredLaunchId.isEmpty
+        ? 'cockpit-$platform-${_ownedRemoteSessionServer?.baseUri?.port ?? 0}'
+        : configuredLaunchId;
+    return CockpitRemoteSessionStatus(
+      sessionId: sessionId,
+      platform: platform,
+      transportType: 'remoteHttp',
+      currentRouteName: currentRouteName.value,
+      processId: cockpitCurrentProcessId(),
+      capabilities: CockpitCapabilities(
+        platform: platform,
+        transportType: 'remoteHttp',
+        supportsInAppControl: false,
+        supportsFlutterViewCapture: false,
+        supportsNativeScreenCapture: false,
+        supportsHostAutomation: false,
+      ),
+      recordingCapabilities: CockpitRecordingCapabilities(
+        supportsNativeRecording: false,
+      ),
+      performanceCapture: false,
+      world: _worldController.state,
+      worldTransports: _worldController.supportedTransports,
+      phase: 'bootstrapping',
+      buildMode: performanceCollector.buildMode,
+      snapshot: CockpitSnapshot(
+        routeName: currentRouteName.value,
+        diagnosticLevel: CockpitSnapshotProfile.live,
+      ),
+      environment: resolveRuntimeEnvironment(
+        platform: defaultTargetPlatform.name,
+      ),
+    );
+  }
+
+  CockpitWorldController _createWorldController() {
+    extensionRegistry = CockpitExtensionRegistry();
+    _httpWorldTransport = CockpitHttpWorldTransport();
+    wsWorldTransport = CockpitWsWorldTransport();
+    environmentWorldTransport = CockpitEnvironmentWorldTransport(
+      onViewportChange: _handleEnvironmentViewportChange,
+      onFallbackAction: _invokeEnvironmentFallbackAction,
+    );
+    _fixturesWorldTransport = CockpitFixturesWorldTransport(
+      fixtures: configuration.worldFixtures,
+      fallbackInvoker: _invokeFixtureFallback,
+    );
+    if (CockpitWidgetsFlutterBinding.maybeInstance != null) {
+      _channelWorldTransport = CockpitChannelWorldTransport();
+    }
+    final controller = CockpitWorldController(
+      transports: <CockpitWorldTransport>[
+        if (_canWorldHttp) _httpWorldTransport,
+        if (_canWorldHttp) wsWorldTransport,
+        environmentWorldTransport,
+        _fixturesWorldTransport,
+        ?_channelWorldTransport,
+      ],
+      unappliedEnvironmentFieldsProvider: () =>
+          environmentWorldTransport.unappliedEnvironmentFields,
+    );
+    for (final extension in configuration.extensions) {
+      _configExtensionDisposers[extension.id.trim()] = extensionRegistry
+          .register(extension);
+    }
+    _syncExtensionWorldTransportsOn(controller);
+    extensionRegistry.addListener(_syncExtensionWorldTransports);
     _restoreWorld(controller, configuration);
     return controller;
+  }
+
+  void _syncExtensionWorldTransports() {
+    _syncExtensionWorldTransportsOn(_worldController);
+  }
+
+  void _syncExtensionWorldTransportsOn(CockpitWorldController controller) {
+    final desired = <String, CockpitWorldTransport>{
+      for (final transport in extensionRegistry.worldTransports)
+        transport.id: transport,
+    };
+    for (final entry in _registeredExtensionTransports.entries.toList()) {
+      if (!identical(desired[entry.key], entry.value)) {
+        unawaited(controller.unregisterTransport(entry.key));
+        _registeredExtensionTransports.remove(entry.key);
+      }
+    }
+    for (final entry in desired.entries) {
+      if (!identical(_registeredExtensionTransports[entry.key], entry.value)) {
+        controller.registerTransport(entry.value);
+        _registeredExtensionTransports[entry.key] = entry.value;
+      }
+    }
+  }
+
+  void _syncHttpWorldTransports() {
+    if (_canWorldHttp) {
+      _worldController.registerTransport(_httpWorldTransport);
+      _worldController.registerTransport(wsWorldTransport);
+    } else {
+      unawaited(_worldController.unregisterTransport(_httpWorldTransport.id));
+      unawaited(_worldController.unregisterTransport(wsWorldTransport.id));
+    }
+  }
+
+  Future<void> _handleEnvironmentViewportChange(
+    CockpitWorldViewport? viewport,
+  ) async {
+    if (kIsWeb) {
+      return;
+    }
+    final platform = resolveCockpitRemoteSessionPlatform(
+      isWeb: kIsWeb,
+      targetPlatform: defaultTargetPlatform,
+    );
+    final availability = await const CockpitNativeViewport().queryAvailability(
+      platform: platform,
+    );
+    if (!availability.available) {
+      return;
+    }
+    if (viewport != null) {
+      if (_savedNativeViewportSize == null) {
+        final view =
+            WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
+        if (view != null && view.devicePixelRatio > 0) {
+          _savedNativeViewportSize = (
+            width: (view.physicalSize.width / view.devicePixelRatio).round(),
+            height: (view.physicalSize.height / view.devicePixelRatio).round(),
+          );
+        }
+      }
+      await const CockpitNativeViewport().resize(
+        width: viewport.width.round(),
+        height: viewport.height.round(),
+      );
+      return;
+    }
+    final saved = _savedNativeViewportSize;
+    _savedNativeViewportSize = null;
+    if (saved != null) {
+      await const CockpitNativeViewport().resize(
+        width: saved.width,
+        height: saved.height,
+      );
+    }
+  }
+
+  Future<bool> _invokeEnvironmentFallbackAction(
+    String name,
+    Map<String, Object?> arguments,
+  ) async {
+    if (extensionRegistry.findAction(name) == null) {
+      return false;
+    }
+    final result = await extensionRegistry.invokeControlAction(
+      name,
+      arguments: arguments,
+      context: _rootContextProvider?.call(),
+    );
+    return result.ok;
+  }
+
+  Future<void> _invokeFixtureFallback(
+    String name,
+    Map<String, Object?> arguments,
+  ) async {
+    final result = await extensionRegistry.invokeControlAction(
+      name,
+      arguments: arguments,
+      context: _rootContextProvider?.call(),
+    );
+    if (!result.ok) {
+      throw StateError(
+        result.error?.message ?? 'Fixture action "$name" failed.',
+      );
+    }
   }
 
   void _restoreWorld(
@@ -202,6 +675,7 @@ final class FlutterCockpitBinding {
             launchId: configuration.remoteSession?.launchId,
             directory: restart.directory,
           );
+    _activeRestartRecord = record;
     if (record != null &&
         !record.exists &&
         launchWorld != null &&
@@ -225,32 +699,78 @@ final class FlutterCockpitBinding {
         'transport layer(s).',
       );
     }
-    unawaited(
-      controller
-          .attachRestartRecord(
-            record,
-            launchWorld: validLaunchWorld,
-            assets: record == null
-                ? null
-                : CockpitWorldAssetStore(directory: record.assetsDirectory),
-          )
-          .catchError((Object error, StackTrace _) {
-            debugPrint(
-              'flutter_cockpit could not restore the launch world: $error',
-            );
-          }),
-    );
+    final restoreFuture = controller
+        .attachRestartRecord(
+          record,
+          launchWorld: validLaunchWorld,
+          assets: record == null
+              ? null
+              : CockpitWorldAssetStore(directory: record.assetsDirectory),
+        )
+        .catchError((Object error, StackTrace _) {
+          debugPrint(
+            'flutter_cockpit could not restore the launch world: $error',
+          );
+        });
+    _worldRestoreFuture = restoreFuture;
+    unawaited(restoreFuture);
   }
 
   void _reconfigureWorldRestart(
     FlutterCockpitConfiguration previous,
     FlutterCockpitConfiguration next,
   ) {
-    if (next.worldRestart == previous.worldRestart &&
+    if (next.worldRestart.launchWorld == previous.worldRestart.launchWorld &&
+        next.worldRestart.directory == previous.worldRestart.directory &&
         next.remoteSession?.launchId == previous.remoteSession?.launchId) {
       return;
     }
     _restoreWorld(_worldController, next);
+  }
+
+  void _reconfigureWorldFixtures(
+    FlutterCockpitConfiguration previous,
+    FlutterCockpitConfiguration next,
+  ) {
+    if (_sameIdentityList(previous.worldFixtures, next.worldFixtures)) {
+      return;
+    }
+    unawaited(_worldController.unregisterTransport(_fixturesWorldTransport.id));
+    _fixturesWorldTransport = CockpitFixturesWorldTransport(
+      fixtures: next.worldFixtures,
+      fallbackInvoker: _invokeFixtureFallback,
+    );
+    _worldController.registerTransport(_fixturesWorldTransport);
+  }
+
+  void _reconfigureExtensions(
+    FlutterCockpitConfiguration previous,
+    FlutterCockpitConfiguration next,
+  ) {
+    if (_sameIdentityList(previous.extensions, next.extensions)) {
+      return;
+    }
+    final nextById = <String, CockpitAppExtension>{
+      for (final extension in next.extensions) extension.id.trim(): extension,
+    };
+    for (final entry in _configExtensionDisposers.entries.toList()) {
+      if (!nextById.containsKey(entry.key)) {
+        unawaited(entry.value());
+        _configExtensionDisposers.remove(entry.key);
+      }
+    }
+    final previousById = <String, CockpitAppExtension>{
+      for (final extension in previous.extensions)
+        extension.id.trim(): extension,
+    };
+    for (final entry in nextById.entries) {
+      if (!identical(previousById[entry.key], entry.value)) {
+        _configExtensionDisposers[entry.key] = extensionRegistry.register(
+          entry.value,
+          replaceExisting: true,
+        );
+      }
+    }
   }
 
   Future<bool> queryNativeCaptureAvailability() async {
@@ -457,9 +977,21 @@ final class FlutterCockpitBinding {
 
   void dispose() {
     _isDisposed = true;
+    final completer = _bootstrapReleaseCompleter;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+    final ownedServer = _ownedRemoteSessionServer;
+    _ownedRemoteSessionServer = null;
+    _rootDelegate = null;
+    _rootContextProvider = null;
+    if (ownedServer != null) {
+      unawaited(ownedServer.close());
+    }
     final observer = networkObserver;
     if (observer is CockpitHttpNetworkObserver) {
       observer.world = null;
+      observer.wsWorld = null;
       observer.excludedLoopbackPort = null;
     }
     if (_installedGlobalNetworkOverride ||
@@ -467,6 +999,10 @@ final class FlutterCockpitBinding {
       HttpOverrides.global = _previousHttpOverrides;
       _installedGlobalNetworkOverride = false;
     }
+    extensionRegistry.removeListener(_syncExtensionWorldTransports);
+    _registeredExtensionTransports.clear();
+    _configExtensionDisposers.clear();
+    unawaited(extensionRegistry.dispose());
     unawaited(_worldController.dispose());
     currentRouteName.dispose();
     for (final observer in _navigatorObservers) {
@@ -541,6 +1077,8 @@ final class FlutterCockpitBinding {
     }
 
     _reconfigureNetworkObserver(previousConfiguration, nextConfiguration);
+    _reconfigureWorldFixtures(previousConfiguration, nextConfiguration);
+    _reconfigureExtensions(previousConfiguration, nextConfiguration);
     _reconfigureWorldRestart(previousConfiguration, nextConfiguration);
     _reconfigureRuntimeObserver(
       previousConfig: previousRuntimeObserverConfig,
@@ -619,6 +1157,7 @@ final class FlutterCockpitBinding {
     }
     if (!kIsWeb) {
       observer.world = _httpWorldTransport;
+      observer.wsWorld = wsWorldTransport;
     }
     observer.excludedLoopbackPort = _remoteSessionPort;
     _previousHttpOverrides = HttpOverrides.current;
@@ -653,6 +1192,7 @@ final class FlutterCockpitBinding {
     final oldObserver = networkObserver;
     if (oldObserver is CockpitHttpNetworkObserver) {
       oldObserver.world = null;
+      oldObserver.wsWorld = null;
       oldObserver.excludedLoopbackPort = null;
     }
 
@@ -663,6 +1203,7 @@ final class FlutterCockpitBinding {
     }
 
     networkObserver = nextObserver;
+    _syncHttpWorldTransports();
     _installNetworkOverridesIfEnabled();
   }
 
@@ -1198,6 +1739,15 @@ CockpitWorld? _decodeLaunchWorld(String source) {
     );
     return null;
   }
+}
+
+bool _sameIdentityList<T>(List<T> left, List<T> right) {
+  if (identical(left, right)) return true;
+  if (left.length != right.length) return false;
+  for (var index = 0; index < left.length; index += 1) {
+    if (!identical(left[index], right[index])) return false;
+  }
+  return true;
 }
 
 String _normalizeConfiguredRouteName(String routeName) {

@@ -245,10 +245,86 @@ void main() {
       isFalse,
     );
   });
+
+  test(
+    'POST /bootstrap/release invokes hook and is idempotent without one',
+    () async {
+      var released = 0;
+      final handler = _handler(null, () async {
+        released += 1;
+      });
+
+      final response = await handler.handle(
+        CockpitRemoteSessionEndpointRequest(
+          method: 'POST',
+          uri: Uri.parse('/bootstrap/release'),
+        ),
+      );
+      expect(response.statusCode, HttpStatus.ok);
+      expect(response.jsonBody, const <String, Object?>{'released': true});
+      expect(released, 1);
+
+      final noop = await _handler().handle(
+        CockpitRemoteSessionEndpointRequest(
+          method: 'POST',
+          uri: Uri.parse('/bootstrap/release'),
+        ),
+      );
+      expect(noop.statusCode, HttpStatus.ok);
+      expect(noop.jsonBody, const <String, Object?>{'released': true});
+    },
+  );
+
+  test(
+    'GET /network/captured-body validates requestId and serves bounded body',
+    () async {
+      final handler = _handler(
+        null,
+        null,
+        (requestId) => requestId == 'req-42'
+            ? const <String, Object?>{
+                'requestId': 'req-42',
+                'requestBody': '{"ok":true}',
+                'responseBody': '{"status":"done"}',
+              }
+            : null,
+      );
+
+      final missing = await handler.handle(
+        CockpitRemoteSessionEndpointRequest(
+          method: 'GET',
+          uri: Uri.parse('/network/captured-body'),
+        ),
+      );
+      expect(missing.statusCode, HttpStatus.badRequest);
+      expect(missing.jsonBody?['error'], 'invalidRequestId');
+
+      final absent = await handler.handle(
+        CockpitRemoteSessionEndpointRequest(
+          method: 'GET',
+          uri: Uri.parse('/network/captured-body?requestId=req-missing'),
+        ),
+      );
+      expect(absent.statusCode, HttpStatus.notFound);
+      expect(absent.jsonBody?['error'], 'capturedBodyUnavailable');
+
+      final found = await handler.handle(
+        CockpitRemoteSessionEndpointRequest(
+          method: 'GET',
+          uri: Uri.parse('/network/captured-body?requestId=req-42'),
+        ),
+      );
+      expect(found.statusCode, HttpStatus.ok);
+      expect(found.jsonBody?['requestId'], 'req-42');
+      expect(found.jsonBody?['responseBody'], '{"status":"done"}');
+    },
+  );
 }
 
 CockpitRemoteSessionEndpointHandler _handler([
   CockpitWorldController? Function()? worldController,
+  Future<void> Function()? onBootstrapRelease,
+  Map<String, Object?>? Function(String requestId)? capturedBodyReader,
 ]) => CockpitRemoteSessionEndpointHandler(
   configuration: const CockpitRemoteSessionConfiguration(
     enabled: true,
@@ -261,6 +337,8 @@ CockpitRemoteSessionEndpointHandler _handler([
   startRecording: (_) async => throw StateError('unused'),
   stopRecording: () async => throw StateError('unused'),
   worldControllerProvider: worldController,
+  onBootstrapRelease: onBootstrapRelease,
+  capturedBodyReader: capturedBodyReader,
 );
 
 Future<String> _sha256(List<int> bytes) async {

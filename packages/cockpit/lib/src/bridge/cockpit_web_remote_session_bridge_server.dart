@@ -1117,7 +1117,7 @@ final class CockpitWebRemoteSessionBridgeServer {
     if (totalExceeded) {
       if (await file.exists()) await file.delete();
       return const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
-        'error': 'assetsQuotaExceeded',
+        'error': 'assetTotalLimitExceeded',
         'message':
             'Combined world assets exceed the $cockpitWorldAssetsTotalMaximumBytes byte limit.',
       }, statusCode: HttpStatus.requestEntityTooLarge);
@@ -1151,8 +1151,8 @@ final class CockpitWebRemoteSessionBridgeServer {
     _worldAssetTotalBytes = previousTotal + byteLength;
     return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
       'sha256': sha256Hex,
-      'byteLength': byteLength,
-      'contentType': contentType,
+      'bytes': byteLength,
+      'totalBytes': _worldAssetTotalBytes,
     });
   }
 

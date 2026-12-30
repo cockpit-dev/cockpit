@@ -7,7 +7,7 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 /// Compiled rule entry inside [CockpitHttpWorldRouter].
 final class CockpitRoutedHttpRule {
   CockpitRoutedHttpRule(this.rule)
-    : _matcher = _GlobMatcher(rule.path),
+    : _matcher = CockpitWorldGlobMatcher(rule.path),
       preEncodedBody =
           rule.mode == CockpitWorldHttpMode.respond &&
               (rule.body != null || rule.json != null)
@@ -15,7 +15,7 @@ final class CockpitRoutedHttpRule {
           : null;
 
   final CockpitWorldHttpRule rule;
-  final _GlobMatcher _matcher;
+  final CockpitWorldGlobMatcher _matcher;
 
   /// Pre-encoded UTF-8 bytes for static inline `body` / `json` responses.
   final Uint8List? preEncodedBody;
@@ -116,7 +116,12 @@ final class CockpitHttpWorldRouter {
 
     for (final routed in _rules) {
       final rule = routed.rule;
-      final hostMatches = _matchesHost(rule, uriHost, uri.port);
+      final hostMatches = matchesWorldHost(
+        rule.host,
+        rule.port,
+        uriHost,
+        uri.port,
+      );
       final pathMatches = routed._matcher.matches(path);
       final methodMatches = rule.method == null || rule.method == upperMethod;
 
@@ -207,6 +212,34 @@ final class CockpitHttpWorldRouter {
     required HttpHeaders headers,
     required List<int> bodyBytes,
     required String? contentType,
+  }) => _evaluateDeferred(
+    candidates: candidates,
+    headerValues: (name) => headers[name],
+    bodyBytes: bodyBytes,
+    contentType: contentType,
+  );
+
+  /// Evaluates deferred candidates against a lowercase multi-value [headers]
+  /// map for non-`dart:io` HTTP adapters.
+  ({CockpitRoutedHttpRule? matched, List<CockpitWorldUnmatchedHint> hints})
+  evaluateDeferredHeaders({
+    required List<CockpitRoutedHttpRule> candidates,
+    required Map<String, List<String>> headers,
+    required List<int> bodyBytes,
+    required String? contentType,
+  }) => _evaluateDeferred(
+    candidates: candidates,
+    headerValues: (name) => headers[name.toLowerCase()],
+    bodyBytes: bodyBytes,
+    contentType: contentType,
+  );
+
+  ({CockpitRoutedHttpRule? matched, List<CockpitWorldUnmatchedHint> hints})
+  _evaluateDeferred({
+    required List<CockpitRoutedHttpRule> candidates,
+    required List<String>? Function(String name) headerValues,
+    required List<int> bodyBytes,
+    required String? contentType,
   }) {
     final hints = <_ScoredHint>[];
     String? utf8Body;
@@ -233,7 +266,10 @@ final class CockpitHttpWorldRouter {
       }
 
       if (rule.matchHeaders.isNotEmpty) {
-        final failedHeader = _firstMismatchedHeader(rule.matchHeaders, headers);
+        final failedHeader = _firstMismatchedHeader(
+          rule.matchHeaders,
+          headerValues,
+        );
         if (failedHeader != null) {
           hints.add(
             _ScoredHint(
@@ -338,35 +374,15 @@ final class CockpitHttpWorldRouter {
         for (final routed in _rules) routed.toState(),
       ]);
 
-  static String _normalizeUriHost(String rawHost) {
-    final lower = rawHost.toLowerCase();
-    if (lower.contains(':') && !lower.startsWith('[')) {
-      return '[$lower]';
-    }
-    return lower;
-  }
-
-  static bool _matchesHost(
-    CockpitWorldHttpRule rule,
-    String uriHost,
-    int uriPort,
-  ) {
-    final expectedHost = rule.host;
-    if (expectedHost == null) {
-      return true;
-    }
-    if (uriHost != expectedHost) {
-      return false;
-    }
-    return rule.port == null || uriPort == rule.port;
-  }
+  static String _normalizeUriHost(String rawHost) =>
+      normalizeWorldUriHost(rawHost);
 
   static String? _firstMismatchedHeader(
     Map<String, String> expected,
-    HttpHeaders actual,
+    List<String>? Function(String name) headerValues,
   ) {
     for (final entry in expected.entries) {
-      final values = actual[entry.key];
+      final values = headerValues(entry.key);
       if (values == null || !values.contains(entry.value)) {
         return entry.key;
       }
@@ -515,25 +531,50 @@ final class _ScoredHint {
   final CockpitWorldUnmatchedHint hint;
 }
 
+/// Lowercases [rawHost] and brackets bare IPv6 literals to match rule hosts.
+String normalizeWorldUriHost(String rawHost) {
+  final lower = rawHost.toLowerCase();
+  if (lower.contains(':') && !lower.startsWith('[')) {
+    return '[$lower]';
+  }
+  return lower;
+}
+
+/// Returns whether [uriHost] and [uriPort] satisfy an optional rule host/port.
+bool matchesWorldHost(
+  String? expectedHost,
+  int? expectedPort,
+  String uriHost,
+  int uriPort,
+) {
+  if (expectedHost == null) {
+    return true;
+  }
+  if (uriHost != expectedHost) {
+    return false;
+  }
+  return expectedPort == null || uriPort == expectedPort;
+}
+
 /// Linear-time glob matcher supporting `*` (single segment, never matches `/`)
 /// and `**` (cross-segment, matches zero or more of any character).
 ///
 /// Uses chunk decomposition over `**` and segment-exact literal searches over
 /// `*`, guaranteeing zero regex backtracking / ReDoS even on 2048-char patterns.
-final class _GlobMatcher {
-  factory _GlobMatcher(String pattern) {
+final class CockpitWorldGlobMatcher {
+  factory CockpitWorldGlobMatcher(String pattern) {
     final normalized = _collapseStars(pattern);
     if (!normalized.contains('**')) {
-      return _GlobMatcher._(normalized.split('/'), null);
+      return CockpitWorldGlobMatcher._(normalized.split('/'), null);
     }
     final rawChunks = normalized.split('**');
     final chunks = <List<String>>[
       for (final chunk in rawChunks) chunk.split('/'),
     ];
-    return _GlobMatcher._(null, chunks);
+    return CockpitWorldGlobMatcher._(null, chunks);
   }
 
-  const _GlobMatcher._(this._singleChunks, this._multiChunks);
+  const CockpitWorldGlobMatcher._(this._singleChunks, this._multiChunks);
 
   final List<String>? _singleChunks;
   final List<List<String>>? _multiChunks;

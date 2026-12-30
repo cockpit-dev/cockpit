@@ -58,6 +58,9 @@ typedef CockpitRemoteInteractionRecorderProvider =
     CockpitInteractionRecorder? Function();
 typedef CockpitRemoteWorldControllerProvider =
     CockpitWorldController? Function();
+typedef CockpitRemoteBootstrapReleaseHandler = Future<void> Function();
+typedef CockpitRemoteCapturedBodyReader =
+    Map<String, Object?>? Function(String requestId);
 
 const Duration _defaultCommandExecutionTimeout = Duration(seconds: 30);
 // Strictly larger than the executor's 250ms hard-timeout grace so the
@@ -166,6 +169,8 @@ final class CockpitRemoteSessionEndpointHandler {
     required CockpitRemoteRecordingStopper stopRecording,
     CockpitRemoteInteractionRecorderProvider? recorderProvider,
     CockpitRemoteWorldControllerProvider? worldControllerProvider,
+    CockpitRemoteBootstrapReleaseHandler? onBootstrapRelease,
+    CockpitRemoteCapturedBodyReader? capturedBodyReader,
     CockpitRemotePerformanceStarter? startPerformance,
     CockpitRemotePerformanceStopper? stopPerformance,
     CockpitRemoteArtifactTempFileFactory? artifactTempFileFactory,
@@ -181,6 +186,8 @@ final class CockpitRemoteSessionEndpointHandler {
        _stopRecording = stopRecording,
        _recorderProvider = recorderProvider,
        _worldControllerProvider = worldControllerProvider,
+       _onBootstrapRelease = onBootstrapRelease,
+       _capturedBodyReader = capturedBodyReader,
        _startPerformance = startPerformance,
        _stopPerformance = stopPerformance,
        _artifactTempFileFactory = artifactTempFileFactory,
@@ -197,6 +204,8 @@ final class CockpitRemoteSessionEndpointHandler {
   final CockpitRemoteRecordingStopper _stopRecording;
   final CockpitRemoteInteractionRecorderProvider? _recorderProvider;
   final CockpitRemoteWorldControllerProvider? _worldControllerProvider;
+  final CockpitRemoteBootstrapReleaseHandler? _onBootstrapRelease;
+  final CockpitRemoteCapturedBodyReader? _capturedBodyReader;
   final CockpitRemotePerformanceStarter? _startPerformance;
   final CockpitRemotePerformanceStopper? _stopPerformance;
   final CockpitRemoteArtifactTempFileFactory? _artifactTempFileFactory;
@@ -335,6 +344,36 @@ final class CockpitRemoteSessionEndpointHandler {
           return CockpitRemoteSessionEndpointResponse.json(
             (await resizer(viewportRequest)).toJson(),
           );
+        case ('POST', '/bootstrap/release'):
+          final release = _onBootstrapRelease;
+          if (release != null) {
+            await release();
+          }
+          return const CockpitRemoteSessionEndpointResponse.json(
+            <String, Object?>{'released': true},
+          );
+        case ('GET', '/network/captured-body'):
+          final requestId = request.uri.queryParameters['requestId']?.trim();
+          if (requestId == null || requestId.isEmpty) {
+            return const CockpitRemoteSessionEndpointResponse.json(
+              <String, Object?>{
+                'error': 'invalidRequestId',
+                'message': 'Query parameter "requestId" is required.',
+              },
+              statusCode: HttpStatus.badRequest,
+            );
+          }
+          final captured = _capturedBodyReader?.call(requestId);
+          if (captured == null) {
+            return const CockpitRemoteSessionEndpointResponse.json(
+              <String, Object?>{
+                'error': 'capturedBodyUnavailable',
+                'message': 'Captured body is unavailable for this requestId.',
+              },
+              statusCode: HttpStatus.notFound,
+            );
+          }
+          return CockpitRemoteSessionEndpointResponse.json(captured);
         case ('POST', '/world/apply'):
           final controller = _worldControllerProvider?.call();
           if (controller == null) {

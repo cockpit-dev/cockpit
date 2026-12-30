@@ -6,10 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   tearDown(FlutterCockpit.dispose);
 
-  test('FlutterCockpit.isInitialized reflects runtime lifecycle', () {
+  test('FlutterCockpit.isInitialized reflects runtime lifecycle', () async {
     expect(FlutterCockpit.isInitialized, isFalse);
 
-    FlutterCockpit.ensureInitialized(
+    await FlutterCockpit.ensureInitialized(
       const FlutterCockpitConfig(initialRouteName: '/ready'),
     );
 
@@ -582,8 +582,8 @@ void main() {
     },
   );
 
-  test('FlutterCockpit.ensureInitialized bootstraps from app config', () {
-    final binding = FlutterCockpit.ensureInitialized(
+  test('FlutterCockpit.ensureInitialized bootstraps from app config', () async {
+    final binding = await FlutterCockpit.ensureInitialized(
       const FlutterCockpitConfig(initialRouteName: '/settings'),
     );
 
