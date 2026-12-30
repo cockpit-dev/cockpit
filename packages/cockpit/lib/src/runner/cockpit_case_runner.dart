@@ -284,6 +284,26 @@ final class CockpitCaseRunner {
             'Target is missing required capabilities: ${missing.join(', ')}.',
       );
     }
+    Future<CockpitTestError?> authorizeStep(
+      CockpitTestExecutionNode node, {
+      CockpitTestAction? action,
+      String? operationName,
+      required bool isMutation,
+    }) => cockpitAuthorizeTestAction(
+      policy: _safetyPolicy,
+      request: CockpitTestSafetyRequest(
+        phase: CockpitTestSafetyPhase.preflight,
+        runContext: context,
+        target: target,
+        targetEnvironment: targetEnvironment,
+        stepId: node.stepId,
+        executionId: node.executionId,
+        action: action,
+        operation: operationName,
+        declaration: node.safety,
+        isMutation: isMutation,
+      ),
+    );
     for (final node in plan.allNodes) {
       final operation = node.operation;
       if (operation is CockpitTestActionPlanOperation) {
@@ -310,23 +330,13 @@ final class CockpitCaseRunner {
         if (!lowered.isSuccess) {
           return _withStep(lowered.error!, node.stepId);
         }
-        final safetyError = await cockpitAuthorizeTestAction(
-          policy: _safetyPolicy,
-          request: CockpitTestSafetyRequest(
-            phase: CockpitTestSafetyPhase.preflight,
-            runContext: context,
-            target: target,
-            targetEnvironment: targetEnvironment,
-            stepId: node.stepId,
-            executionId: node.executionId,
-            action: operation.action,
-            declaration: node.safety,
-            isMutation: cockpitTestActionIsMutation(operation.action.kind),
-          ),
+        final safetyError = await authorizeStep(
+          node,
+          action: operation.action,
+          operationName: operation.action.kind.name,
+          isMutation: cockpitTestActionIsMutation(operation.action.kind),
         );
-        if (safetyError != null) {
-          return safetyError;
-        }
+        if (safetyError != null) return safetyError;
       } else if (operation is CockpitTestIfPlanOperation) {
         final plane = cockpitRequestedPlane(node, target.plane);
         final error = _preflightCondition(
@@ -337,6 +347,12 @@ final class CockpitCaseRunner {
           systemCapabilities,
         );
         if (error != null) return error;
+        final safetyError = await authorizeStep(
+          node,
+          operationName: 'if',
+          isMutation: false,
+        );
+        if (safetyError != null) return safetyError;
       } else if (operation is CockpitTestLoopPlanOperation) {
         final plane = cockpitRequestedPlane(node, target.plane);
         final error = _preflightCondition(
@@ -347,35 +363,73 @@ final class CockpitCaseRunner {
           systemCapabilities,
         );
         if (error != null) return error;
-      } else if ((operation is CockpitTestStartRecordingPlanOperation ||
-              operation is CockpitTestStopRecordingPlanOperation) &&
-          !_hasRecordingAdapter()) {
-        return CockpitTestError(
-          code: CockpitTestErrorCode.unsupportedAction,
-          message:
-              'Recording is requested but no recording adapter is configured.',
-          stepId: node.stepId,
+        final safetyError = await authorizeStep(
+          node,
+          operationName: 'loop',
+          isMutation: false,
         );
-      } else if ((operation is CockpitTestStartPerformancePlanOperation ||
-              operation is CockpitTestStopPerformancePlanOperation) &&
-          _performanceAdapter == null) {
-        return CockpitTestError(
-          code: CockpitTestErrorCode.unsupportedAction,
-          message:
-              'Performance capture is requested but no performance adapter '
-              'is configured.',
-          stepId: node.stepId,
+        if (safetyError != null) return safetyError;
+      } else if (operation is CockpitTestRetryPlanOperation) {
+        final safetyError = await authorizeStep(
+          node,
+          operationName: 'retry',
+          isMutation: false,
         );
-      } else if ((operation is CockpitTestMockPlanOperation ||
-              operation is CockpitTestClearMockPlanOperation) &&
-          _mockAdapter == null) {
-        return CockpitTestError(
-          code: CockpitTestErrorCode.unsupportedAction,
-          message:
-              'HTTP mocking is requested but the target cannot mock HTTP '
-              'traffic.',
-          stepId: node.stepId,
+        if (safetyError != null) return safetyError;
+      } else if (operation is CockpitTestStartRecordingPlanOperation ||
+          operation is CockpitTestStopRecordingPlanOperation) {
+        if (!_hasRecordingAdapter()) {
+          return CockpitTestError(
+            code: CockpitTestErrorCode.unsupportedAction,
+            message:
+                'Recording is requested but no recording adapter is configured.',
+            stepId: node.stepId,
+          );
+        }
+        final isStart = operation is CockpitTestStartRecordingPlanOperation;
+        final safetyError = await authorizeStep(
+          node,
+          operationName: isStart ? 'startRecording' : 'stopRecording',
+          isMutation: isStart,
         );
+        if (safetyError != null) return safetyError;
+      } else if (operation is CockpitTestStartPerformancePlanOperation ||
+          operation is CockpitTestStopPerformancePlanOperation) {
+        if (_performanceAdapter == null) {
+          return CockpitTestError(
+            code: CockpitTestErrorCode.unsupportedAction,
+            message:
+                'Performance capture is requested but no performance adapter '
+                'is configured.',
+            stepId: node.stepId,
+          );
+        }
+        final isStart = operation is CockpitTestStartPerformancePlanOperation;
+        final safetyError = await authorizeStep(
+          node,
+          operationName: isStart ? 'startPerformance' : 'stopPerformance',
+          isMutation: isStart,
+        );
+        if (safetyError != null) return safetyError;
+      } else if (operation is CockpitTestMockPlanOperation ||
+          operation is CockpitTestClearMockPlanOperation) {
+        if (_mockAdapter == null) {
+          return CockpitTestError(
+            code: CockpitTestErrorCode.unsupportedAction,
+            message:
+                'HTTP mocking is requested but the target cannot mock HTTP '
+                'traffic.',
+            stepId: node.stepId,
+          );
+        }
+        final safetyError = await authorizeStep(
+          node,
+          operationName: operation is CockpitTestMockPlanOperation
+              ? 'mock'
+              : 'clearMock',
+          isMutation: true,
+        );
+        if (safetyError != null) return safetyError;
       }
     }
     return null;

@@ -35,7 +35,13 @@ final class CockpitSuiteCompiler {
     required CockpitCompiledTestSuite compiledSuite,
     required CockpitSuiteCaseResolver resolver,
     Map<String, Object?> inputs = const <String, Object?>{},
+    int? shardIndex,
+    int? shardCount,
   }) async {
+    final shard = _validateShard(
+      shardIndex: shardIndex,
+      shardCount: shardCount,
+    );
     final suite = compiledSuite.suite;
     final resolvedEntries = <String, CockpitCompiledTestCase>{};
     for (final entry in suite.cases) {
@@ -53,12 +59,19 @@ final class CockpitSuiteCompiler {
     }
     _validateRuntimeInputs(inputs, resolvedEntries, resolvedFixtures);
     _validateFixtureScopes(suite, resolvedFixtures);
-    final built = _buildNodes(suite, resolvedEntries, resolvedFixtures, inputs);
+    final built = _buildNodes(
+      suite,
+      resolvedEntries,
+      resolvedFixtures,
+      inputs,
+      shard: shard,
+    );
     return CockpitSuiteExecutionPlan(
       suite: suite,
       sourceSha256: compiledSuite.sourceSha256,
       nodes: built.nodes,
       attemptNodes: built.attemptNodes,
+      shard: shard,
     );
   }
 
@@ -82,11 +95,19 @@ final class CockpitSuiteCompiler {
     CockpitTestSuite suite,
     Map<String, CockpitCompiledTestCase> entries,
     Map<String, _ResolvedFixture> fixtures,
-    Map<String, Object?> runtimeInputs,
-  ) {
+    Map<String, Object?> runtimeInputs, {
+    required CockpitTestReportShard? shard,
+  }) {
     final builders = <String, _NodeBuilder>{};
     final rowsByEntry = <String, List<_CaseRow>>{};
-    _addCaseRows(suite, entries, rowsByEntry, builders, runtimeInputs);
+    _addCaseRows(
+      suite,
+      entries,
+      rowsByEntry,
+      builders,
+      runtimeInputs,
+      shard: shard,
+    );
     _addCaseAttemptFixtures(
       suite,
       fixtures,
@@ -152,11 +173,15 @@ final class CockpitSuiteCompiler {
     Map<String, CockpitCompiledTestCase> entries,
     Map<String, List<_CaseRow>> rowsByEntry,
     Map<String, _NodeBuilder> builders,
-    Map<String, Object?> runtimeInputs,
-  ) {
+    Map<String, Object?> runtimeInputs, {
+    required CockpitTestReportShard? shard,
+  }) {
     var rowCount = 0;
     final selectedEntries = _selectedEntryIds(suite);
+    final expandedByEntry = <String, List<_CaseRow>>{};
     for (final entry in suite.cases) {
+      final selected = selectedEntries.contains(entry.id);
+      if (shard != null && !selected) continue;
       final rows = _matrixExpander.expand(
         suite.matrix,
         selectedAxes: entry.matrixAxes,
@@ -164,7 +189,6 @@ final class CockpitSuiteCompiler {
       final targets = entry.targetIds.isEmpty
           ? const <String?>[null]
           : (entry.targetIds.toList()..sort()).cast<String?>();
-      final selected = selectedEntries.contains(entry.id);
       final entryRows = <_CaseRow>[];
       for (final matrix in rows) {
         for (final targetId in targets) {
@@ -179,66 +203,76 @@ final class CockpitSuiteCompiler {
             'matrix': matrix,
             'targetId': ?targetId,
           };
-          final isolationNodeId = _nodeId('isolation', entry.id, identity);
-          final nodeId = _nodeId('case', entry.id, identity);
-          final row = _CaseRow(
-            entry: entry,
-            isolationNodeId: isolationNodeId,
-            mainNodeId: nodeId,
-            matrix: matrix,
-            targetId: targetId,
-            selected: selected,
-          );
-          entryRows.add(row);
-          _put(
-            builders,
-            _NodeBuilder(
-              nodeId: isolationNodeId,
-              entryId: entry.id,
-              kind: CockpitSuitePlanNodeKind.isolation,
-              compiledCase: entries[entry.id]!,
-              inputs: _nodeInputs(
-                entries[entry.id]!,
-                entry.inputs,
-                runtimeInputs,
-                matrix,
-              ),
+          entryRows.add(
+            _CaseRow(
+              entry: entry,
+              isolationNodeId: _nodeId('isolation', entry.id, identity),
+              mainNodeId: _nodeId('case', entry.id, identity),
               matrix: matrix,
               targetId: targetId,
-              retry: entry.retry ?? suite.execution.retry,
               selected: selected,
-              alwaysRun: false,
-              isolation: suite.execution.isolation,
-              caseNodeId: nodeId,
             ),
-          );
-          _put(
-            builders,
-            _NodeBuilder(
-              nodeId: nodeId,
-              entryId: entry.id,
-              kind: CockpitSuitePlanNodeKind.testCase,
-              compiledCase: entries[entry.id]!,
-              inputs: _nodeInputs(
-                entries[entry.id]!,
-                entry.inputs,
-                runtimeInputs,
-                matrix,
-              ),
-              matrix: matrix,
-              targetId: targetId,
-              retry: entry.retry ?? suite.execution.retry,
-              selected: selected,
-              alwaysRun: false,
-              caseNodeId: nodeId,
-            )..dependencies.add(isolationNodeId),
           );
         }
       }
-      rowsByEntry[entry.id] = List<_CaseRow>.unmodifiable(entryRows);
+      expandedByEntry[entry.id] = entryRows;
     }
-    if (rowCount == 0) {
+    if (shard == null && rowCount == 0) {
       throw const FormatException('Suite expansion produced no case rows.');
+    }
+    final chosenByEntry = shard == null
+        ? expandedByEntry
+        : _selectShardRows(expandedByEntry, shard);
+    for (final entry in chosenByEntry.entries) {
+      final entryRows = entry.value;
+      if (entryRows.isEmpty) continue;
+      for (final row in entryRows) {
+        final caseEntry = row.entry;
+        _put(
+          builders,
+          _NodeBuilder(
+            nodeId: row.isolationNodeId,
+            entryId: caseEntry.id,
+            kind: CockpitSuitePlanNodeKind.isolation,
+            compiledCase: entries[caseEntry.id]!,
+            inputs: _nodeInputs(
+              entries[caseEntry.id]!,
+              caseEntry.inputs,
+              runtimeInputs,
+              row.matrix,
+            ),
+            matrix: row.matrix,
+            targetId: row.targetId,
+            retry: caseEntry.retry ?? suite.execution.retry,
+            selected: row.selected,
+            alwaysRun: false,
+            isolation: suite.execution.isolation,
+            caseNodeId: row.mainNodeId,
+          ),
+        );
+        _put(
+          builders,
+          _NodeBuilder(
+            nodeId: row.mainNodeId,
+            entryId: caseEntry.id,
+            kind: CockpitSuitePlanNodeKind.testCase,
+            compiledCase: entries[caseEntry.id]!,
+            inputs: _nodeInputs(
+              entries[caseEntry.id]!,
+              caseEntry.inputs,
+              runtimeInputs,
+              row.matrix,
+            ),
+            matrix: row.matrix,
+            targetId: row.targetId,
+            retry: caseEntry.retry ?? suite.execution.retry,
+            selected: row.selected,
+            alwaysRun: false,
+            caseNodeId: row.mainNodeId,
+          )..dependencies.add(row.isolationNodeId),
+        );
+      }
+      rowsByEntry[entry.key] = List<_CaseRow>.unmodifiable(entryRows);
     }
   }
 
@@ -258,6 +292,11 @@ final class CockpitSuiteCompiler {
     void select(String id) {
       if (!selected.add(id)) return;
       for (final dependency in byId[id]!.dependsOn) {
+        if (byId[dependency]!.tags.intersection(suite.excludeTags).isNotEmpty) {
+          throw FormatException(
+            'Suite case $id depends on excluded case $dependency.',
+          );
+        }
         select(dependency);
       }
     }
@@ -429,7 +468,8 @@ final class CockpitSuiteCompiler {
     Map<String, Object?> runtimeInputs,
   ) {
     final consumers = <String, Set<String>>{};
-    for (final entry in suite.cases) {
+    for (final entryId in rowsByEntry.keys) {
+      final entry = suite.cases.singleWhere((item) => item.id == entryId);
       final closure = _fixtureClosure(entry.fixtures, fixtures);
       for (final fixtureId in closure) {
         if (fixtures[fixtureId]!.fixture.scope ==
@@ -528,10 +568,24 @@ final class CockpitSuiteCompiler {
       for (final row in rows) {
         final boundary = builders[row.isolationNodeId]!;
         for (final dependency in row.entry.dependsOn) {
-          for (final dependencyRow in rowsByEntry[dependency]!) {
+          final dependencyRows = rowsByEntry[dependency];
+          if (dependencyRows == null) continue;
+          for (final dependencyRow in dependencyRows) {
             boundary.dependencies.addAll(
               _rowCompletionNodeIds(dependencyRow, fixtures),
             );
+          }
+        }
+        if (row.selected) {
+          final mainNode = builders[row.mainNodeId]!;
+          for (final afterId in row.entry.after) {
+            final afterRows = rowsByEntry[afterId];
+            if (afterRows == null) continue;
+            for (final afterRow in afterRows) {
+              if (afterRow.selected) {
+                mainNode.orderAfter.add(afterRow.mainNodeId);
+              }
+            }
           }
         }
         for (final fixtureId in _fixtureClosureIds(
@@ -638,6 +692,7 @@ final class _NodeBuilder {
   final String? cleanupGuardNodeId;
   final String? caseNodeId;
   final Set<String> dependencies = <String>{};
+  final Set<String> orderAfter = <String>{};
 
   CockpitSuitePlanNode build({Iterable<String>? dependencies}) =>
       CockpitSuitePlanNode(
@@ -649,6 +704,7 @@ final class _NodeBuilder {
         matrix: Map<String, Object?>.unmodifiable(matrix),
         targetId: targetId,
         dependencies: dependencies ?? this.dependencies,
+        orderAfter: orderAfter,
         retry: retry,
         selected: selected,
         alwaysRun: alwaysRun,
@@ -756,3 +812,101 @@ Object? _sortJson(Object? value) => switch (value) {
   List<Object?> list => list.map(_sortJson).toList(growable: false),
   _ => value,
 };
+
+CockpitTestReportShard? _validateShard({
+  required int? shardIndex,
+  required int? shardCount,
+}) {
+  if (shardIndex == null && shardCount == null) return null;
+  if (shardIndex == null || shardCount == null) {
+    throw const FormatException(
+      'Both shardIndex and shardCount must be specified together.',
+    );
+  }
+  return CockpitTestReportShard(index: shardIndex, total: shardCount);
+}
+
+Map<String, List<_CaseRow>> _selectShardRows(
+  Map<String, List<_CaseRow>> expandedByEntry,
+  CockpitTestReportShard shard,
+) {
+  final allRows = <_CaseRow>[
+    for (final rows in expandedByEntry.values) ...rows,
+  ];
+  if (allRows.isEmpty) return const <String, List<_CaseRow>>{};
+
+  final parent = <String, String>{
+    for (final row in allRows) row.mainNodeId: row.mainNodeId,
+  };
+  String find(String id) {
+    var root = id;
+    while (parent[root] != root) {
+      root = parent[root]!;
+    }
+    var current = id;
+    while (parent[current] != root) {
+      final next = parent[current]!;
+      parent[current] = root;
+      current = next;
+    }
+    return root;
+  }
+
+  void union(String left, String right) {
+    final leftRoot = find(left);
+    final rightRoot = find(right);
+    if (leftRoot != rightRoot) parent[rightRoot] = leftRoot;
+  }
+
+  for (final row in allRows) {
+    for (final depId in row.entry.dependsOn) {
+      final depRows = expandedByEntry[depId];
+      if (depRows == null) continue;
+      for (final depRow in depRows) {
+        union(row.mainNodeId, depRow.mainNodeId);
+      }
+    }
+  }
+
+  final componentsByRoot = <String, List<_CaseRow>>{};
+  for (final row in allRows) {
+    componentsByRoot
+        .putIfAbsent(find(row.mainNodeId), () => <_CaseRow>[])
+        .add(row);
+  }
+  final components =
+      componentsByRoot.values
+          .map((rows) {
+            final sorted = rows.toList()
+              ..sort(
+                (left, right) =>
+                    _rowSortKey(left).compareTo(_rowSortKey(right)),
+              );
+            return (rootId: _rowSortKey(sorted.first), rows: sorted);
+          })
+          .toList(growable: false)
+        ..sort((left, right) {
+          final size = right.rows.length.compareTo(left.rows.length);
+          return size != 0 ? size : left.rootId.compareTo(right.rootId);
+        });
+
+  final loads = List<int>.filled(shard.total, 0);
+  final selected = <String, List<_CaseRow>>{};
+  final targetBucket = shard.index - 1;
+  for (final component in components) {
+    var chosen = 0;
+    for (var bucket = 1; bucket < loads.length; bucket += 1) {
+      if (loads[bucket] < loads[chosen]) chosen = bucket;
+    }
+    loads[chosen] += component.rows.length;
+    if (chosen == targetBucket) {
+      for (final row in component.rows) {
+        selected.putIfAbsent(row.entry.id, () => <_CaseRow>[]).add(row);
+      }
+    }
+  }
+  return selected;
+}
+
+String _rowSortKey(_CaseRow row) =>
+    '${row.entry.id}\u0000${_canonical(row.matrix)}\u0000${row.targetId ?? ''}';

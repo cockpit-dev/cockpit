@@ -47,7 +47,7 @@ void main() {
         ],
       );
       for (final request in safety.requests) {
-        final encoded = jsonEncode(request.action.toJson());
+        final encoded = jsonEncode(request.action!.toJson());
         expect(encoded, isNot(contains('plain-secret-value')));
         expect(encoded, isNot(contains('env:PASSWORD')));
       }

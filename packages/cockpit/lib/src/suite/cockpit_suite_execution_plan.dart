@@ -19,14 +19,16 @@ final class CockpitSuitePlanNode {
     required this.matrix,
     required this.targetId,
     required Iterable<String> dependencies,
+    Iterable<String> orderAfter = const <String>[],
     required this.retry,
     required this.selected,
     required this.alwaysRun,
     this.isolation,
     this.cleanupGuardNodeId,
     this.caseNodeId,
-  }) : dependencies = Set<String>.unmodifiable(dependencies) {
-    if (dependencies.contains(nodeId)) {
+  }) : dependencies = Set<String>.unmodifiable(dependencies),
+       orderAfter = Set<String>.unmodifiable(orderAfter) {
+    if (dependencies.contains(nodeId) || orderAfter.contains(nodeId)) {
       throw const FormatException('Suite node cannot depend on itself.');
     }
     if (kind == CockpitSuitePlanNodeKind.testCase && alwaysRun) {
@@ -66,6 +68,7 @@ final class CockpitSuitePlanNode {
   final Map<String, Object?> matrix;
   final String? targetId;
   final Set<String> dependencies;
+  final Set<String> orderAfter;
   final CockpitTestSuiteRetryPolicy retry;
   final bool selected;
   final bool alwaysRun;
@@ -88,6 +91,8 @@ final class CockpitSuitePlanNode {
     'matrix': matrix,
     if (targetId != null) 'targetId': targetId,
     'dependencies': dependencies.toList(growable: false)..sort(),
+    if (orderAfter.isNotEmpty)
+      'orderAfter': orderAfter.toList(growable: false)..sort(),
     'retry': retry.toJson(),
     'selected': selected,
     'alwaysRun': alwaysRun,
@@ -104,6 +109,7 @@ final class CockpitSuiteExecutionPlan {
     required Iterable<CockpitSuitePlanNode> nodes,
     Iterable<CockpitSuitePlanNode> attemptNodes =
         const <CockpitSuitePlanNode>[],
+    this.shard,
   }) : nodes = List<CockpitSuitePlanNode>.unmodifiable(nodes),
        attemptNodes = List<CockpitSuitePlanNode>.unmodifiable(attemptNodes) {
     final allNodes = <CockpitSuitePlanNode>[
@@ -126,8 +132,11 @@ final class CockpitSuiteExecutionPlan {
         );
       }
       if (node.dependencies.any(
-        (dependency) => !scheduledIds.contains(dependency),
-      )) {
+            (dependency) => !scheduledIds.contains(dependency),
+          ) ||
+          node.orderAfter.any(
+            (dependency) => !scheduledIds.contains(dependency),
+          )) {
         throw FormatException(
           'Scheduled suite node ${node.nodeId} has an internal dependency.',
         );
@@ -169,6 +178,7 @@ final class CockpitSuiteExecutionPlan {
   final String sourceSha256;
   final List<CockpitSuitePlanNode> nodes;
   final List<CockpitSuitePlanNode> attemptNodes;
+  final CockpitTestReportShard? shard;
 
   Iterable<CockpitSuitePlanNode> get caseNodes =>
       nodes.where((node) => node.kind == CockpitSuitePlanNodeKind.testCase);
@@ -181,6 +191,7 @@ final class CockpitSuiteExecutionPlan {
     'suiteId': suite.id,
     'sourceSha256': sourceSha256,
     'suite': suite.toJson(),
+    if (shard != null) 'shard': shard!.toJson(),
     'nodes': nodes.map((node) => node.toJson()).toList(),
     'attemptNodes': attemptNodes.map((node) => node.toJson()).toList(),
   };
@@ -194,7 +205,10 @@ final class CockpitSuiteExecutionPlan {
     bool visit(String id) {
       if (done.contains(id)) return false;
       if (!active.add(id)) return true;
-      if (byId[id]!.dependencies.any(visit)) return true;
+      if (byId[id]!.dependencies.any(visit) ||
+          byId[id]!.orderAfter.any(visit)) {
+        return true;
+      }
       active.remove(id);
       done.add(id);
       return false;

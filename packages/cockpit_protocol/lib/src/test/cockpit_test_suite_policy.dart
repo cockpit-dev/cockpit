@@ -1,6 +1,6 @@
 import 'cockpit_test_value_reader.dart';
 
-enum CockpitTestSuiteRetryReason { blocked, interrupted, internalError }
+enum CockpitTestSuiteRetryReason { blocked, interrupted, internalError, failed }
 
 enum CockpitTestSuiteIsolation { sharedSession, restartApp, resetAppData }
 

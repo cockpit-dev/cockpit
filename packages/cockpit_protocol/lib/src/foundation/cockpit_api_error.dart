@@ -39,6 +39,7 @@ abstract final class CockpitErrorCode {
   static const unsupportedOperation = 'unsupportedOperation';
   static const resourceBusy = 'resourceBusy';
   static const staleReference = 'staleReference';
+  static const timeout = 'timeout';
   static const transportFailed = 'transportFailed';
   static const driverUnavailable = 'driverUnavailable';
   static const locatorNotFound = 'locatorNotFound';

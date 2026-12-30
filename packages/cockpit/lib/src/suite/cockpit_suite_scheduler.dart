@@ -410,7 +410,11 @@ final class CockpitSuiteScheduler {
       while (pending.isNotEmpty || running.isNotEmpty) {
         final ready =
             pending.values
-                .where((node) => node.dependencies.every(completed.containsKey))
+                .where(
+                  (node) =>
+                      node.dependencies.every(completed.containsKey) &&
+                      node.orderAfter.every(completed.containsKey),
+                )
                 .toList()
               ..sort((left, right) => left.nodeId.compareTo(right.nodeId));
         var completedWithoutRunning = false;
@@ -558,7 +562,12 @@ final class CockpitSuiteScheduler {
         return _complete(
           node,
           last.outcome,
-          last.outcome == CockpitRunOutcome.passed && attempts.length > 1
+          last.outcome == CockpitRunOutcome.passed &&
+                  (attempts.length > 1 ||
+                      attempts.any(
+                        (attempt) =>
+                            attempt.stability == CockpitTestStability.flaky,
+                      ))
               ? CockpitRunStability.flaky
               : CockpitRunStability.stable,
           attempts,
@@ -603,8 +612,11 @@ final class CockpitSuiteScheduler {
           attemptNumber: number,
           cancellation: attemptCancellation,
         );
-      } on Object {
-        final failedAt = _utcNow();
+      } on Object catch (error) {
+        final rawFinishedAt = _utcNow();
+        final failedAt = rawFinishedAt.isBefore(attemptStartedAt)
+            ? attemptStartedAt
+            : rawFinishedAt;
         attempt = CockpitTestAttemptReport(
           attemptId: attemptId,
           number: number,
@@ -617,7 +629,10 @@ final class CockpitSuiteScheduler {
             primary: CockpitApiError(
               code: CockpitErrorCode.internalError,
               category: CockpitErrorCategory.internal,
-              message: 'Suite attempt failed internally.',
+              message: _conciseSuiteError(
+                'Suite attempt failed internally',
+                error,
+              ),
               retryable: number < node.retry.maxAttempts,
               responsibleLayer: CockpitResponsibleLayer.worker,
             ),
@@ -630,7 +645,7 @@ final class CockpitSuiteScheduler {
         return _complete(
           node,
           attempt.outcome,
-          attempts.length > 1
+          attempts.length > 1 || attempt.stability == CockpitTestStability.flaky
               ? CockpitRunStability.flaky
               : CockpitRunStability.stable,
           attempts,
@@ -661,6 +676,9 @@ final class CockpitSuiteScheduler {
     CockpitTestAttemptReport attempt,
     CockpitTestSuiteRetryPolicy policy,
   ) {
+    if (attempt.outcome == CockpitRunOutcome.failed) {
+      return policy.retryOn.contains(CockpitTestSuiteRetryReason.failed);
+    }
     if (attempt.failure?.primary.retryable == false) return false;
     final reason = switch (attempt.outcome) {
       CockpitRunOutcome.blocked => CockpitTestSuiteRetryReason.blocked,
@@ -753,6 +771,7 @@ final class CockpitSuiteScheduler {
     List<CockpitTestAttemptReport> attempts,
     DateTime startedAt,
   ) async {
+    final rawFinishedAt = _utcNow();
     final execution = CockpitSuiteNodeExecution(
       nodeId: node.nodeId,
       entryId: node.entryId,
@@ -761,7 +780,7 @@ final class CockpitSuiteScheduler {
       stability: stability,
       attempts: attempts,
       startedAt: startedAt,
-      finishedAt: _utcNow(),
+      finishedAt: rawFinishedAt.isBefore(startedAt) ? startedAt : rawFinishedAt,
     );
     await _observer?.nodeCompleted(node, execution);
     return execution;
@@ -804,4 +823,13 @@ final class _NeverCancelled implements CockpitSuiteCancellation {
 
   @override
   Future<void> get whenCancelled => _never.future;
+}
+
+String _conciseSuiteError(String prefix, Object error) {
+  final detail = error.toString().replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+  if (detail.isEmpty) return '$prefix (${error.runtimeType}).';
+  final bounded = detail.length > 500
+      ? '${detail.substring(0, 500)}...'
+      : detail;
+  return '$prefix (${error.runtimeType}): $bounded';
 }

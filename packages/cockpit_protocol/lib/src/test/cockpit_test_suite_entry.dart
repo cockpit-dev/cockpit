@@ -8,6 +8,7 @@ final class CockpitTestSuiteEntry {
     required this.id,
     required this.source,
     Iterable<String> dependsOn = const <String>[],
+    Iterable<String> after = const <String>[],
     Iterable<String> fixtures = const <String>[],
     Iterable<String> matrixAxes = const <String>[],
     Iterable<String> targetIds = const <String>[],
@@ -15,6 +16,7 @@ final class CockpitTestSuiteEntry {
     this.retry,
     Iterable<String> tags = const <String>[],
   }) : dependsOn = _ids(dependsOn, r'$.dependsOn'),
+       after = _ids(after, r'$.after'),
        fixtures = _ids(fixtures, r'$.fixtures'),
        matrixAxes = _ids(matrixAxes, r'$.matrixAxes'),
        targetIds = _ids(targetIds, r'$.targetIds'),
@@ -34,6 +36,7 @@ final class CockpitTestSuiteEntry {
   final String id;
   final CockpitTestSuiteCaseSource source;
   final List<String> dependsOn;
+  final List<String> after;
   final List<String> fixtures;
   final List<String> matrixAxes;
   final List<String> targetIds;
@@ -46,6 +49,7 @@ final class CockpitTestSuiteEntry {
     'id': id,
     'source': source.toJson(),
     if (dependsOn.isNotEmpty) 'dependsOn': dependsOn,
+    if (after.isNotEmpty) 'after': after,
     if (fixtures.isNotEmpty) 'fixtures': fixtures,
     if (matrixAxes.isNotEmpty) 'matrixAxes': matrixAxes,
     if (targetIds.isNotEmpty) 'targetIds': targetIds,
@@ -66,6 +70,7 @@ final class CockpitTestSuiteEntry {
         'id',
         'source',
         'dependsOn',
+        'after',
         'fixtures',
         'matrixAxes',
         'targetIds',
@@ -83,6 +88,7 @@ final class CockpitTestSuiteEntry {
         path: '$path.source',
       ),
       dependsOn: _optionalIds(json['dependsOn'], '$path.dependsOn'),
+      after: _optionalIds(json['after'], '$path.after'),
       fixtures: _optionalIds(json['fixtures'], '$path.fixtures'),
       matrixAxes: _optionalIds(json['matrixAxes'], '$path.matrixAxes'),
       targetIds: _optionalIds(json['targetIds'], '$path.targetIds'),

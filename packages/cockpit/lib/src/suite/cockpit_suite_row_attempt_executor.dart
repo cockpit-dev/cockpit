@@ -158,8 +158,11 @@ final class CockpitSuiteRowAttemptExecutor
         attemptNumber: attemptNumber,
         cancellation: cancellation,
       );
-    } on Object {
-      final finishedAt = _utcNow();
+    } on Object catch (error) {
+      final rawFinishedAt = _utcNow();
+      final finishedAt = rawFinishedAt.isBefore(startedAt)
+          ? startedAt
+          : rawFinishedAt;
       return CockpitTestAttemptReport(
         attemptId: attemptId,
         number: attemptNumber,
@@ -180,7 +183,10 @@ final class CockpitSuiteRowAttemptExecutor
                 : CockpitErrorCategory.internal,
             message: cancellation.isCancelled
                 ? 'Suite case attempt was cancelled.'
-                : 'Suite case attempt failed internally.',
+                : _conciseAttemptError(
+                    'Suite case attempt failed internally',
+                    error,
+                  ),
             retryable: !cancellation.isCancelled,
             responsibleLayer: CockpitResponsibleLayer.worker,
           ),
@@ -221,11 +227,15 @@ final class CockpitSuiteRowAttemptExecutor
         );
       }
     }
-    final finishedAt = _utcNow();
+    final rawFinishedAt = _utcNow();
+    final finishedAt = rawFinishedAt.isBefore(startedAt)
+        ? startedAt
+        : rawFinishedAt;
     return CockpitTestAttemptReport(
       attemptId: attemptId,
       number: attemptNumber,
       outcome: outcome,
+      stability: primary.stability,
       startedAt: startedAt,
       finishedAt: finishedAt,
       durationMs: finishedAt.difference(startedAt).inMilliseconds,
@@ -243,7 +253,10 @@ final class CockpitSuiteRowAttemptExecutor
     int attemptNumber,
     DateTime startedAt,
   ) {
-    final finishedAt = _utcNow();
+    final rawFinishedAt = _utcNow();
+    final finishedAt = rawFinishedAt.isBefore(startedAt)
+        ? startedAt
+        : rawFinishedAt;
     return CockpitTestAttemptReport(
       attemptId: attemptId,
       number: attemptNumber,
@@ -317,4 +330,13 @@ final class _NeverCancelled implements CockpitSuiteCancellation {
 
   @override
   Future<void> get whenCancelled => _never;
+}
+
+String _conciseAttemptError(String prefix, Object error) {
+  final detail = error.toString().replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+  if (detail.isEmpty) return '$prefix (${error.runtimeType}).';
+  final bounded = detail.length > 500
+      ? '${detail.substring(0, 500)}...'
+      : detail;
+  return '$prefix (${error.runtimeType}): $bounded';
 }

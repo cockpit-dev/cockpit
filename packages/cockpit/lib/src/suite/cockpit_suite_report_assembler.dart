@@ -21,12 +21,13 @@ final class CockpitSuiteReportAssembler {
   }) {
     final cases = <CockpitTestCaseReport>[];
     final caseNodes = plan.caseNodes.toList(growable: false);
-    final failedSuiteCleanup = <CockpitSuiteNodeExecution>[
+    final failedSuiteFixtures = <CockpitSuiteNodeExecution>[
       for (final node in plan.nodes)
-        if (node.kind == CockpitSuitePlanNodeKind.fixtureTeardown &&
+        if ((node.kind == CockpitSuitePlanNodeKind.fixtureSetup ||
+                node.kind == CockpitSuitePlanNodeKind.fixtureTeardown) &&
             node.caseNodeId == null)
           schedule.executionFor(node.nodeId),
-    ].where(_isFailedCleanup).toList(growable: false);
+    ].where(_isFailedSuiteNode).toList(growable: false);
     for (var caseIndex = 0; caseIndex < caseNodes.length; caseIndex += 1) {
       final node = caseNodes[caseIndex];
       final execution = schedule.executionFor(node.nodeId);
@@ -47,14 +48,25 @@ final class CockpitSuiteReportAssembler {
         ),
       );
     }
-    final outcome = _outcome(<CockpitRunOutcome>[
+    final effectiveFailure =
+        failure ?? _suiteFixtureFailure(failedSuiteFixtures);
+    final rawOutcome = _outcome(<CockpitRunOutcome>[
       ...cases.map((item) => item.outcome),
-      ...failedSuiteCleanup.map((cleanup) => cleanup.outcome),
+      ...failedSuiteFixtures.map((fixture) => fixture.outcome),
     ]);
+    final outcome =
+        effectiveFailure != null &&
+            (rawOutcome == CockpitRunOutcome.passed ||
+                rawOutcome == CockpitRunOutcome.skipped)
+        ? _failureOutcome(effectiveFailure)
+        : rawOutcome;
     final stability =
         cases.any((item) => item.stability == CockpitRunStability.flaky)
         ? CockpitRunStability.flaky
         : CockpitRunStability.stable;
+    final safeFinishedAt = finishedAt.isBefore(startedAt)
+        ? startedAt
+        : finishedAt;
     return CockpitTestSuiteReport(
       projectId: projectId,
       workspaceId: workspaceId,
@@ -65,11 +77,12 @@ final class CockpitSuiteReportAssembler {
       outcome: outcome,
       stability: stability,
       startedAt: startedAt,
-      finishedAt: finishedAt,
-      durationMs: finishedAt.difference(startedAt).inMilliseconds,
+      finishedAt: safeFinishedAt,
+      durationMs: safeFinishedAt.difference(startedAt).inMilliseconds,
       execution: plan.suite.execution,
       reportPolicy: plan.suite.report,
-      failure: failure ?? _suiteCleanupFailure(failedSuiteCleanup),
+      shard: plan.shard,
+      failure: effectiveFailure,
       environment: environment,
       matrixAxes: plan.suite.matrix.axes,
       cases: cases,
@@ -78,11 +91,11 @@ final class CockpitSuiteReportAssembler {
   }
 }
 
-CockpitFailure? _suiteCleanupFailure(
+CockpitFailure? _suiteFixtureFailure(
   List<CockpitSuiteNodeExecution> executions,
 ) {
   if (executions.isEmpty) return null;
-  final failures = executions.map(_cleanupFailure).toList(growable: false);
+  final failures = executions.map(_fixtureNodeFailure).toList(growable: false);
   return CockpitFailure(
     primary: failures.first.primary,
     warnings: <CockpitApiWarning>[
@@ -98,21 +111,36 @@ CockpitFailure? _suiteCleanupFailure(
   );
 }
 
-CockpitFailure _cleanupFailure(CockpitSuiteNodeExecution execution) =>
-    execution.attempts.lastOrNull?.failure ??
-    CockpitFailure(
-      primary: CockpitApiError(
-        code: 'suiteFixtureTeardownFailed',
-        category: CockpitErrorCategory.environment,
-        message: 'Suite fixture teardown did not complete successfully.',
-        retryable: execution.outcome == CockpitRunOutcome.interrupted,
-        responsibleLayer: CockpitResponsibleLayer.worker,
-      ),
-    );
+CockpitFailure _fixtureNodeFailure(CockpitSuiteNodeExecution execution) {
+  final existing = execution.attempts.lastOrNull?.failure;
+  if (existing != null) return existing;
+  final isSetup = execution.kind == CockpitSuitePlanNodeKind.fixtureSetup;
+  return CockpitFailure(
+    primary: CockpitApiError(
+      code: isSetup ? 'suiteFixtureSetupFailed' : 'suiteFixtureTeardownFailed',
+      category: CockpitErrorCategory.environment,
+      message: isSetup
+          ? 'Suite fixture setup did not complete successfully.'
+          : 'Suite fixture teardown did not complete successfully.',
+      retryable: execution.outcome == CockpitRunOutcome.interrupted,
+      responsibleLayer: CockpitResponsibleLayer.worker,
+    ),
+  );
+}
 
-bool _isFailedCleanup(CockpitSuiteNodeExecution execution) =>
+bool _isFailedSuiteNode(CockpitSuiteNodeExecution execution) =>
     execution.outcome != CockpitRunOutcome.passed &&
     execution.outcome != CockpitRunOutcome.skipped;
+
+CockpitRunOutcome _failureOutcome(CockpitFailure failure) =>
+    switch (failure.primary.category) {
+      CockpitErrorCategory.cancelled => CockpitRunOutcome.cancelled,
+      CockpitErrorCategory.interrupted => CockpitRunOutcome.interrupted,
+      CockpitErrorCategory.internal => CockpitRunOutcome.internalError,
+      CockpitErrorCategory.environment ||
+      CockpitErrorCategory.unsupported => CockpitRunOutcome.blocked,
+      _ => CockpitRunOutcome.failed,
+    };
 
 CockpitRunOutcome _outcome(Iterable<CockpitRunOutcome> outcomes) {
   final values = outcomes.toSet();

@@ -969,7 +969,10 @@ final class _SuiteAttemptExecution
       throw StateError('Suite isolation is missing its case row boundary.');
     }
     if (isolation == CockpitTestSuiteIsolation.sharedSession) {
-      final finishedAt = _utcNow();
+      final rawFinishedAt = _utcNow();
+      final finishedAt = rawFinishedAt.isBefore(startedAt)
+          ? startedAt
+          : rawFinishedAt;
       return CockpitTestAttemptReport(
         attemptId: attemptId,
         number: attemptNumber,
@@ -1080,7 +1083,10 @@ final class _SuiteAttemptExecution
     } finally {
       unregisterForceAbort?.call();
     }
-    final finishedAt = _utcNow();
+    final rawFinishedAt = _utcNow();
+    final finishedAt = rawFinishedAt.isBefore(startedAt)
+        ? startedAt
+        : rawFinishedAt;
     return CockpitTestAttemptReport(
       attemptId: attemptId,
       number: attemptNumber,
@@ -1298,7 +1304,10 @@ final class _SuiteAttemptExecution
     required bool retryable,
     Map<String, Object?> details = const <String, Object?>{},
   }) {
-    final finishedAt = _utcNow();
+    final rawFinishedAt = _utcNow();
+    final finishedAt = rawFinishedAt.isBefore(startedAt)
+        ? startedAt
+        : rawFinishedAt;
     return CockpitTestAttemptReport(
       attemptId: attemptId,
       number: attemptNumber,
@@ -1406,13 +1415,17 @@ final class _SuiteAttemptExecution
     List<CockpitArtifactResource> artifacts,
   ) {
     final outcome = _runOutcome(result.outcome);
+    final finishedAt = result.finishedAt.isBefore(result.startedAt)
+        ? result.startedAt
+        : result.finishedAt;
     return CockpitTestAttemptReport(
       attemptId: result.context.attemptId,
       number: attemptNumber,
       outcome: outcome,
+      stability: result.stability,
       startedAt: result.startedAt,
-      finishedAt: result.finishedAt,
-      durationMs: result.durationMs,
+      finishedAt: finishedAt,
+      durationMs: result.durationMs < 0 ? 0 : result.durationMs,
       targetId: result.targetId,
       failure: result.primaryError == null
           ? null
@@ -1615,57 +1628,7 @@ CockpitRunOutcome _runOutcome(CockpitTestOutcome outcome) => switch (outcome) {
 CockpitApiError _apiError(
   CockpitTestError error,
   CockpitWorkerLogRedactor redactor,
-) => CockpitApiError(
-  code: switch (error.code) {
-    CockpitTestErrorCode.assertionFailed => CockpitErrorCode.assertionFailed,
-    CockpitTestErrorCode.cancelled => CockpitErrorCode.cancelled,
-    CockpitTestErrorCode.driverFailed ||
-    CockpitTestErrorCode.hardShutdown => CockpitErrorCode.driverUnavailable,
-    CockpitTestErrorCode.evidenceFailed ||
-    CockpitTestErrorCode.recordingFailed ||
-    CockpitTestErrorCode.bundlePublicationFailed ||
-    CockpitTestErrorCode.bundleIntegrityFailed =>
-      CockpitErrorCode.evidenceFailed,
-    CockpitTestErrorCode.internalFailure => CockpitErrorCode.internalError,
-    _ => CockpitErrorCode.invalidRequest,
-  },
-  category: switch (error.code) {
-    CockpitTestErrorCode.assertionFailed => CockpitErrorCategory.assertion,
-    CockpitTestErrorCode.cancelled => CockpitErrorCategory.cancelled,
-    CockpitTestErrorCode.driverFailed ||
-    CockpitTestErrorCode.hardShutdown => CockpitErrorCategory.driver,
-    CockpitTestErrorCode.evidenceFailed ||
-    CockpitTestErrorCode.recordingFailed ||
-    CockpitTestErrorCode.bundlePublicationFailed ||
-    CockpitTestErrorCode.bundleIntegrityFailed => CockpitErrorCategory.evidence,
-    CockpitTestErrorCode.internalFailure => CockpitErrorCategory.internal,
-    _ => CockpitErrorCategory.invalidInput,
-  },
-  message: redactor.redactText(error.message),
-  retryable: const <CockpitTestErrorCode>{
-    CockpitTestErrorCode.timeout,
-    CockpitTestErrorCode.hardShutdown,
-    CockpitTestErrorCode.driverFailed,
-    CockpitTestErrorCode.recordingFailed,
-    CockpitTestErrorCode.evidenceFailed,
-    CockpitTestErrorCode.bundlePublicationFailed,
-    CockpitTestErrorCode.bundleIntegrityFailed,
-  }.contains(error.code),
-  responsibleLayer:
-      error.code == CockpitTestErrorCode.driverFailed ||
-          error.code == CockpitTestErrorCode.recordingFailed
-      ? CockpitResponsibleLayer.driver
-      : CockpitResponsibleLayer.worker,
-  redactedDetails: Map<String, Object?>.from(
-    redactor.redact(<String, Object?>{
-          ...error.details,
-          if (error.path != null) 'path': error.path,
-          if (error.stepId != null) 'stepId': error.stepId,
-          if (error.location != null) 'location': error.location!.toJson(),
-        })
-        as Map<String, Object?>,
-  ),
-);
+) => cockpitMapTestErrorToApiError(error, redactor);
 
 CockpitFailure? _outcomeFailure(CockpitRunOutcome outcome, String message) {
   if (outcome == CockpitRunOutcome.passed ||

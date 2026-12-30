@@ -17,8 +17,22 @@ final class CockpitSuiteMatrixExpander {
       }
     }
 
+    final activeAxes = <String>{
+      ...selected,
+      for (final excluded in matrix.exclude) ...excluded.keys,
+    }.toList(growable: false)..sort();
+    var estimated = 1;
+    for (final axis in activeAxes) {
+      estimated *= matrix.axes[axis]!.length;
+      if (estimated > matrix.maxCombinations) {
+        throw const FormatException(
+          'Matrix cartesian product exceeds its bound.',
+        );
+      }
+    }
+
     var rows = <Map<String, Object?>>[const <String, Object?>{}];
-    for (final axis in matrix.axes.keys.toList()..sort()) {
+    for (final axis in activeAxes) {
       final expanded = <Map<String, Object?>>[];
       for (final row in rows) {
         for (final value in matrix.axes[axis]!) {

@@ -68,6 +68,54 @@ final class CockpitTestReportCounts {
   };
 }
 
+final class CockpitTestReportShard {
+  /// Creates a CockpitTestReportShard using 1-based shard coordinates.
+  CockpitTestReportShard({required this.index, required this.total}) {
+    if (total < 1 || index < 1 || index > total) {
+      throw const FormatException(
+        'Report shard index must be between 1 and total.',
+      );
+    }
+  }
+
+  final int index;
+  final int total;
+
+  /// Encodes this CockpitTestReportShard as a JSON object.
+  Map<String, Object?> toJson() => <String, Object?>{
+    'index': index,
+    'total': total,
+  };
+
+  /// Decodes a CockpitTestReportShard from a JSON object.
+  factory CockpitTestReportShard.fromJson(
+    Object? value, {
+    required String path,
+  }) {
+    final json = CockpitTestValueReader.object(value, path);
+    CockpitTestValueReader.keys(
+      json,
+      const <String>{'index', 'total'},
+      path,
+      required: const <String>{'index', 'total'},
+    );
+    final total = CockpitTestValueReader.integer(
+      json['total'],
+      '$path.total',
+      minimum: 1,
+    );
+    return CockpitTestReportShard(
+      index: CockpitTestValueReader.integer(
+        json['index'],
+        '$path.index',
+        minimum: 1,
+        maximum: total,
+      ),
+      total: total,
+    );
+  }
+}
+
 final class CockpitTestSuiteReport {
   /// Creates a CockpitTestSuiteReport.
   CockpitTestSuiteReport({
@@ -85,6 +133,7 @@ final class CockpitTestSuiteReport {
     required this.durationMs,
     required this.execution,
     required this.reportPolicy,
+    this.shard,
     this.failure,
     Map<String, Object?> environment = const <String, Object?>{},
     Map<String, List<Object?>> matrixAxes = const <String, List<Object?>>{},
@@ -129,9 +178,6 @@ final class CockpitTestSuiteReport {
         'Final suite report is incomplete or invalid.',
       );
     }
-    if (this.cases.isEmpty) {
-      throw const FormatException('A suite report requires case results.');
-    }
     final entryIds = <String>{};
     for (final item in this.cases) {
       if (!entryIds.add(
@@ -164,6 +210,7 @@ final class CockpitTestSuiteReport {
   final int durationMs;
   final CockpitTestSuiteExecutionPolicy execution;
   final CockpitTestSuiteReportPolicy reportPolicy;
+  final CockpitTestReportShard? shard;
   final CockpitFailure? failure;
   final Map<String, Object?> environment;
   final Map<String, List<Object?>> matrixAxes;
@@ -191,6 +238,7 @@ final class CockpitTestSuiteReport {
     'durationMs': durationMs,
     'execution': execution.toJson(),
     'reportPolicy': reportPolicy.toJson(),
+    if (shard != null) 'shard': shard!.toJson(),
     if (failure != null) 'failure': failure!.toJson(),
     'environment': environment,
     'matrix': <String, Object?>{'axes': matrixAxes},
@@ -222,6 +270,7 @@ final class CockpitTestSuiteReport {
         'durationMs',
         'execution',
         'reportPolicy',
+        'shard',
         'failure',
         'environment',
         'matrix',
@@ -339,6 +388,9 @@ final class CockpitTestSuiteReport {
         json['reportPolicy'],
         path: '$path.reportPolicy',
       ),
+      shard: json['shard'] == null
+          ? null
+          : CockpitTestReportShard.fromJson(json['shard'], path: '$path.shard'),
       failure: json['failure'] == null
           ? null
           : CockpitFailure.fromJson(json['failure'], path: '$path.failure'),

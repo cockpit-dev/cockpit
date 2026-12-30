@@ -18,7 +18,8 @@ final class CockpitTestSafetyRequest {
     required this.targetEnvironment,
     required this.stepId,
     required this.executionId,
-    required this.action,
+    this.action,
+    this.operation,
     required this.declaration,
     required this.isMutation,
   });
@@ -29,7 +30,8 @@ final class CockpitTestSafetyRequest {
   final CockpitTestTargetEnvironment targetEnvironment;
   final String stepId;
   final String executionId;
-  final CockpitTestAction action;
+  final CockpitTestAction? action;
+  final String? operation;
   final CockpitTestSafetyDeclaration declaration;
   final bool isMutation;
 }
@@ -125,7 +127,7 @@ Future<CockpitTestError?> cockpitAuthorizeTestAction({
   required CockpitTestSafetyPolicy policy,
   required CockpitTestSafetyRequest request,
 }) async {
-  if (request.action.containsSecret &&
+  if ((request.action?.containsSecret ?? false) &&
       !request.declaration.effects.contains(
         CockpitTestSafetyEffect.credentialSensitive,
       )) {

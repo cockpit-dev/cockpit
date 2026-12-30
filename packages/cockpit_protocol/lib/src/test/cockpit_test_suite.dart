@@ -190,6 +190,7 @@ final class CockpitTestSuite implements CockpitTestDocument {
     }
     for (final entry in cases) {
       if (entry.dependsOn.any((id) => !entryIds.contains(id)) ||
+          entry.after.any((id) => !entryIds.contains(id)) ||
           entry.fixtures.any((id) => !fixtureIds.contains(id)) ||
           entry.matrixAxes.any((axis) => !matrix.axes.containsKey(axis))) {
         throw FormatException(
@@ -207,6 +208,12 @@ final class CockpitTestSuite implements CockpitTestDocument {
     _rejectCycles(<String, List<String>>{
       for (final entry in cases) entry.id: entry.dependsOn,
     }, 'case');
+    if (cases.any((entry) => entry.after.isNotEmpty)) {
+      _rejectCycles(<String, List<String>>{
+        for (final entry in cases)
+          entry.id: <String>[...entry.dependsOn, ...entry.after],
+      }, 'case ordering');
+    }
     _rejectCycles(<String, List<String>>{
       for (final fixture in fixtures) fixture.id: fixture.dependsOn,
     }, 'fixture');
@@ -236,6 +243,10 @@ void _rejectCycles(Map<String, List<String>> graph, String kind) {
   }
 
   if (graph.keys.any(visit)) {
-    throw FormatException('Suite $kind dependency graph contains a cycle.');
+    throw FormatException(
+      kind == 'case ordering'
+          ? 'Suite case ordering graph contains a cycle.'
+          : 'Suite $kind dependency graph contains a cycle.',
+    );
   }
 }

@@ -28,7 +28,9 @@ final class CockpitSuiteReportRenderer {
       ..writeln()
       ..writeln(
         '  <properties><property name="cockpit.runId" '
-        'value="${_xml(report.runId)}"/></properties>',
+        'value="${_xml(report.runId)}"/>'
+        '${report.shard == null ? '' : '<property name="cockpit.shard" value="${report.shard!.index}/${report.shard!.total}"/>'}'
+        '</properties>',
       );
     for (final testCase in report.cases) {
       final duration = testCase.attempts.fold<int>(
@@ -40,39 +42,152 @@ final class CockpitSuiteReportRenderer {
         'name="${_xml(_caseName(testCase))}" '
         'time="${_seconds(duration)}">',
       );
+      if (testCase.stability == CockpitRunStability.flaky) {
+        buffer.write(
+          '<properties>'
+          '<property name="flaky" value="true"/>'
+          '<property name="attempts" value="${testCase.attempts.length}"/>'
+          '</properties>',
+        );
+      }
       switch (testCase.outcome) {
         case CockpitRunOutcome.passed:
           break;
         case CockpitRunOutcome.skipped:
-          buffer.write('<skipped/>');
+          buffer.write('<skipped message="${_xml(_skipReason(testCase))}"/>');
         case CockpitRunOutcome.failed || CockpitRunOutcome.blocked:
           buffer.write(
-            '<failure type="${testCase.outcome.name}" '
-            'message="${_xml(_failureMessage(testCase))}"/>',
+            '<failure type="${_xml(_failureCode(testCase))}" '
+            'message="${_xml(_failureMessage(testCase))}">'
+            '${_xml(_caseFailureBody(testCase))}</failure>',
           );
         case CockpitRunOutcome.cancelled ||
             CockpitRunOutcome.interrupted ||
             CockpitRunOutcome.internalError:
           buffer.write(
-            '<error type="${testCase.outcome.name}" '
-            'message="${_xml(_failureMessage(testCase))}"/>',
+            '<error type="${_xml(_failureCode(testCase))}" '
+            'message="${_xml(_failureMessage(testCase))}">'
+            '${_xml(_caseFailureBody(testCase))}</error>',
           );
       }
       buffer.writeln('</testcase>');
     }
     if (report.failure case final failure?) {
+      final code = failure.primary.code;
+      final name = switch (code) {
+        'suiteFixtureTeardownFailed' => '[suite cleanup]',
+        'suiteFixtureSetupFailed' => '[suite setup]',
+        _ => '[suite failure]',
+      };
       buffer
         ..write(
           '  <testcase classname="${_xml(report.suiteId)}" '
-          'name="[suite cleanup]" time="0.000">',
+          'name="${_xml(name)}" time="0.000">',
         )
         ..write(
-          '<error type="suiteCleanup" '
-          'message="${_xml(failure.primary.message)}"/>',
+          '<error type="${_xml(code)}" '
+          'message="${_xml(failure.primary.message)}">'
+          '${_xml(_failureBody(failure))}</error>',
         )
         ..writeln('</testcase>');
     }
     buffer.writeln('</testsuite>');
+    return buffer.toString();
+  }
+
+  String renderGitHubAnnotations(CockpitTestSuiteReport report) {
+    final lines = <String>[];
+    for (final testCase in report.cases) {
+      if (testCase.outcome != CockpitRunOutcome.passed &&
+          testCase.outcome != CockpitRunOutcome.skipped) {
+        final failure = _latestFailure(testCase);
+        final location = _failureLocation(failure);
+        final props = <String>[
+          if (location?.path != null) 'file=${_ghProp(location!.path!)}',
+          if (location?.line != null) 'line=${location!.line}',
+          'title=${_ghProp('${report.suiteId}: ${_caseName(testCase)} (${_failureCode(testCase)})')}',
+        ];
+        final message = _ghData(_failureMessage(testCase));
+        lines.add('::error ${props.join(',')}::$message');
+      } else if (testCase.stability == CockpitRunStability.flaky) {
+        final props = <String>[
+          'title=${_ghProp('${report.suiteId}: ${_caseName(testCase)} (flaky)')}',
+        ];
+        lines.add(
+          '::warning ${props.join(',')}::Passed after '
+          '${testCase.attempts.length} attempt(s) with flaky step/case retry.',
+        );
+      }
+    }
+    if (report.failure case final failure?) {
+      final location = _failureLocation(failure);
+      final props = <String>[
+        if (location?.path != null) 'file=${_ghProp(location!.path!)}',
+        if (location?.line != null) 'line=${location!.line}',
+        'title=${_ghProp('${report.suiteId}: suite failure (${failure.primary.code})')}',
+      ];
+      lines.add(
+        '::error ${props.join(',')}::${_ghData(failure.primary.message)}',
+      );
+    }
+    return lines.isEmpty ? '' : '${lines.join('\n')}\n';
+  }
+
+  String renderGitHubStepSummary(CockpitTestSuiteReport report) {
+    final counts = report.counts;
+    final shardText = report.shard == null
+        ? 'All'
+        : '${report.shard!.index}/${report.shard!.total}';
+    final buffer = StringBuffer()
+      ..writeln('### Cockpit Suite Summary: `${_mdCell(report.suiteId)}`')
+      ..writeln()
+      ..writeln(
+        '| Outcome | Stability | Shard | Duration | Total | Passed | Failed | Blocked | Skipped | Flaky |',
+      )
+      ..writeln('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |')
+      ..writeln(
+        '| `${report.outcome.name}` | `${report.stability.name}` | '
+        '`$shardText` | ${_duration(report.durationMs)} | ${counts.total} | '
+        '${counts.passed} | ${counts.failed} | ${counts.blocked} | '
+        '${counts.skipped} | ${counts.flaky} |',
+      );
+    if (report.failure case final failure?) {
+      buffer
+        ..writeln()
+        ..writeln(
+          '> **Suite failure** (`${_mdCell(failure.primary.code)}`): '
+          '${_mdCell(failure.primary.message)}',
+        );
+    }
+    final attention = report.cases
+        .where(_caseRequiresAttention)
+        .toList(growable: false);
+    if (attention.isNotEmpty) {
+      buffer
+        ..writeln()
+        ..writeln('| Case | Target | Outcome | Error Code | Step | Message |')
+        ..writeln('| --- | --- | --- | --- | --- | --- |');
+      for (final testCase in attention) {
+        final failure = _latestFailure(testCase);
+        final rawStepId = _detailString(failure, 'stepId');
+        final stepId = rawStepId.isEmpty ? '-' : rawStepId;
+        final code =
+            testCase.outcome == CockpitRunOutcome.passed &&
+                testCase.stability == CockpitRunStability.flaky
+            ? 'flaky'
+            : _failureCode(testCase);
+        final message =
+            testCase.outcome == CockpitRunOutcome.passed &&
+                testCase.stability == CockpitRunStability.flaky
+            ? 'Passed after ${testCase.attempts.length} attempt(s).'
+            : _failureMessage(testCase);
+        buffer.writeln(
+          '| `${_mdCell(testCase.entryId)}` | `${_mdCell(testCase.targetId)}` | '
+          '`${testCase.outcome.name}` | `${_mdCell(code)}` | '
+          '`${_mdCell(stepId)}` | ${_mdCell(message)} |',
+        );
+      }
+    }
     return buffer.toString();
   }
 
@@ -166,11 +281,9 @@ final class CockpitSuiteReportRenderer {
           if (step.evidence.isNotEmpty)
             'evidence': <Object?>[
               for (final evidenceId in step.evidence)
-                execution.artifacts
-                    .singleWhere(
-                      (artifact) => artifact.evidenceId == evidenceId,
-                    )
-                    .toJson(),
+                if (_artifactByEvidenceId(execution.artifacts, evidenceId)
+                    case final artifact?)
+                  artifact.toJson(),
             ],
         });
       }
@@ -235,13 +348,111 @@ String _failureCode(CockpitTestCaseReport report) {
 
 String _seconds(int milliseconds) => (milliseconds / 1000).toStringAsFixed(3);
 
-String _xml(Object? value) => value
+final RegExp _ansiEscapeSequence = RegExp(r'\x1B\[[0-?]*[ -/]*[@-~]');
+final RegExp _xmlIllegalControlChars = RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F]');
+
+String _stripControlChars(Object? value) => value
     .toString()
+    .replaceAll(_ansiEscapeSequence, '')
+    .replaceAll(_xmlIllegalControlChars, '');
+
+String _xml(Object? value) => _stripControlChars(value)
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&apos;');
+
+String _ghData(Object? value) => _stripControlChars(
+  value,
+).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+
+String _ghProp(Object? value) =>
+    _ghData(value).replaceAll(':', '%3A').replaceAll(',', '%2C');
+
+String _mdCell(Object? value) => _stripControlChars(
+  value,
+).replaceAll(RegExp(r'[\r\n]+'), ' ').replaceAll('|', r'\|').trim();
+
+CockpitFailure? _latestFailure(CockpitTestCaseReport report) {
+  for (final attempt in report.attempts.reversed) {
+    final failure = attempt.failure;
+    if (failure != null) return failure;
+  }
+  return null;
+}
+
+String _detailString(CockpitFailure? failure, String key) {
+  final value = failure?.primary.redactedDetails[key];
+  if (value is String && value.isNotEmpty) return value;
+  return '';
+}
+
+String? _selectorDetail(CockpitFailure? failure) {
+  if (failure == null) return null;
+  final details = failure.primary.redactedDetails;
+  for (final key in const <String>['selector', 'locator']) {
+    final value = details[key];
+    if (value != null) {
+      return value is String ? value : jsonEncode(value);
+    }
+  }
+  final resolution = details['locatorResolution'];
+  if (resolution is Map<Object?, Object?>) {
+    final kind = resolution['matchedKind'];
+    final value = resolution['matchedValue'];
+    if (kind != null && value != null) return '$kind:$value';
+  }
+  return null;
+}
+
+({String? path, int? line})? _failureLocation(CockpitFailure? failure) {
+  final location = failure?.primary.redactedDetails['location'];
+  if (location is! Map<Object?, Object?>) return null;
+  final path = location['path'] ?? location['uri'];
+  final line = location['line'];
+  return (
+    path: path is String && path.isNotEmpty ? path : null,
+    line: line is int && line > 0 ? line : null,
+  );
+}
+
+String _failureBody(CockpitFailure failure) {
+  final stepId = _detailString(failure, 'stepId');
+  final selector = _selectorDetail(failure);
+  final lines = <String>[
+    'errorCode: ${failure.primary.code}',
+    if (stepId.isNotEmpty) 'stepId: $stepId',
+    if (selector != null && selector.isNotEmpty) 'selector: $selector',
+    'message: ${failure.primary.message}',
+    for (final warning in failure.warnings)
+      'warning(${warning.stage.name}/${warning.error.code}): ${warning.error.message}',
+  ];
+  return lines.join('\n');
+}
+
+String _caseFailureBody(CockpitTestCaseReport report) {
+  final failure = _latestFailure(report);
+  if (failure != null) return _failureBody(failure);
+  return 'errorCode: ${report.outcome.name}\n'
+      'message: ${_failureMessage(report)}';
+}
+
+String _skipReason(CockpitTestCaseReport report) {
+  final failure = _latestFailure(report);
+  if (failure != null) return failure.primary.message;
+  return 'Excluded by suite selection or fail-fast policy.';
+}
+
+CockpitTestReportArtifact? _artifactByEvidenceId(
+  List<CockpitTestReportArtifact> artifacts,
+  String evidenceId,
+) {
+  for (final artifact in artifacts) {
+    if (artifact.evidenceId == evidenceId) return artifact;
+  }
+  return null;
+}
 
 String _htmlReport(CockpitTestReportBundle bundle) {
   final report = bundle.report;
@@ -612,9 +823,7 @@ String _steps(
   for (final step in execution.result.steps) {
     final evidence = <CockpitTestReportArtifact>[
       for (final evidenceId in step.evidence)
-        execution.artifacts.singleWhere(
-          (artifact) => artifact.evidenceId == evidenceId,
-        ),
+        ?_artifactByEvidenceId(execution.artifacts, evidenceId),
     ];
     final context = diagnostic
         ? <String>[

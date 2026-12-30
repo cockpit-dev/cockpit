@@ -2,6 +2,7 @@ import '../foundation/cockpit_api_error.dart';
 import '../foundation/cockpit_foundation_artifact.dart';
 import '../foundation/cockpit_run.dart';
 import 'cockpit_test_case.dart';
+import 'cockpit_test_run.dart';
 import 'cockpit_test_value_reader.dart';
 
 final class CockpitTestAttemptReport {
@@ -10,6 +11,7 @@ final class CockpitTestAttemptReport {
     required this.attemptId,
     required this.number,
     required this.outcome,
+    this.stability,
     required this.startedAt,
     required this.finishedAt,
     required this.durationMs,
@@ -35,6 +37,7 @@ final class CockpitTestAttemptReport {
   final String attemptId;
   final int number;
   final CockpitRunOutcome outcome;
+  final CockpitTestStability? stability;
   final DateTime startedAt;
   final DateTime finishedAt;
   final int durationMs;
@@ -47,6 +50,7 @@ final class CockpitTestAttemptReport {
     'attemptId': attemptId,
     'number': number,
     'outcome': outcome.name,
+    if (stability != null) 'stability': stability!.name,
     'startedAt': startedAt.toUtc().toIso8601String(),
     'finishedAt': finishedAt.toUtc().toIso8601String(),
     'durationMs': durationMs,
@@ -68,6 +72,7 @@ final class CockpitTestAttemptReport {
         'attemptId',
         'number',
         'outcome',
+        'stability',
         'startedAt',
         'finishedAt',
         'durationMs',
@@ -105,6 +110,13 @@ final class CockpitTestAttemptReport {
         CockpitRunOutcome.values,
         '$path.outcome',
       ),
+      stability: json['stability'] == null
+          ? null
+          : CockpitTestValueReader.enumeration(
+              json['stability'],
+              CockpitTestStability.values,
+              '$path.stability',
+            ),
       startedAt: CockpitTestValueReader.dateTime(
         json['startedAt'],
         '$path.startedAt',

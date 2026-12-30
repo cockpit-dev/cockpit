@@ -2500,7 +2500,7 @@ const String cockpitTestV2SchemaJson = r'''
         "delayMs": { "type": "integer", "minimum": 0, "maximum": 3600000 },
         "retryOn": {
           "type": "array",
-          "items": { "enum": ["blocked", "interrupted", "internalError"] },
+          "items": { "enum": ["blocked", "interrupted", "internalError", "failed"] },
           "uniqueItems": true
         }
       },
@@ -2561,6 +2561,11 @@ const String cockpitTestV2SchemaJson = r'''
         "id": { "$ref": "#/$defs/id" },
         "source": { "$ref": "#/$defs/suiteCaseSource" },
         "dependsOn": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/id" },
+          "uniqueItems": true
+        },
+        "after": {
           "type": "array",
           "items": { "$ref": "#/$defs/id" },
           "uniqueItems": true
@@ -2839,6 +2844,7 @@ const String cockpitTestV2SchemaJson = r'''
         "attemptId": { "$ref": "#/$defs/id" },
         "number": { "type": "integer", "minimum": 1 },
         "outcome": { "$ref": "#/$defs/runOutcome" },
+        "stability": { "$ref": "#/$defs/runStability" },
         "startedAt": { "$ref": "#/$defs/reportTimestamp" },
         "finishedAt": { "$ref": "#/$defs/reportTimestamp" },
         "durationMs": { "type": "integer", "minimum": 0 },
@@ -2940,6 +2946,15 @@ const String cockpitTestV2SchemaJson = r'''
         "durationMs": { "type": "integer", "minimum": 0 },
         "execution": { "$ref": "#/$defs/suiteExecutionPolicy" },
         "reportPolicy": { "$ref": "#/$defs/suiteReportPolicy" },
+        "shard": {
+          "type": "object",
+          "properties": {
+            "index": { "type": "integer", "minimum": 1 },
+            "total": { "type": "integer", "minimum": 1 }
+          },
+          "required": ["index", "total"],
+          "additionalProperties": false
+        },
         "failure": { "$ref": "#/$defs/reportFailure" },
         "environment": { "type": "object" },
         "matrix": {
@@ -2957,7 +2972,7 @@ const String cockpitTestV2SchemaJson = r'''
         "counts": { "$ref": "#/$defs/reportCounts" },
         "cases": {
           "type": "array",
-          "minItems": 1,
+          "minItems": 0,
           "maxItems": 10000,
           "items": { "$ref": "#/$defs/caseReport" }
         },

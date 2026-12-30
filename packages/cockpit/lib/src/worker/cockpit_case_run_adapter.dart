@@ -1156,72 +1156,7 @@ final class CockpitCaseRunAdapterFactory {
   CockpitApiError _apiError(
     CockpitTestError error,
     CockpitWorkerLogRedactor redactor,
-  ) => CockpitApiError(
-    code: _apiErrorCode(error.code),
-    category: _apiErrorCategory(error.code),
-    message: redactor.redactText(error.message),
-    retryable: const <CockpitTestErrorCode>{
-      CockpitTestErrorCode.timeout,
-      CockpitTestErrorCode.hardShutdown,
-      CockpitTestErrorCode.driverFailed,
-      CockpitTestErrorCode.recordingFailed,
-      CockpitTestErrorCode.evidenceFailed,
-      CockpitTestErrorCode.bundlePublicationFailed,
-      CockpitTestErrorCode.bundleIntegrityFailed,
-    }.contains(error.code),
-    responsibleLayer: switch (error.code) {
-      CockpitTestErrorCode.driverFailed ||
-      CockpitTestErrorCode.recordingFailed => CockpitResponsibleLayer.driver,
-      _ => CockpitResponsibleLayer.worker,
-    },
-    redactedDetails: Map<String, Object?>.from(
-      redactor.redact(<String, Object?>{
-            ...error.details,
-            if (error.path != null) 'path': error.path,
-            if (error.stepId != null) 'stepId': error.stepId,
-            if (error.location != null) 'location': error.location!.toJson(),
-          })
-          as Map<String, Object?>,
-    ),
-  );
-
-  String _apiErrorCode(CockpitTestErrorCode code) => switch (code) {
-    CockpitTestErrorCode.assertionFailed => CockpitErrorCode.assertionFailed,
-    CockpitTestErrorCode.cancelled => CockpitErrorCode.cancelled,
-    CockpitTestErrorCode.driverFailed ||
-    CockpitTestErrorCode.hardShutdown => CockpitErrorCode.driverUnavailable,
-    CockpitTestErrorCode.evidenceFailed ||
-    CockpitTestErrorCode.recordingFailed ||
-    CockpitTestErrorCode.bundlePublicationFailed ||
-    CockpitTestErrorCode.bundleIntegrityFailed =>
-      CockpitErrorCode.evidenceFailed,
-    CockpitTestErrorCode.unsupportedAction ||
-    CockpitTestErrorCode.unsupportedLocator ||
-    CockpitTestErrorCode.schemaUnsupported =>
-      CockpitErrorCode.unsupportedOperation,
-    CockpitTestErrorCode.targetMismatch => CockpitErrorCode.staleReference,
-    CockpitTestErrorCode.internalFailure => CockpitErrorCode.internalError,
-    _ => CockpitErrorCode.invalidRequest,
-  };
-
-  CockpitErrorCategory _apiErrorCategory(
-    CockpitTestErrorCode code,
-  ) => switch (code) {
-    CockpitTestErrorCode.assertionFailed => CockpitErrorCategory.assertion,
-    CockpitTestErrorCode.cancelled => CockpitErrorCategory.cancelled,
-    CockpitTestErrorCode.driverFailed ||
-    CockpitTestErrorCode.hardShutdown => CockpitErrorCategory.driver,
-    CockpitTestErrorCode.evidenceFailed ||
-    CockpitTestErrorCode.recordingFailed ||
-    CockpitTestErrorCode.bundlePublicationFailed ||
-    CockpitTestErrorCode.bundleIntegrityFailed => CockpitErrorCategory.evidence,
-    CockpitTestErrorCode.unsupportedAction ||
-    CockpitTestErrorCode.unsupportedLocator ||
-    CockpitTestErrorCode.schemaUnsupported => CockpitErrorCategory.unsupported,
-    CockpitTestErrorCode.targetMismatch => CockpitErrorCategory.environment,
-    CockpitTestErrorCode.internalFailure => CockpitErrorCategory.internal,
-    _ => CockpitErrorCategory.invalidInput,
-  };
+  ) => cockpitMapTestErrorToApiError(error, redactor);
 
   CockpitRunOutcome _runOutcome(CockpitTestOutcome outcome) =>
       switch (outcome) {
@@ -1323,6 +1258,77 @@ final class CockpitCaseRunAdapterFactory {
 String _sourceHash(String source) {
   return sha256.convert(utf8.encode(source)).toString();
 }
+
+CockpitApiError cockpitMapTestErrorToApiError(
+  CockpitTestError error,
+  CockpitWorkerLogRedactor redactor,
+) => CockpitApiError(
+  code: switch (error.code) {
+    CockpitTestErrorCode.assertionFailed => CockpitErrorCode.assertionFailed,
+    CockpitTestErrorCode.timeout => CockpitErrorCode.timeout,
+    CockpitTestErrorCode.cancelled => CockpitErrorCode.cancelled,
+    CockpitTestErrorCode.safetyDenied => CockpitErrorCode.authorizationDenied,
+    CockpitTestErrorCode.secretResolutionFailed =>
+      CockpitErrorCode.authenticationRequired,
+    CockpitTestErrorCode.driverFailed ||
+    CockpitTestErrorCode.hardShutdown => CockpitErrorCode.driverUnavailable,
+    CockpitTestErrorCode.evidenceFailed ||
+    CockpitTestErrorCode.recordingFailed ||
+    CockpitTestErrorCode.bundlePublicationFailed ||
+    CockpitTestErrorCode.bundleIntegrityFailed =>
+      CockpitErrorCode.evidenceFailed,
+    CockpitTestErrorCode.unsupportedAction ||
+    CockpitTestErrorCode.unsupportedLocator ||
+    CockpitTestErrorCode.schemaUnsupported =>
+      CockpitErrorCode.unsupportedOperation,
+    CockpitTestErrorCode.targetMismatch => CockpitErrorCode.staleReference,
+    CockpitTestErrorCode.internalFailure => CockpitErrorCode.internalError,
+    _ => CockpitErrorCode.invalidRequest,
+  },
+  category: switch (error.code) {
+    CockpitTestErrorCode.assertionFailed => CockpitErrorCategory.assertion,
+    CockpitTestErrorCode.timeout ||
+    CockpitTestErrorCode.driverFailed ||
+    CockpitTestErrorCode.hardShutdown => CockpitErrorCategory.driver,
+    CockpitTestErrorCode.cancelled => CockpitErrorCategory.cancelled,
+    CockpitTestErrorCode.safetyDenied ||
+    CockpitTestErrorCode.secretResolutionFailed ||
+    CockpitTestErrorCode.targetMismatch => CockpitErrorCategory.environment,
+    CockpitTestErrorCode.evidenceFailed ||
+    CockpitTestErrorCode.recordingFailed ||
+    CockpitTestErrorCode.bundlePublicationFailed ||
+    CockpitTestErrorCode.bundleIntegrityFailed => CockpitErrorCategory.evidence,
+    CockpitTestErrorCode.unsupportedAction ||
+    CockpitTestErrorCode.unsupportedLocator ||
+    CockpitTestErrorCode.schemaUnsupported => CockpitErrorCategory.unsupported,
+    CockpitTestErrorCode.internalFailure => CockpitErrorCategory.internal,
+    _ => CockpitErrorCategory.invalidInput,
+  },
+  message: redactor.redactText(error.message),
+  retryable: const <CockpitTestErrorCode>{
+    CockpitTestErrorCode.timeout,
+    CockpitTestErrorCode.hardShutdown,
+    CockpitTestErrorCode.driverFailed,
+    CockpitTestErrorCode.recordingFailed,
+    CockpitTestErrorCode.evidenceFailed,
+    CockpitTestErrorCode.bundlePublicationFailed,
+    CockpitTestErrorCode.bundleIntegrityFailed,
+  }.contains(error.code),
+  responsibleLayer: switch (error.code) {
+    CockpitTestErrorCode.driverFailed ||
+    CockpitTestErrorCode.recordingFailed => CockpitResponsibleLayer.driver,
+    _ => CockpitResponsibleLayer.worker,
+  },
+  redactedDetails: Map<String, Object?>.from(
+    redactor.redact(<String, Object?>{
+          ...error.details,
+          if (error.path != null) 'path': error.path,
+          if (error.stepId != null) 'stepId': error.stepId,
+          if (error.location != null) 'location': error.location!.toJson(),
+        })
+        as Map<String, Object?>,
+  ),
+);
 
 Object? _canonicalJsonValue(Object? value) => switch (value) {
   Map<Object?, Object?> map => () {

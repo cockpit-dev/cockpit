@@ -12,14 +12,18 @@ import 'cockpit_cli_runtime.dart';
 import 'cockpit_update_service.dart';
 import 'commands/daemon_commands.dart';
 import 'commands/dev_commands.dart';
+import 'commands/doctor_command.dart';
 import 'commands/explain_command.dart';
+import 'commands/init_command.dart';
 import 'commands/record_commands.dart';
+import 'commands/report_command.dart';
 import 'commands/resource_commands.dart';
 import 'commands/session_commands.dart';
 import 'commands/skill_command.dart';
 import 'commands/run_commands.dart';
 import 'commands/serve_mcp_command.dart';
 import 'commands/update_command.dart';
+import 'commands/verify_command.dart';
 
 export 'cockpit_cli_runtime.dart'
     show
@@ -35,6 +39,9 @@ final class CockpitCommandRunner {
   CockpitCommandRunner({
     CockpitCliRuntime? runtime,
     CockpitUpdateService? updateService,
+    CockpitVerifyExecutor? verifyExecutor,
+    CockpitReportMergeHandler? reportMergeHandler,
+    List<CockpitDoctorProbe>? doctorProbes,
   }) : runtime = runtime ?? CockpitCliRuntime(),
        _runner = CommandRunner<int>(
          'cockpit',
@@ -61,7 +68,13 @@ final class CockpitCommandRunner {
       ..addCommand(CockpitCaseCommand(this.runtime))
       ..addCommand(CockpitSuiteCommand(this.runtime))
       ..addCommand(CockpitRunCommand(this.runtime))
-      ..addCommand(CockpitArtifactCommand(this.runtime));
+      ..addCommand(CockpitArtifactCommand(this.runtime))
+      ..addCommand(cockpitInitCommand(this.runtime))
+      ..addCommand(cockpitDoctorCommand(this.runtime, probes: doctorProbes))
+      ..addCommand(cockpitVerifyCommand(this.runtime, executor: verifyExecutor))
+      ..addCommand(
+        CockpitReportCommand(this.runtime, mergeHandler: reportMergeHandler),
+      );
     _runner.addCommand(CockpitServeMcpCommand());
   }
 

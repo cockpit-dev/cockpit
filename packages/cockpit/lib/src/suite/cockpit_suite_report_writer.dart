@@ -318,8 +318,13 @@ final class CockpitSuiteReportWriter {
     final temporary = File(
       '$targetPath.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp',
     );
-    await source.copy(temporary.path);
-    await temporary.rename(targetPath);
+    try {
+      await source.copy(temporary.path);
+      await temporary.rename(targetPath);
+    } on Object {
+      if (await temporary.exists()) await temporary.delete();
+      rethrow;
+    }
   }
 
   Future<void> _writeImmutable(String path, String content) async {

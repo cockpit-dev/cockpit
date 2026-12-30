@@ -351,14 +351,17 @@ final class CockpitCaseExecutionKernel {
           error: error,
         );
         rethrow;
-      } catch (_) {
-        final error = CockpitTestError(
+      } on Object catch (error) {
+        final testError = CockpitTestError(
           code: CockpitTestErrorCode.internalFailure,
-          message: 'Internal residual cleanup failure.',
+          message: _conciseInternalError(
+            'Internal residual cleanup failure',
+            error,
+          ),
           stepId: node.stepId,
         );
-        _finishFailure(handle, error, _requestedPlane(node, plan));
-        collectedErrors.add(error);
+        _finishFailure(handle, testError, _requestedPlane(node, plan));
+        collectedErrors.add(testError);
       }
     }
   }
@@ -455,14 +458,17 @@ final class CockpitCaseExecutionKernel {
         error: error,
       );
       rethrow;
-    } catch (_) {
-      final error = CockpitTestError(
+    } on Object catch (error) {
+      final testError = CockpitTestError(
         code: CockpitTestErrorCode.internalFailure,
-        message: 'Internal case execution failure.',
+        message: _conciseInternalError(
+          'Internal case execution failure',
+          error,
+        ),
         stepId: node.stepId,
       );
-      _finishFailure(handle, error, _requestedPlane(node, plan));
-      return _KernelNodeOutcome(error: error);
+      _finishFailure(handle, testError, _requestedPlane(node, plan));
+      return _KernelNodeOutcome(error: testError);
     }
   }
 
@@ -1076,4 +1082,13 @@ abstract final class _KernelErrors {
     message: 'Case execution was stopped by hard shutdown.',
     stepId: stepId,
   );
+}
+
+String _conciseInternalError(String prefix, Object error) {
+  final detail = error.toString().replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+  if (detail.isEmpty) return '$prefix (${error.runtimeType}).';
+  final bounded = detail.length > 500
+      ? '${detail.substring(0, 500)}...'
+      : detail;
+  return '$prefix (${error.runtimeType}): $bounded';
 }
