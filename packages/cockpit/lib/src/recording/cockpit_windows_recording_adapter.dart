@@ -106,7 +106,7 @@ final class CockpitWindowsRecordingAdapter
       '-i',
       'hwnd=${windowTarget.handle}',
       '-vf',
-      'format=yuv420p',
+      'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p',
       '-c:v',
       'libx264',
       '-movflags',

@@ -1,5 +1,9 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 
+import '../../platform/windows/cockpit_windows_powershell.dart';
 import '../cockpit_android_ui_automation_client.dart';
 import '../cockpit_system_control_action.dart';
 import '../cockpit_system_control_adapter.dart';
@@ -8,7 +12,12 @@ import '../cockpit_system_control_profile.dart';
 
 final class CockpitAndroidSystemControlAdapter
     implements CockpitSystemControlAdapter {
-  const CockpitAndroidSystemControlAdapter();
+  const CockpitAndroidSystemControlAdapter({bool? hostIsWindows})
+    : _hostIsWindows = hostIsWindows;
+
+  final bool? _hostIsWindows;
+
+  bool get _isWindowsHost => _hostIsWindows ?? Platform.isWindows;
 
   @override
   String get platform => 'android';
@@ -224,10 +233,10 @@ final class CockpitAndroidSystemControlAdapter
           action: CockpitSystemControlAction.resetPermission,
           plane: CockpitPlaneKind.deviceSystemPlane,
           availability: availability,
-          strategy: 'adb.shell.pm.reset-permissions-or-revoke',
+          strategy: 'adb.shell.pm.revoke-package-runtime-permissions',
           requires: <String>[...deviceRequires, 'package id'],
           limitations: <String>[
-            'When permission is omitted, pm reset-permissions support depends on Android API level. Prefer explicit permission for deterministic app-scoped reset.',
+            'When permission is omitted, only granted runtime permissions for the target package are revoked (never device-wide pm reset-permissions).',
           ],
           parameters: CockpitSystemControlParameterSets.androidResetPermission,
         ),
@@ -672,7 +681,7 @@ final class CockpitAndroidSystemControlAdapter
     // re-parses the joined string, so a script must travel as one pre-quoted
     // word or only its first line would reach the inner `sh -c`.
     List<String> adbShellScript(String script) {
-      return adbShell(<String>['sh', '-c', _shellSingleQuoted(script)]);
+      return adbShell(<String>['sh', '-c', cockpitShellSingleQuote(script)]);
     }
 
     return switch (request.action) {
@@ -718,14 +727,27 @@ final class CockpitAndroidSystemControlAdapter
           ]),
         );
       }),
-      CockpitSystemControlAction.typeText => cockpitTextCommand(
-        request,
-        'text',
-        (text) => CockpitResolvedSystemControlCommand(
+      CockpitSystemControlAction.typeText => cockpitTextCommand(request, 'text', (
+        text,
+      ) {
+        if (text.runes.any((rune) => rune > 0x7f)) {
+          if (request.metadata['androidDriverSetTextAvailable'] == true) {
+            return CockpitResolvedSystemControlCommand(
+              cockpitAndroidUiAutomationCommandExecutable,
+              <String>[deviceId, 'setText', base64Encode(utf8.encode(text))],
+            );
+          }
+          return const CockpitResolvedSystemControlCommand.error(
+            code: 'unsupportedSystemActionParameter',
+            message:
+                'Android adb input text supports ASCII only. Non-ASCII text requires the Cockpit Android driver setText capability (Base64 UTF-8 payload), which is unavailable on this target.',
+          );
+        }
+        return CockpitResolvedSystemControlCommand(
           'adb',
-          adbShell(<String>['input', 'text', _escapeAdbText(text)]),
-        ),
-      ),
+          adbShell(<String>['input', 'text', cockpitEscapeAdbInputText(text)]),
+        );
+      }),
       CockpitSystemControlAction.pressKey => cockpitTextCommand(
         request,
         'key',
@@ -749,7 +771,7 @@ final class CockpitAndroidSystemControlAdapter
               'keyevent',
               ...List<String>.filled(
                 repeat.value ?? 1,
-                _normalizeAndroidKey(key),
+                cockpitShellSingleQuote(_normalizeAndroidKey(key)),
               ),
             ]),
           );
@@ -787,7 +809,7 @@ final class CockpitAndroidSystemControlAdapter
           adbShell(<String>[
             'monkey',
             '-p',
-            packageId,
+            cockpitShellSingleQuote(packageId),
             '-c',
             'android.intent.category.LAUNCHER',
             '1',
@@ -798,7 +820,11 @@ final class CockpitAndroidSystemControlAdapter
         request,
         (packageId) => CockpitResolvedSystemControlCommand(
           'adb',
-          adbShell(<String>['am', 'force-stop', packageId]),
+          adbShell(<String>[
+            'am',
+            'force-stop',
+            cockpitShellSingleQuote(packageId),
+          ]),
         ),
       ),
       CockpitSystemControlAction.installApp => _androidInstallAppCommand(
@@ -813,7 +839,7 @@ final class CockpitAndroidSystemControlAdapter
         request,
         (packageId) => CockpitResolvedSystemControlCommand(
           'adb',
-          adbShell(<String>['pm', 'clear', packageId]),
+          adbShell(<String>['pm', 'clear', cockpitShellSingleQuote(packageId)]),
         ),
       ),
       CockpitSystemControlAction.openUrl => cockpitTextCommand(
@@ -827,7 +853,7 @@ final class CockpitAndroidSystemControlAdapter
             '-a',
             'android.intent.action.VIEW',
             '-d',
-            url,
+            cockpitShellSingleQuote(url),
           ]),
         ),
       ),
@@ -836,7 +862,12 @@ final class CockpitAndroidSystemControlAdapter
           request,
           (settingsAction) => CockpitResolvedSystemControlCommand(
             'adb',
-            adbShell(<String>['am', 'start', '-a', settingsAction]),
+            adbShell(<String>[
+              'am',
+              'start',
+              '-a',
+              cockpitShellSingleQuote(settingsAction),
+            ]),
           ),
         ),
       CockpitSystemControlAction.setAppearance => cockpitTextCommand(
@@ -1012,28 +1043,45 @@ final class CockpitAndroidSystemControlAdapter
         request,
         (packageId, permission) => CockpitResolvedSystemControlCommand(
           'adb',
-          adbShell(<String>['pm', 'grant', packageId, permission]),
+          adbShell(<String>[
+            'pm',
+            'grant',
+            cockpitShellSingleQuote(packageId),
+            cockpitShellSingleQuote(permission),
+          ]),
         ),
       ),
       CockpitSystemControlAction.revokePermission => _grantPermissionCommand(
         request,
         (packageId, permission) => CockpitResolvedSystemControlCommand(
           'adb',
-          adbShell(<String>['pm', 'revoke', packageId, permission]),
+          adbShell(<String>[
+            'pm',
+            'revoke',
+            cockpitShellSingleQuote(packageId),
+            cockpitShellSingleQuote(permission),
+          ]),
         ),
       ),
       CockpitSystemControlAction.resetPermission =>
         _androidResetPermissionCommand(
           request,
-          (packageId, permission) => CockpitResolvedSystemControlCommand(
-            'adb',
-            adbShell(<String>[
-              if (permission == null) ...<String>[
-                'pm',
-                'reset-permissions',
-              ] else ...<String>['pm', 'revoke', packageId, permission],
-            ]),
-          ),
+          (packageId, permission) => permission == null
+              ? CockpitResolvedSystemControlCommand(
+                  'adb',
+                  adbShellScript(
+                    _androidRevokeAllRuntimePermissionsScript(packageId),
+                  ),
+                )
+              : CockpitResolvedSystemControlCommand(
+                  'adb',
+                  adbShell(<String>[
+                    'pm',
+                    'revoke',
+                    cockpitShellSingleQuote(packageId),
+                    cockpitShellSingleQuote(permission),
+                  ]),
+                ),
         ),
       CockpitSystemControlAction.dismissSystemDialog =>
         _androidDismissSystemDialogCommand(request, deviceId),
@@ -1468,13 +1516,33 @@ final class CockpitAndroidSystemControlAdapter
     }
     final target =
         destinationPath.value ?? _defaultAndroidMediaPath(sourcePath.value!);
+    final quotedMediaUri = cockpitShellSingleQuote('file://$target');
+    if (_isWindowsHost) {
+      return CockpitResolvedSystemControlCommand(
+        'powershell',
+        cockpitWindowsPowerShellCommand(
+          r'& adb -s $args[0] push $args[1] $args[2]'
+          '\n'
+          r'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
+          '\n'
+          r'& adb -s $args[0] shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d $args[3]',
+          arguments: <String>[
+            deviceId,
+            sourcePath.value!,
+            target,
+            quotedMediaUri,
+          ],
+        ),
+      );
+    }
     return CockpitResolvedSystemControlCommand('sh', <String>[
       '-c',
-      r'adb -s "$1" push "$2" "$3" && adb -s "$1" shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$3"',
+      r'adb -s "$1" push "$2" "$3" && adb -s "$1" shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "$4"',
       'flutter_cockpit_android_add_media',
       deviceId,
       sourcePath.value!,
       target,
+      quotedMediaUri,
     ]);
   }
 
@@ -1516,7 +1584,7 @@ final class CockpitAndroidSystemControlAdapter
         '-a',
         'android.settings.APPLICATION_DETAILS_SETTINGS',
         '-d',
-        'package:$appPackageId',
+        cockpitShellSingleQuote('package:$appPackageId'),
       ]);
     }
     return factory(value.value ?? 'android.settings.SETTINGS');
@@ -1563,9 +1631,12 @@ final class CockpitAndroidSystemControlAdapter
       );
     }
     return factory(<String>[
-      if (title.value != null) ...<String>['--title', title.value!],
-      tag.value ?? 'cockpit',
-      notificationBody,
+      if (title.value != null) ...<String>[
+        '--title',
+        cockpitShellSingleQuote(title.value!),
+      ],
+      cockpitShellSingleQuote(tag.value ?? 'cockpit'),
+      cockpitShellSingleQuote(notificationBody),
     ]);
   }
 
@@ -1693,7 +1764,7 @@ final class CockpitAndroidSystemControlAdapter
     }
     final lineCount = lines.value ?? 200;
     final quotedPackage = packageId.isValid
-        ? _shellSingleQuoted(packageId.value!)
+        ? cockpitShellSingleQuote(packageId.value!)
         : null;
     final script = quotedPackage == null
         ? 'exec logcat -d -v time -t $lineCount'
@@ -1791,11 +1862,35 @@ exec logcat -d -v time -t $lineCount
   }
 
   String _androidRecoverToAppScript(String packageId) {
-    final quotedPackage = _shellSingleQuoted(packageId);
+    final quotedPackage = cockpitShellSingleQuote(packageId);
     return '''
 set -e
 cmd statusbar collapse >/dev/null 2>&1 || true
 monkey -p $quotedPackage -c android.intent.category.LAUNCHER 1 >/dev/null
+''';
+  }
+
+  String _androidRevokeAllRuntimePermissionsScript(String packageId) {
+    final quotedPackage = cockpitShellSingleQuote(packageId);
+    return '''
+set -eu
+pkg=$quotedPackage
+perms="\$(dumpsys package "\$pkg" | awk '
+  /^[[:space:]]*runtime permissions:[[:space:]]*\$/ { in_rt=1; next }
+  in_rt && /^[[:space:]]*[A-Za-z0-9._-]+:[[:space:]]*granted=/ {
+    if (\$0 ~ /granted=true/) {
+      line=\$0
+      sub(/^[[:space:]]+/, "", line)
+      sub(/:.*/, "", line)
+      if (!seen[line]++) print line
+    }
+    next
+  }
+  in_rt { in_rt=0 }
+')"
+for perm in \$perms; do
+  pm revoke "\$pkg" "\$perm"
+done
 ''';
   }
 
@@ -2031,18 +2126,6 @@ monkey -p $quotedPackage -c android.intent.category.LAUNCHER 1 >/dev/null
         .replaceFirst(RegExp(r'\.$'), '');
   }
 
-  String _escapeAdbText(String text) {
-    return text
-        .replaceAll('%', r'\%')
-        .replaceAll(' ', '%s')
-        .replaceAll('"', r'\"')
-        .replaceAll("'", r"\'");
-  }
-
-  String _shellSingleQuoted(String value) {
-    return "'${value.replaceAll("'", r"""'"'"'""")}'";
-  }
-
   List<String> _deviceRequires(CockpitSystemControlTargetContext target) {
     final requires = <String>['adb', 'device id'];
     final reachable = target.metadata['androidDeviceReachable'];
@@ -2065,4 +2148,10 @@ monkey -p $quotedPackage -c android.intent.category.LAUNCHER 1 >/dev/null
     requires.add('Android emulator id');
     return requires;
   }
+}
+
+String cockpitEscapeAdbInputText(String text) {
+  // Android's `input text` treats `%s` as space; wrapping in POSIX single
+  // quotes prevents the remote shell from interpreting metacharacters.
+  return cockpitShellSingleQuote(text.replaceAll(' ', '%s'));
 }

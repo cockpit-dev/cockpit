@@ -7,12 +7,14 @@ public final class FlutterCockpitPlugin: NSObject, FlutterPlugin {
   private static let viewportChannelName = "dev.cockpit.flutter_cockpit/viewport"
   private static let accessibilityChannelName = "dev.cockpit.flutter_cockpit/accessibility"
   private weak var engine: FlutterEngine?
+  private weak var registrarView: NSView?
   private lazy var recordingManager = FlutterCockpitRecordingManager(
     windowProvider: { [weak self] in self?.activeWindow() }
   )
 
-  private init(engine: FlutterEngine?) {
+  private init(engine: FlutterEngine?, view: NSView?) {
     self.engine = engine
+    self.registrarView = view
     super.init()
   }
 
@@ -33,11 +35,12 @@ public final class FlutterCockpitPlugin: NSObject, FlutterPlugin {
       name: accessibilityChannelName,
       binaryMessenger: registrar.messenger
     )
-    let engine = flutterViewController(for: registrar.view)?.engine
+    let view = registrar.view
+    let engine = flutterViewController(for: view)?.engine
     if let engine {
       _ = enableEngineSemantics(engine)
     }
-    let instance = FlutterCockpitPlugin(engine: engine)
+    let instance = FlutterCockpitPlugin(engine: engine, view: view)
     registrar.addMethodCallDelegate(instance, channel: captureChannel)
     registrar.addMethodCallDelegate(instance, channel: recordingChannel)
     registrar.addMethodCallDelegate(instance, channel: viewportChannel)
@@ -66,6 +69,8 @@ public final class FlutterCockpitPlugin: NSObject, FlutterPlugin {
     case "startRecording":
       let arguments = call.arguments as? [String: Any] ?? [:]
       recordingManager.startRecording(arguments: arguments, result: result)
+    case "cancelRecordingStart":
+      result(false)
     case "stopRecording":
       recordingManager.stopRecording(result: result)
     case "queryViewportAvailability":
@@ -84,7 +89,10 @@ public final class FlutterCockpitPlugin: NSObject, FlutterPlugin {
 
   private func enableSemantics(result: @escaping FlutterResult) {
     DispatchQueue.main.async {
-      guard let engine = self.engine else {
+      let resolvedEngine =
+        self.engine ?? Self.flutterViewController(for: self.registrarView)?.engine
+      self.engine = resolvedEngine
+      guard let engine = resolvedEngine else {
         result(
           FlutterError(
             code: "engineUnavailable",
@@ -121,12 +129,18 @@ public final class FlutterCockpitPlugin: NSObject, FlutterPlugin {
     guard
       let values = arguments as? [String: Any],
       let width = values["width"] as? NSNumber,
-      let height = values["height"] as? NSNumber
+      let height = values["height"] as? NSNumber,
+      CFGetTypeID(width) != CFBooleanGetTypeID(),
+      CFGetTypeID(height) != CFBooleanGetTypeID(),
+      width.doubleValue.isFinite,
+      height.doubleValue.isFinite,
+      width.intValue > 0,
+      height.intValue > 0
     else {
       result(
         FlutterError(
           code: "invalidViewport",
-          message: "Viewport width and height must be integers.",
+          message: "Viewport width and height must be positive integers.",
           details: nil
         )
       )
@@ -142,6 +156,14 @@ public final class FlutterCockpitPlugin: NSObject, FlutterPlugin {
             details: nil
           )
         )
+        return
+      }
+      if window.styleMask.contains(.fullScreen) {
+        result([
+          "accepted": false,
+          "reason": "viewportFullscreen",
+          "alternatives": ["exitFullScreen"],
+        ])
         return
       }
       let requestedContentSize = NSSize(
@@ -166,6 +188,19 @@ public final class FlutterCockpitPlugin: NSObject, FlutterPlugin {
       }
       window.setContentSize(requestedContentSize)
       window.displayIfNeeded()
+      let actualSize = window.contentRect(forFrameRect: window.frame).size
+      if abs(actualSize.width - requestedContentSize.width) > 1.0 ||
+        abs(actualSize.height - requestedContentSize.height) > 1.0
+      {
+        result([
+          "accepted": false,
+          "reason": "viewportClamped",
+          "alternatives": [
+            "actualViewport:\(Int(actualSize.width.rounded()))x\(Int(actualSize.height.rounded()))",
+          ],
+        ])
+        return
+      }
       result(["accepted": true])
     }
   }
@@ -201,11 +236,26 @@ public final class FlutterCockpitPlugin: NSObject, FlutterPlugin {
   }
 
   private func activeWindow() -> NSWindow? {
-    if let keyWindow = NSApp.keyWindow {
+    if let registeredWindow = registrarView?.window,
+      registeredWindow.isVisible || registeredWindow.isMiniaturized
+    {
+      return registeredWindow
+    }
+    if let flutterWindow = NSApp.windows.first(where: {
+      $0.isVisible && $0.contentViewController is FlutterViewController
+    }) {
+      return flutterWindow
+    }
+    if let keyWindow = NSApp.keyWindow,
+      keyWindow.isVisible,
+      !(keyWindow is NSPanel),
+      keyWindow.level == .normal
+    {
       return keyWindow
     }
-
-    return NSApp.windows.first(where: { $0.isVisible })
+    return NSApp.windows.first(where: {
+      $0.isVisible && !($0 is NSPanel) && $0.level == .normal
+    })
   }
 
   private func captureWindowPNG(window: NSWindow) -> Data? {

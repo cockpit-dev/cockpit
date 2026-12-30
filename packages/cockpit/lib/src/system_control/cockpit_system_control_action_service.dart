@@ -155,26 +155,37 @@ final class CockpitSystemControlActionService {
   Future<CockpitSystemControlActionResult> run(
     CockpitSystemControlActionRequest request,
   ) async {
+    final isEvidenceAction = const <CockpitSystemControlAction>{
+      CockpitSystemControlAction.captureScreenshot,
+      CockpitSystemControlAction.startRecording,
+      CockpitSystemControlAction.stopRecording,
+    }.contains(request.action);
+    final resolvedRequest = isEvidenceAction
+        ? await _resolveMacosEvidenceRequest(request)
+        : request;
     final describe = await _systemControlService.describe(
       CockpitSystemControlDescribeRequest(
-        platform: request.platform,
-        deviceId: request.deviceId,
-        appId: request.appId,
-        processId: request.processId,
-        metadata: request.metadata,
+        platform: resolvedRequest.platform,
+        deviceId: resolvedRequest.deviceId,
+        appId: resolvedRequest.appId,
+        processId: resolvedRequest.processId,
+        metadata: resolvedRequest.metadata,
       ),
     );
     final profile = describe.profile;
-    final capability = profile.capabilityFor(request.action);
+    final capability = profile.capabilityFor(resolvedRequest.action);
     if (capability == null) {
       return _notExecutable(
-        request,
+        resolvedRequest,
         availability: CockpitSystemControlAvailability.unsupported,
         recommendedNextStep: 'readSystemCapabilities',
         errorCode: 'unsupportedSystemAction',
         errorMessage:
-            '${request.action.name} is not declared for ${profile.platform}.',
+            '${resolvedRequest.action.name} is not declared for ${profile.platform}.',
       );
+    }
+    if (_isPhysicalIosRecording(resolvedRequest)) {
+      return _unavailableRecordingResult(resolvedRequest, profile, capability);
     }
     // Capability discovery is intentionally read-only and uses a short WDA
     // probe. XCTest/WDA can report a transiently unavailable /status while it
@@ -184,15 +195,19 @@ final class CockpitSystemControlActionService {
     // This avoids turning a TOCTOU probe miss into a false hard block while
     // preserving blocked status in inspect/capability output.
     final attemptConfiguredWda = _canAttemptConfiguredWda(
-      request,
+      resolvedRequest,
       describe,
       capability,
     );
     if (capability.availability != CockpitSystemControlAvailability.available &&
         !attemptConfiguredWda) {
-      final issue = _unavailableCapabilityIssue(request, describe, capability);
+      final issue = _unavailableCapabilityIssue(
+        resolvedRequest,
+        describe,
+        capability,
+      );
       return _notExecutable(
-        request,
+        resolvedRequest,
         availability: capability.availability,
         recommendedNextStep: issue.next,
         errorCode: issue.code,
@@ -202,22 +217,31 @@ final class CockpitSystemControlActionService {
         limitations: capability.limitations,
       );
     }
-    final payloadError = _validateDeclaredPayload(request, capability);
+    final payloadError = _validateDeclaredPayload(resolvedRequest, capability);
     if (payloadError != null) {
       return payloadError;
     }
 
     // Probe-discovered metadata (for example an auto-discovered WDA endpoint)
     // must reach command resolution and macro sub-steps.
+    final effectiveMetadata =
+        resolvedRequest.platform.trim().toLowerCase() == 'android' &&
+            _androidUiAutomation is CockpitAndroidUiAutomationClient &&
+            !describe.metadata.containsKey('androidDriverSetTextAvailable')
+        ? <String, Object?>{
+            ...describe.metadata,
+            'androidDriverSetTextAvailable': true,
+          }
+        : describe.metadata;
     final effectiveRequest = CockpitSystemControlActionRequest(
-      platform: request.platform,
-      deviceId: request.deviceId,
-      appId: request.appId,
-      processId: request.processId,
-      metadata: describe.metadata,
-      action: request.action,
-      parameters: request.parameters,
-      timeout: request.timeout,
+      platform: resolvedRequest.platform,
+      deviceId: resolvedRequest.deviceId,
+      appId: resolvedRequest.appId,
+      processId: resolvedRequest.processId,
+      metadata: effectiveMetadata,
+      action: resolvedRequest.action,
+      parameters: resolvedRequest.parameters,
+      timeout: resolvedRequest.timeout,
     );
 
     if (request.action == CockpitSystemControlAction.captureScreenshot) {
@@ -821,8 +845,10 @@ final class CockpitSystemControlActionService {
         limitations: capability.limitations,
       );
     } on CockpitMacosAccessibilityException catch (error) {
-      final permissionDenied =
-          error.code == 'macosAccessibilityPermissionDenied';
+      final permissionDenied = const <String>{
+        'macosAccessibilityPermissionDenied',
+        'macosAccessibilityPermissionStale',
+      }.contains(error.code);
       return CockpitSystemControlActionResult(
         platform: request.platform,
         deviceId: request.deviceId,
@@ -1014,10 +1040,7 @@ final class CockpitSystemControlActionService {
         limitations: capability.limitations,
       );
     }
-    final probe = await _probeAndroidBlockers(
-      request,
-      includeKeyboard: dismissKeyboard.value ?? false,
-    );
+    final probe = await _probeAndroidBlockers(request);
     final keyboardRequested = dismissKeyboard.value ?? false;
     final shouldDismissKeyboard =
         keyboardRequested &&
@@ -1320,9 +1343,8 @@ final class CockpitSystemControlActionService {
   );
 
   Future<_AndroidBlockerProbe> _probeAndroidBlockers(
-    CockpitSystemControlActionRequest request, {
-    required bool includeKeyboard,
-  }) async {
+    CockpitSystemControlActionRequest request,
+  ) async {
     final deviceId = request.deviceId;
     if (deviceId == null || deviceId.trim().isEmpty) {
       return const _AndroidBlockerProbe.unavailable();
@@ -1331,40 +1353,20 @@ final class CockpitSystemControlActionService {
         ? request.timeout
         : const Duration(seconds: 3);
     try {
-      final results = await Future.wait(<Future<ProcessResult>>[
-        _processManager.run('adb', <String>[
-          '-s',
-          deviceId,
-          'shell',
-          'dumpsys',
-          'window',
-        ]),
-        if (includeKeyboard)
-          _processManager.run('adb', <String>[
-            '-s',
-            deviceId,
-            'shell',
-            'dumpsys',
-            'input_method',
-          ]),
-      ]).timeout(timeout);
-      final windowResult = results.first;
+      // `dumpsys input_method` is intentionally omitted because Android 16
+      // emulator builds can block indefinitely inside that service dump.
+      final windowResult = await _processManager
+          .run('adb', <String>['-s', deviceId, 'shell', 'dumpsys', 'window'])
+          .timeout(timeout);
       if (windowResult.exitCode != 0) {
         return const _AndroidBlockerProbe.unavailable();
       }
       final windowOutput = _systemProcessOutputText(windowResult.stdout);
-      final inputMethodOutput = includeKeyboard && results.length > 1
-          ? _systemProcessOutputText(results[1].stdout)
-          : '';
       final focusPackage = _androidFocusedPackage(windowOutput);
       return _AndroidBlockerProbe(
         reliable: focusPackage != null,
         focusPackage: focusPackage,
-        keyboardVisible: includeKeyboard
-            ? RegExp(
-                r'(?:mInputShown|InputShown)\s*=\s*true',
-              ).hasMatch(inputMethodOutput)
-            : null,
+        keyboardVisible: null,
       );
     } on Object {
       return const _AndroidBlockerProbe.unavailable();
@@ -1568,10 +1570,24 @@ final class CockpitSystemControlActionService {
           text: arguments[2],
           timeout: request.timeout,
         ),
+        'setText' => switch (_androidUiAutomation) {
+          final CockpitAndroidUiAutomationClient client => await client.setText(
+            deviceId: deviceId,
+            text: utf8.decode(base64Decode(arguments[2])),
+            timeout: request.timeout,
+          ),
+          _ => throw StateError(
+            'Android UI Automation setText is unavailable for the active client.',
+          ),
+        },
         _ => throw StateError(
           'Unsupported Android UI Automation action $action.',
         ),
       };
+      final succeeded =
+          action == 'readUiTree' ||
+          action == 'setText' ||
+          _androidAutomationHandled(stdout);
       return CockpitSystemControlActionResult(
         platform: request.platform,
         deviceId: request.deviceId,
@@ -1579,24 +1595,25 @@ final class CockpitSystemControlActionService {
         processId: request.processId,
         action: request.action,
         availability: capability.availability,
-        success: action == 'readUiTree' || _androidAutomationHandled(stdout),
+        success: succeeded,
         command: visibleCommand,
         stdout: stdout,
         recommendedNextStep: action == 'readUiTree'
             ? 'resolveNativeLocator'
-            : _androidAutomationHandled(stdout)
+            : succeeded
             ? 'readPostActionState'
             : 'inspectAndroidUiTree',
-        strategy: capability.strategy,
+        strategy: action == 'setText'
+            ? 'cockpit.androidx.uiautomator.set-text'
+            : capability.strategy,
         requires: capability.requires,
         limitations: capability.limitations,
-        errorCode: action == 'readUiTree' || _androidAutomationHandled(stdout)
+        errorCode: succeeded
             ? null
             : action == 'dismissSystemDialog'
             ? 'systemDialogNotFound'
             : 'notificationNotFound',
-        errorMessage:
-            action == 'readUiTree' || _androidAutomationHandled(stdout)
+        errorMessage: succeeded
             ? null
             : action == 'dismissSystemDialog'
             ? 'No actionable Android system dialog was found.'
@@ -1786,6 +1803,19 @@ final class CockpitSystemControlActionService {
         'captureScreenshot accepts string name and outputPath parameters.',
       );
     }
+    if (request.platform.trim().toLowerCase() == 'web' &&
+        request.metadata['webCdpAvailable'] == true) {
+      final webSocketUrl = request.metadata['cdpWebSocketUrl'];
+      if (webSocketUrl is String && webSocketUrl.trim().isNotEmpty) {
+        return _captureWebCdpScreenshot(
+          request,
+          capability,
+          webSocketUrl: webSocketUrl.trim(),
+          name: name.value ?? 'system-screenshot',
+          outputPath: outputPath.value,
+        );
+      }
+    }
     final adapter = _captureAdapterFactory(request);
     if (adapter == null) {
       return _notExecutable(
@@ -1915,17 +1945,7 @@ final class CockpitSystemControlActionService {
     }
     final adapter = _recordingAdapterFactory(request);
     if (adapter == null) {
-      return _notExecutable(
-        request,
-        availability: CockpitSystemControlAvailability.blocked,
-        recommendedNextStep: profile.recommendedNextStep,
-        errorCode: 'systemRecordingUnavailable',
-        errorMessage:
-            'No recording adapter is available for ${request.platform}.',
-        strategy: capability.strategy,
-        requires: capability.requires,
-        limitations: capability.limitations,
-      );
+      return _unavailableRecordingResult(request, profile, capability);
     }
 
     try {
@@ -1981,17 +2001,7 @@ final class CockpitSystemControlActionService {
     }
     final adapter = _recordingAdapterFactory(request);
     if (adapter == null) {
-      return _notExecutable(
-        request,
-        availability: CockpitSystemControlAvailability.blocked,
-        recommendedNextStep: profile.recommendedNextStep,
-        errorCode: 'systemRecordingUnavailable',
-        errorMessage:
-            'No recording adapter is available for ${request.platform}.',
-        strategy: capability.strategy,
-        requires: capability.requires,
-        limitations: capability.limitations,
-      );
+      return _unavailableRecordingResult(request, profile, capability);
     }
 
     try {
@@ -2065,6 +2075,243 @@ final class CockpitSystemControlActionService {
         limitations: capability.limitations,
       );
     }
+  }
+
+  Future<CockpitSystemControlActionResult> _captureWebCdpScreenshot(
+    CockpitSystemControlActionRequest request,
+    CockpitSystemControlCapability capability, {
+    required String webSocketUrl,
+    required String name,
+    String? outputPath,
+  }) async {
+    final stopwatch = Stopwatch()..start();
+    final command = CockpitCommand(
+      commandId: 'system-capture-screenshot',
+      commandType: CockpitCommandType.captureScreenshot,
+      timeoutMs: request.timeout.inMilliseconds,
+      screenshotRequest: CockpitScreenshotRequest(
+        reason: CockpitScreenshotReason.acceptance,
+        name: name,
+      ),
+    );
+    final artifact = cockpitCaptureArtifactForRequest(
+      command.screenshotRequest!,
+    );
+    File? outputFile;
+    try {
+      final result = await _webCdpActionRunner(
+        webSocketUrl: webSocketUrl,
+        action: CockpitSystemControlAction.captureScreenshot,
+        parameters: const <String, Object?>{},
+        timeout: request.timeout,
+      ).timeout(request.timeout);
+      final encoded = result.stdout;
+      if (encoded == null || encoded.trim().isEmpty) {
+        return CockpitSystemControlActionResult(
+          platform: request.platform,
+          deviceId: request.deviceId,
+          appId: request.appId,
+          processId: request.processId,
+          action: request.action,
+          availability: capability.availability,
+          success: false,
+          recommendedNextStep: 'inspectCaptureFailure',
+          errorCode: 'systemCaptureFailed',
+          errorMessage: 'Chromium CDP returned an empty screenshot payload.',
+          strategy: 'browser.cdp.captureScreenshot',
+          requires: capability.requires,
+          limitations: capability.limitations,
+        );
+      }
+      final bytes = base64Decode(encoded.trim());
+      outputFile = await cockpitCreateCaptureTempFile(
+        cockpitCaptureFileName(name),
+      );
+      await outputFile.parent.create(recursive: true);
+      await outputFile.writeAsBytes(bytes, flush: true);
+      final execution = await cockpitValidateHostCaptureOutput(
+        command: command,
+        artifact: artifact,
+        durationMs: stopwatch.elapsedMilliseconds,
+        outputFile: outputFile,
+        captureDescription: 'Chromium CDP screenshot',
+      );
+      if (!execution.result.success) {
+        return CockpitSystemControlActionResult(
+          platform: request.platform,
+          deviceId: request.deviceId,
+          appId: request.appId,
+          processId: request.processId,
+          action: request.action,
+          availability: capability.availability,
+          success: false,
+          recommendedNextStep: 'inspectCaptureFailure',
+          errorCode: 'systemCaptureFailed',
+          errorMessage: execution.result.error?.message,
+          errorDetails: <String, Object?>{
+            if (execution.result.error case final error?)
+              'driverError': error.toJson(),
+          },
+          strategy: 'browser.cdp.captureScreenshot',
+          requires: capability.requires,
+          limitations: capability.limitations,
+        );
+      }
+      final finalSourcePath = outputPath == null
+          ? outputFile.path
+          : await _copyArtifactToOutputPath(
+              sourcePath: outputFile.path,
+              outputPath: outputPath,
+            );
+      return CockpitSystemControlActionResult(
+        platform: request.platform,
+        deviceId: request.deviceId,
+        appId: request.appId,
+        processId: request.processId,
+        action: request.action,
+        availability: capability.availability,
+        success: true,
+        recommendedNextStep: 'readPostActionState',
+        strategy: 'browser.cdp.captureScreenshot',
+        requires: capability.requires,
+        limitations: capability.limitations,
+        artifact: artifact.toJson(),
+        sourceFilePath: finalSourcePath,
+      );
+    } on TimeoutException {
+      if (outputFile != null) await cockpitDeleteCaptureTempFile(outputFile);
+      return CockpitSystemControlActionResult(
+        platform: request.platform,
+        deviceId: request.deviceId,
+        appId: request.appId,
+        processId: request.processId,
+        action: request.action,
+        availability: capability.availability,
+        success: false,
+        recommendedNextStep: 'inspectCdpEndpoint',
+        errorCode: 'systemActionTimedOut',
+        errorMessage:
+            'Chromium CDP screenshot timed out after '
+            '${request.timeout.inMilliseconds}ms.',
+        strategy: 'browser.cdp.captureScreenshot',
+        requires: capability.requires,
+        limitations: capability.limitations,
+      );
+    } on Object catch (error) {
+      if (outputFile != null) await cockpitDeleteCaptureTempFile(outputFile);
+      return CockpitSystemControlActionResult(
+        platform: request.platform,
+        deviceId: request.deviceId,
+        appId: request.appId,
+        processId: request.processId,
+        action: request.action,
+        availability: capability.availability,
+        success: false,
+        recommendedNextStep: 'inspectCaptureFailure',
+        errorCode: 'systemCaptureFailed',
+        errorMessage: _describeSystemControlError(error),
+        strategy: 'browser.cdp.captureScreenshot',
+        requires: capability.requires,
+        limitations: capability.limitations,
+      );
+    }
+  }
+
+  Future<CockpitSystemControlActionRequest> _resolveMacosEvidenceRequest(
+    CockpitSystemControlActionRequest request,
+  ) async {
+    final platform = request.platform.trim().toLowerCase();
+    final isMacosHostEvidence =
+        platform == 'macos' || (platform == 'web' && Platform.isMacOS);
+    if (!isMacosHostEvidence) return request;
+    final appId = request.appId?.trim();
+    if (appId != null && appId.isNotEmpty) return request;
+    final processId = request.processId;
+    if (processId == null || processId <= 0) return request;
+    String? resolved;
+    for (final key in const <String>['appId', 'bundleId']) {
+      final candidate = request.metadata[key];
+      if (candidate is String && candidate.trim().isNotEmpty) {
+        resolved = candidate.trim();
+        break;
+      }
+    }
+    if (resolved == null && Platform.isMacOS) {
+      final probeTimeout = request.timeout < const Duration(seconds: 2)
+          ? request.timeout
+          : const Duration(seconds: 2);
+      try {
+        final result = await _processManager
+            .run('osascript', <String>[
+              '-l',
+              'JavaScript',
+              '-e',
+              _resolveMacosBundleIdScript,
+              '$processId',
+            ])
+            .timeout(probeTimeout);
+        if (result.exitCode == 0) {
+          final bundleId = _systemProcessOutputText(result.stdout).trim();
+          if (bundleId.isNotEmpty) resolved = bundleId;
+        }
+      } on Object {
+        // Fall through to _windowAppIdFor when the PID has no bundle id.
+      }
+    }
+    if (resolved == null) return request;
+    return CockpitSystemControlActionRequest(
+      platform: request.platform,
+      deviceId: request.deviceId,
+      appId: resolved,
+      processId: request.processId,
+      metadata: request.metadata,
+      action: request.action,
+      parameters: request.parameters,
+      timeout: request.timeout,
+    );
+  }
+
+  bool _isPhysicalIosRecording(CockpitSystemControlActionRequest request) {
+    if (request.action != CockpitSystemControlAction.startRecording &&
+        request.action != CockpitSystemControlAction.stopRecording) {
+      return false;
+    }
+    final deviceId = request.deviceId?.trim();
+    return request.platform.trim().toLowerCase() == 'ios' &&
+        deviceId != null &&
+        deviceId.isNotEmpty &&
+        !_looksLikeIosSimulatorDeviceId(deviceId);
+  }
+
+  CockpitSystemControlActionResult _unavailableRecordingResult(
+    CockpitSystemControlActionRequest request,
+    CockpitSystemControlProfile profile,
+    CockpitSystemControlCapability capability,
+  ) {
+    if (_isPhysicalIosRecording(request)) {
+      return _notExecutable(
+        request,
+        availability: CockpitSystemControlAvailability.unsupported,
+        recommendedNextStep: 'useIosSimulatorOrCaptureScreenshot',
+        errorCode: 'iosPhysicalRecordingUnsupported',
+        errorMessage:
+            'Physical iOS device recording is not supported (simctl is Simulator-only).',
+        strategy: capability.strategy,
+        requires: capability.requires,
+        limitations: capability.limitations,
+      );
+    }
+    return _notExecutable(
+      request,
+      availability: CockpitSystemControlAvailability.blocked,
+      recommendedNextStep: profile.recommendedNextStep,
+      errorCode: 'systemRecordingUnavailable',
+      errorMessage:
+          'No recording adapter is available for ${request.platform}.',
+      strategy: capability.strategy,
+      requires: capability.requires,
+      limitations: capability.limitations,
+    );
   }
 
   CockpitSystemControlActionResult _notExecutable(
@@ -2868,7 +3115,6 @@ CockpitCaptureAdapter? _defaultCaptureAdapterFor(
   CockpitSystemControlActionRequest request,
 ) {
   final deviceId = request.deviceId;
-  final appId = request.appId;
   final windowAppId = _windowAppIdFor(request);
   final wdaBaseUri = _wdaBaseUri(request.metadata);
   return switch (request.platform.trim().toLowerCase()) {
@@ -2882,8 +3128,10 @@ CockpitCaptureAdapter? _defaultCaptureAdapterFor(
       CockpitWdaCaptureAdapter(baseUri: wdaBaseUri),
     'ios' when deviceId != null && deviceId.isNotEmpty =>
       CockpitSimctlCaptureAdapter(deviceId: deviceId),
-    'macos' when appId != null && appId.isNotEmpty =>
-      CockpitMacosCaptureAdapter(appId: appId, processId: request.processId),
+    'macos' when windowAppId != null => CockpitMacosCaptureAdapter(
+      appId: windowAppId,
+      processId: request.processId,
+    ),
     'windows' when windowAppId != null => CockpitWindowsCaptureAdapter(
       appId: windowAppId,
       processId: request.processId,
@@ -2915,11 +3163,12 @@ bool _looksLikeIosSimulatorDeviceId(String deviceId) =>
 CockpitCaptureAdapter? _hostWindowCaptureAdapterFor(
   CockpitSystemControlActionRequest request,
 ) {
-  final appId = request.appId;
   final windowAppId = _windowAppIdFor(request);
   return switch (Platform.operatingSystem) {
-    'macos' when appId != null && appId.trim().isNotEmpty =>
-      CockpitMacosCaptureAdapter(appId: appId, processId: request.processId),
+    'macos' when windowAppId != null => CockpitMacosCaptureAdapter(
+      appId: windowAppId,
+      processId: request.processId,
+    ),
     'windows' when windowAppId != null => CockpitWindowsCaptureAdapter(
       appId: windowAppId,
       processId: request.processId,
@@ -2936,15 +3185,19 @@ CockpitRecordingAdapter? _defaultRecordingAdapterFor(
   CockpitSystemControlActionRequest request,
 ) {
   final deviceId = request.deviceId;
-  final appId = request.appId;
   final windowAppId = _windowAppIdFor(request);
   return switch (request.platform.trim().toLowerCase()) {
     'android' when deviceId != null && deviceId.isNotEmpty =>
       CockpitAdbRecordingAdapter(deviceId: deviceId),
-    'ios' when deviceId != null && deviceId.isNotEmpty =>
+    'ios'
+        when deviceId != null &&
+            deviceId.isNotEmpty &&
+            _looksLikeIosSimulatorDeviceId(deviceId) =>
       CockpitSimctlRecordingAdapter(deviceId: deviceId),
-    'macos' when appId != null && appId.isNotEmpty =>
-      CockpitMacosRecordingAdapter(appId: appId, processId: request.processId),
+    'macos' when windowAppId != null => CockpitMacosRecordingAdapter(
+      appId: windowAppId,
+      processId: request.processId,
+    ),
     'windows' when windowAppId != null => CockpitWindowsRecordingAdapter(
       appId: windowAppId,
       processId: request.processId,
@@ -2962,11 +3215,12 @@ CockpitRecordingAdapter? _defaultRecordingAdapterFor(
 CockpitRecordingAdapter? _hostWindowRecordingAdapterFor(
   CockpitSystemControlActionRequest request,
 ) {
-  final appId = request.appId;
   final windowAppId = _windowAppIdFor(request);
   return switch (Platform.operatingSystem) {
-    'macos' when appId != null && appId.trim().isNotEmpty =>
-      CockpitMacosRecordingAdapter(appId: appId, processId: request.processId),
+    'macos' when windowAppId != null => CockpitMacosRecordingAdapter(
+      appId: windowAppId,
+      processId: request.processId,
+    ),
     'windows' when windowAppId != null => CockpitWindowsRecordingAdapter(
       appId: windowAppId,
       processId: request.processId,
@@ -2978,6 +3232,15 @@ CockpitRecordingAdapter? _hostWindowRecordingAdapterFor(
     _ => null,
   };
 }
+
+const String _resolveMacosBundleIdScript = r'''
+ObjC.import('AppKit')
+function run(argv) {
+  const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(argv[0]))
+  if (!app || app.isNil()) return ''
+  return app.bundleIdentifier ? ObjC.unwrap(app.bundleIdentifier) : ''
+}
+''';
 
 String? _windowAppIdFor(CockpitSystemControlActionRequest request) {
   final appId = request.appId;

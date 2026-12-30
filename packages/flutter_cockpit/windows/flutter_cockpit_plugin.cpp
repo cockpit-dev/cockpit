@@ -23,13 +23,18 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
-#include <future>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifndef PW_RENDERFULLCONTENT
+#define PW_RENDERFULLCONTENT 0x00000002
+#endif
 
 #include <flutter/method_channel.h>
 #include <flutter/plugin_registrar_windows.h>
@@ -48,9 +53,7 @@ constexpr char kRecordingChannelName[] =
     "dev.cockpit.flutter_cockpit/recording";
 constexpr char kViewportChannelName[] = "dev.cockpit.flutter_cockpit/viewport";
 constexpr uint32_t kRecordingFrameRate = 15;
-constexpr auto kRecordingStartupTimeout = std::chrono::seconds(20);
-constexpr auto kRecordingStartupCancelTimeout = std::chrono::seconds(2);
-constexpr auto kRecordingStopTimeout = std::chrono::seconds(10);
+constexpr UINT kRecordingCallbackMessage = WM_APP + 0x41F;
 
 struct WindowFrame {
   int width = 0;
@@ -84,7 +87,33 @@ struct RecordingWorkerState {
   int width = 0;
   int height = 0;
   std::atomic<bool> stop_requested{false};
+  std::atomic<bool> allow_print_window{true};
 };
+
+}  // namespace
+
+struct RecordingCallbackMailbox {
+  std::mutex mutex;
+  std::vector<std::function<void()>> tasks;
+  HWND target_hwnd = nullptr;
+  bool destroyed = false;
+};
+
+namespace {
+
+void PostCallback(const std::shared_ptr<RecordingCallbackMailbox>& mailbox,
+                  std::function<void()> task) {
+  HWND target_hwnd = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mailbox->mutex);
+    if (mailbox->destroyed || mailbox->target_hwnd == nullptr) {
+      return;
+    }
+    mailbox->tasks.push_back(std::move(task));
+    target_hwnd = mailbox->target_hwnd;
+  }
+  PostMessageW(target_hwnd, kRecordingCallbackMessage, 0, 0);
+}
 
 bool Utf8ToWide(const std::string& value, std::wstring* output) {
   if (output == nullptr) {
@@ -143,15 +172,6 @@ std::string HrToString(HRESULT hr) {
   return buffer.str();
 }
 
-std::string RecordingStartupTimeoutMessage() {
-  const auto timeout_seconds = std::chrono::duration_cast<std::chrono::seconds>(
-                                   kRecordingStartupTimeout)
-                                   .count();
-  return "Native Windows recorder startup timed out after " +
-         std::to_string(timeout_seconds) +
-         "s while initializing Media Foundation and the sink writer.";
-}
-
 std::optional<std::string> GetStringArgument(const EncodableValue* arguments,
                                              const char* key) {
   if (arguments == nullptr) {
@@ -203,72 +223,86 @@ int EvenDimension(int value) {
 std::optional<std::filesystem::path> BuildTemporaryArtifactPath(
     const std::string& relative,
     std::string* failure_reason) {
-  if (relative.empty() || relative.front() == '/' ||
-      relative.find('\\') != std::string::npos) {
+  auto fail = [failure_reason]() -> std::nullopt_t {
     if (failure_reason != nullptr) {
       *failure_reason = "recordingInvalidPath";
     }
     return std::nullopt;
+  };
+
+  if (relative.empty() || relative.front() == '/' ||
+      relative.front() == '\\' || relative.find('\\') != std::string::npos ||
+      relative.find(':') != std::string::npos ||
+      relative.find('\0') != std::string::npos) {
+    return fail();
   }
 
   std::wstring relative_wide;
   if (!Utf8ToWide(relative, &relative_wide)) {
-    if (failure_reason != nullptr) {
-      *failure_reason = "recordingInvalidPath";
+    return fail();
+  }
+
+  const std::filesystem::path relative_path(relative_wide);
+  if (relative_path.empty() || relative_path.has_root_name() ||
+      relative_path.has_root_directory() || relative_path.is_absolute()) {
+    return fail();
+  }
+  for (const auto& part : relative_path) {
+    if (part == L"." || part == L"..") {
+      return fail();
     }
-    return std::nullopt;
+  }
+  const auto normalized_relative = relative_path.lexically_normal();
+  if (normalized_relative.empty() || normalized_relative == L"." ||
+      normalized_relative == L".." || normalized_relative.has_root_name() ||
+      normalized_relative.has_root_directory() ||
+      normalized_relative.is_absolute()) {
+    return fail();
   }
 
   try {
-    const auto root = std::filesystem::temp_directory_path() /
-                      L"flutter_cockpit_recordings";
     std::error_code error;
+    const auto root = std::filesystem::temp_directory_path(error) /
+                      L"flutter_cockpit_recordings";
+    if (error) {
+      return fail();
+    }
     std::filesystem::create_directories(root, error);
     if (error) {
-      if (failure_reason != nullptr) {
-        *failure_reason = "recordingInvalidPath";
-      }
-      return std::nullopt;
+      return fail();
     }
     const auto canonical_root = std::filesystem::weakly_canonical(root, error);
-    const auto candidate = canonical_root /
-                           std::filesystem::path(relative_wide).lexically_normal();
-    const auto canonical_parent =
-        std::filesystem::weakly_canonical(candidate.parent_path(), error);
     if (error) {
-      if (failure_reason != nullptr) {
-        *failure_reason = "recordingInvalidPath";
-      }
-      return std::nullopt;
+      return fail();
     }
-    const auto relative_parent =
-        std::filesystem::relative(canonical_parent, canonical_root, error);
-    const auto relative_parent_string = relative_parent.string();
-    if (error || relative_parent == L".." ||
-        relative_parent_string.rfind("..", 0) == 0) {
-      if (failure_reason != nullptr) {
-        *failure_reason = "recordingInvalidPath";
-      }
-      return std::nullopt;
+    const auto candidate = canonical_root / normalized_relative;
+    const auto canonical_candidate =
+        std::filesystem::weakly_canonical(candidate, error);
+    if (error || canonical_candidate == canonical_root ||
+        !canonical_candidate.has_filename()) {
+      return fail();
     }
-    std::filesystem::create_directories(canonical_parent, error);
+    const auto relative_candidate =
+        std::filesystem::relative(canonical_candidate, canonical_root, error);
+    if (error || relative_candidate.empty() || relative_candidate == L"." ||
+        relative_candidate == L"..") {
+      return fail();
+    }
+    for (const auto& part : relative_candidate) {
+      if (part == L"..") {
+        return fail();
+      }
+    }
+    std::filesystem::create_directories(canonical_candidate.parent_path(),
+                                        error);
     if (error) {
-      if (failure_reason != nullptr) {
-        *failure_reason = "recordingInvalidPath";
-      }
-      return std::nullopt;
+      return fail();
     }
-    return canonical_parent / candidate.filename();
+    return canonical_candidate;
   } catch (const std::filesystem::filesystem_error&) {
-    if (failure_reason != nullptr) {
-      *failure_reason = "recordingInvalidPath";
-    }
-    return std::nullopt;
+    return fail();
   } catch (const std::exception&) {
-    if (failure_reason != nullptr) {
-      *failure_reason = "recordingInvalidPath";
-    }
-    return std::nullopt;
+    return fail();
   }
 }
 
@@ -316,6 +350,7 @@ int GetEncoderClsid(const WCHAR* format, CLSID* clsid) {
 bool CaptureWindowFrame(HWND hwnd,
                         int target_width,
                         int target_height,
+                        bool allow_print_window,
                         WindowFrame* frame,
                         std::string* failure_reason) {
   RECT rect{};
@@ -393,8 +428,8 @@ bool CaptureWindowFrame(HWND hwnd,
                         source_width, source_height, SRCCOPY | CAPTUREBLT);
   }
 
-  if (!copied) {
-    copied = PrintWindow(hwnd, memory_dc, PW_CLIENTONLY);
+  if (!copied && allow_print_window) {
+    copied = PrintWindow(hwnd, memory_dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT);
   }
 
   bool success = false;
@@ -596,11 +631,14 @@ class FlutterCockpitWindowRecorder {
       : hwnd_(hwnd), output_path_(std::move(output_path)) {}
 
   ~FlutterCockpitWindowRecorder() {
-    RequestStop();
-    DetachRecordingThread();
+    StopAndJoin();
   }
 
-  bool Start(std::string* failure_reason) {
+  bool StartAsync(
+      std::shared_ptr<RecordingCallbackMailbox> mailbox,
+      std::function<void(RecordingStartStatus)> on_ready,
+      std::function<void(RecordingRunResult)> on_done,
+      std::string* failure_reason) {
     RECT rect{};
     if (!GetClientRect(hwnd_, &rect)) {
       *failure_reason = "GetClientRect failed for the Flutter window.";
@@ -616,103 +654,76 @@ class FlutterCockpitWindowRecorder {
 
     state_ = std::make_shared<RecordingWorkerState>(hwnd_, output_path_, width,
                                                     height);
-    std::promise<RecordingStartStatus> ready_promise;
-    auto ready_future = ready_promise.get_future();
-    std::promise<RecordingRunResult> run_promise;
-    run_future_ = run_promise.get_future();
     run_thread_ = std::thread(
-        [state = state_, ready = std::move(ready_promise),
-         done = std::move(run_promise)]() mutable {
-          done.set_value(Run(state, std::move(ready)));
+        [state = state_, mailbox = std::move(mailbox),
+         on_ready = std::move(on_ready), on_done = std::move(on_done)]() mutable {
+          Run(state, mailbox, std::move(on_ready), std::move(on_done));
         });
-
-    if (ready_future.wait_for(kRecordingStartupTimeout) !=
-        std::future_status::ready) {
-      RequestStop();
-      if (run_future_.valid() &&
-          run_future_.wait_for(kRecordingStartupCancelTimeout) ==
-              std::future_status::ready) {
-        JoinRecordingThread();
-      } else {
-        DetachRecordingThread();
-      }
-      *failure_reason = RecordingStartupTimeoutMessage();
-      return false;
-    }
-
-    RecordingStartStatus ready = ready_future.get();
-    if (!ready.success) {
-      JoinRecordingThread();
-      *failure_reason = ready.failure_reason;
-      return false;
-    }
-
     return true;
   }
 
-  RecordingRunResult Stop() {
-    RequestStop();
-    if (!run_future_.valid()) {
-      return RecordingRunResult{
-          false, "recordingNotActive", 0,
-      };
-    }
-    if (run_future_.wait_for(kRecordingStopTimeout) !=
-        std::future_status::ready) {
-      DetachRecordingThread();
-      return RecordingRunResult{
-          false, "recordingFinalizeTimeout", 0,
-      };
-    }
-    JoinRecordingThread();
-    return run_future_.get();
-  }
-
-  const std::filesystem::path& output_path() const { return output_path_; }
-
- private:
   void RequestStop() {
     if (state_ != nullptr) {
       state_->stop_requested.store(true);
     }
   }
 
-  void JoinRecordingThread() {
-    if (run_thread_.joinable()) {
-      run_thread_.join();
+  void StopAndJoin() {
+    if (state_ != nullptr) {
+      state_->stop_requested.store(true);
+      state_->allow_print_window.store(false);
     }
+    if (!run_thread_.joinable()) {
+      return;
+    }
+    // Pump incoming inter-thread sent messages (such as WM_PRINT from
+    // PrintWindow) so joining from the UI thread cannot deadlock.
+    HANDLE thread_handle = static_cast<HANDLE>(run_thread_.native_handle());
+    while (true) {
+      const DWORD wait_result = MsgWaitForMultipleObjectsEx(
+          1, &thread_handle, INFINITE, QS_SENDMESSAGE, 0);
+      if (wait_result == WAIT_OBJECT_0 || wait_result == WAIT_FAILED) {
+        break;
+      }
+      MSG msg{};
+      PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
+    }
+    run_thread_.join();
   }
 
-  void DetachRecordingThread() {
-    if (run_thread_.joinable()) {
-      run_thread_.detach();
-    }
-  }
+  const std::filesystem::path& output_path() const { return output_path_; }
 
-  static RecordingRunResult Run(
-      std::shared_ptr<RecordingWorkerState> state,
-      std::promise<RecordingStartStatus> ready_promise) {
+ private:
+  static void Run(std::shared_ptr<RecordingWorkerState> state,
+                  std::shared_ptr<RecordingCallbackMailbox> mailbox,
+                  std::function<void(RecordingStartStatus)> on_ready,
+                  std::function<void(RecordingRunResult)> on_done) {
     HRESULT coinit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool must_uninitialize =
         SUCCEEDED(coinit) || coinit == RPC_E_CHANGED_MODE;
-    HRESULT hr = MFStartup(MF_VERSION);
-    if (FAILED(hr)) {
-      ready_promise.set_value(
-          RecordingStartStatus{false, "MFStartup failed: " + HrToString(hr)});
+    auto cleanup_com = [must_uninitialize, coinit]() {
       if (must_uninitialize && coinit != RPC_E_CHANGED_MODE) {
         CoUninitialize();
       }
-      return RecordingRunResult{false, "MFStartup failed", 0};
+    };
+
+    HRESULT hr = MFStartup(MF_VERSION);
+    if (FAILED(hr)) {
+      PostCallback(mailbox, [on_ready = std::move(on_ready), hr]() {
+        on_ready(
+            RecordingStartStatus{false, "MFStartup failed: " + HrToString(hr)});
+      });
+      cleanup_com();
+      return;
     }
 
     if (state->stop_requested.load()) {
-      ready_promise.set_value(
-          RecordingStartStatus{false, "recordingStartupCancelled"});
+      PostCallback(mailbox, [on_ready = std::move(on_ready)]() {
+        on_ready(RecordingStartStatus{false, "recordingStartupCancelled"});
+      });
       MFShutdown();
-      if (must_uninitialize && coinit != RPC_E_CHANGED_MODE) {
-        CoUninitialize();
-      }
-      return RecordingRunResult{false, "recordingStartupCancelled", 0};
+      cleanup_com();
+      return;
     }
 
     ComPtr<IMFSinkWriter> writer;
@@ -722,26 +733,27 @@ class FlutterCockpitWindowRecorder {
                            static_cast<uint32_t>(state->height), &writer,
                            &stream_index);
     if (FAILED(hr)) {
-      ready_promise.set_value(RecordingStartStatus{
-          false, "CreateVideoWriter failed: " + HrToString(hr)});
+      PostCallback(mailbox, [on_ready = std::move(on_ready), hr]() {
+        on_ready(RecordingStartStatus{
+            false, "CreateVideoWriter failed: " + HrToString(hr)});
+      });
       MFShutdown();
-      if (must_uninitialize && coinit != RPC_E_CHANGED_MODE) {
-        CoUninitialize();
-      }
-      return RecordingRunResult{false, "CreateVideoWriter failed", 0};
+      cleanup_com();
+      return;
     }
 
     if (state->stop_requested.load()) {
-      ready_promise.set_value(
-          RecordingStartStatus{false, "recordingStartupCancelled"});
+      PostCallback(mailbox, [on_ready = std::move(on_ready)]() {
+        on_ready(RecordingStartStatus{false, "recordingStartupCancelled"});
+      });
       MFShutdown();
-      if (must_uninitialize && coinit != RPC_E_CHANGED_MODE) {
-        CoUninitialize();
-      }
-      return RecordingRunResult{false, "recordingStartupCancelled", 0};
+      cleanup_com();
+      return;
     }
 
-    ready_promise.set_value(RecordingStartStatus{true, ""});
+    PostCallback(mailbox, [on_ready = std::move(on_ready)]() {
+      on_ready(RecordingStartStatus{true, ""});
+    });
 
     RecordingRunResult run_result{true, "", 0};
     int64_t frame_index = 0;
@@ -749,7 +761,8 @@ class FlutterCockpitWindowRecorder {
 
     while (!state->stop_requested.load()) {
       WindowFrame frame;
-      if (CaptureWindowFrame(state->hwnd, state->width, state->height, &frame,
+      if (CaptureWindowFrame(state->hwnd, state->width, state->height,
+                             state->allow_print_window.load(), &frame,
                              &run_result.failure_reason)) {
         hr = WriteVideoFrame(writer.Get(), stream_index, frame, frame_index++);
         if (FAILED(hr)) {
@@ -770,7 +783,8 @@ class FlutterCockpitWindowRecorder {
     WindowFrame final_frame;
     if (run_result.success &&
         CaptureWindowFrame(state->hwnd, state->width, state->height,
-                           &final_frame, nullptr)) {
+                           state->allow_print_window.load(), &final_frame,
+                           nullptr)) {
       hr = WriteVideoFrame(writer.Get(), stream_index, final_frame, frame_index++);
       if (SUCCEEDED(hr)) {
         run_result.captured_frame_count += 1;
@@ -796,16 +810,16 @@ class FlutterCockpitWindowRecorder {
     }
 
     MFShutdown();
-    if (must_uninitialize && coinit != RPC_E_CHANGED_MODE) {
-      CoUninitialize();
-    }
-    return run_result;
+    cleanup_com();
+    PostCallback(mailbox, [on_done = std::move(on_done),
+                           result = std::move(run_result)]() {
+      on_done(result);
+    });
   }
 
   HWND hwnd_;
   std::filesystem::path output_path_;
   std::shared_ptr<RecordingWorkerState> state_;
-  std::future<RecordingRunResult> run_future_;
   std::thread run_thread_;
 };
 
@@ -847,18 +861,54 @@ void FlutterCockpitPlugin::RegisterWithRegistrar(
 
 FlutterCockpitPlugin::FlutterCockpitPlugin(
     flutter::PluginRegistrarWindows* registrar)
-    : registrar_(registrar) {
+    : registrar_(registrar),
+      mailbox_(std::make_shared<RecordingCallbackMailbox>()) {
   Gdiplus::GdiplusStartupInput startup_input;
   Gdiplus::GdiplusStartup(&gdiplus_token_, &startup_input, nullptr);
+  if (registrar_ != nullptr) {
+    window_proc_id_ = registrar_->RegisterTopLevelWindowProcDelegate(
+        [this](HWND, UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
+          if (message == kRecordingCallbackMessage) {
+            DrainCallbacks();
+            return 0;
+          }
+          return std::nullopt;
+        });
+  }
 }
 
 FlutterCockpitPlugin::~FlutterCockpitPlugin() {
-  if (recording_state_ != RecordingState::Idle && active_recorder_ != nullptr) {
+  if (mailbox_ != nullptr) {
+    std::lock_guard<std::mutex> lock(mailbox_->mutex);
+    mailbox_->destroyed = true;
+    mailbox_->target_hwnd = nullptr;
+    mailbox_->tasks.clear();
+  }
+  if (registrar_ != nullptr && window_proc_id_ != -1) {
+    registrar_->UnregisterTopLevelWindowProcDelegate(window_proc_id_);
+    window_proc_id_ = -1;
+  }
+  pending_start_result_.reset();
+  pending_stop_result_.reset();
+  if (active_recorder_ != nullptr) {
     recording_state_ = RecordingState::Stopping;
-    active_recorder_->Stop();
+    active_recorder_->StopAndJoin();
+    active_recorder_.reset();
+    recording_state_ = RecordingState::Idle;
   }
   if (gdiplus_token_ != 0) {
     Gdiplus::GdiplusShutdown(gdiplus_token_);
+  }
+}
+
+void FlutterCockpitPlugin::DrainCallbacks() {
+  std::vector<std::function<void()>> tasks;
+  {
+    std::lock_guard<std::mutex> lock(mailbox_->mutex);
+    tasks.swap(mailbox_->tasks);
+  }
+  for (auto& task : tasks) {
+    task();
   }
 }
 
@@ -885,6 +935,10 @@ void FlutterCockpitPlugin::HandleRecordingMethodCall(
   }
   if (method_call.method_name() == "startRecording") {
     StartRecording(method_call, std::move(result));
+    return;
+  }
+  if (method_call.method_name() == "cancelRecordingStart") {
+    result->Success(EncodableValue(false));
     return;
   }
   if (method_call.method_name() == "stopRecording") {
@@ -915,7 +969,15 @@ void FlutterCockpitPlugin::HandleViewportMethodCall(
 
 HWND FlutterCockpitPlugin::ActiveWindowHandle() const {
   auto* view = registrar_ == nullptr ? nullptr : registrar_->GetView();
-  return view == nullptr ? nullptr : view->GetNativeWindow();
+  if (view == nullptr) {
+    return nullptr;
+  }
+  HWND hwnd = view->GetNativeWindow();
+  if (hwnd == nullptr) {
+    return nullptr;
+  }
+  HWND root = GetAncestor(hwnd, GA_ROOT);
+  return root != nullptr ? root : hwnd;
 }
 
 void FlutterCockpitPlugin::QueryNativeCaptureAvailability(
@@ -934,7 +996,7 @@ void FlutterCockpitPlugin::CaptureAcceptanceScreenshot(
 
   WindowFrame frame;
   std::string failure_reason;
-  if (!CaptureWindowFrame(hwnd, 0, 0, &frame, &failure_reason)) {
+  if (!CaptureWindowFrame(hwnd, 0, 0, true, &frame, &failure_reason)) {
     result->Error("captureFailed", failure_reason);
     return;
   }
@@ -960,13 +1022,19 @@ void FlutterCockpitPlugin::ResizeViewport(
   }
   const auto width = GetIntArgument(method_call.arguments(), "width");
   const auto height = GetIntArgument(method_call.arguments(), "height");
-  if (!width.has_value() || !height.has_value()) {
+  if (!width.has_value() || !height.has_value() || *width <= 0 ||
+      *height <= 0) {
     result->Error("invalidViewport",
-                  "Viewport width and height must be integers.");
+                  "Viewport width and height must be positive integers.");
     return;
   }
 
   const UINT dpi = GetDpiForWindow(hwnd);
+  if (dpi == 0) {
+    result->Error("viewportResizeFailed",
+                  "Unable to query DPI for the Flutter window.");
+    return;
+  }
   const double scale = static_cast<double>(dpi) / 96.0;
   RECT bounds = {0, 0, static_cast<LONG>(std::lround(*width * scale)),
                  static_cast<LONG>(std::lround(*height * scale))};
@@ -1026,6 +1094,10 @@ void FlutterCockpitPlugin::StartRecording(
 
   recording_state_ = RecordingState::Starting;
   session_token_ += 1;
+  const uint64_t token = session_token_;
+  has_finished_result_ = false;
+  finished_success_ = false;
+  finished_failure_reason_.clear();
 
   HWND hwnd = ActiveWindowHandle();
   if (hwnd == nullptr) {
@@ -1054,22 +1126,62 @@ void FlutterCockpitPlugin::StartRecording(
     return;
   }
 
+  {
+    std::lock_guard<std::mutex> lock(mailbox_->mutex);
+    mailbox_->target_hwnd = hwnd;
+  }
+
   auto recorder =
       std::make_unique<FlutterCockpitWindowRecorder>(hwnd, *output_path);
   std::string failure_reason;
-  if (!recorder->Start(&failure_reason)) {
+  if (!recorder->StartAsync(
+          mailbox_,
+          [this, token](RecordingStartStatus status) {
+            if (token != session_token_ ||
+                recording_state_ != RecordingState::Starting) {
+              return;
+            }
+            auto start_result = std::move(pending_start_result_);
+            if (!status.success) {
+              active_recorder_.reset();
+              recording_state_ = RecordingState::Idle;
+              if (start_result != nullptr) {
+                start_result->Error("recordingStartFailed",
+                                    status.failure_reason);
+              }
+              return;
+            }
+            recording_started_at_ = std::chrono::steady_clock::now();
+            recording_state_ = RecordingState::Recording;
+            if (start_result != nullptr) {
+              EncodableMap payload;
+              payload[EncodableValue("state")] = EncodableValue("recording");
+              start_result->Success(EncodableValue(payload));
+            }
+          },
+          [this, token](RecordingRunResult run_result) {
+            if (token != session_token_) {
+              return;
+            }
+            if (recording_state_ == RecordingState::Stopping) {
+              CompleteStopRecording(run_result.success,
+                                    run_result.failure_reason);
+              return;
+            }
+            if (recording_state_ == RecordingState::Recording) {
+              has_finished_result_ = true;
+              finished_success_ = run_result.success;
+              finished_failure_reason_ = run_result.failure_reason;
+            }
+          },
+          &failure_reason)) {
     recording_state_ = RecordingState::Idle;
     result->Error("recordingStartFailed", failure_reason);
     return;
   }
 
+  pending_start_result_ = std::move(result);
   active_recorder_ = std::move(recorder);
-  recording_started_at_ = std::chrono::steady_clock::now();
-  recording_state_ = RecordingState::Recording;
-
-  EncodableMap payload;
-  payload[EncodableValue("state")] = EncodableValue("recording");
-  result->Success(EncodableValue(payload));
 }
 
 void FlutterCockpitPlugin::StopRecording(
@@ -1089,35 +1201,50 @@ void FlutterCockpitPlugin::StopRecording(
     return;
   }
 
+  recording_state_ = RecordingState::Stopping;
+  pending_stop_result_ = std::move(result);
+  if (has_finished_result_) {
+    CompleteStopRecording(finished_success_, finished_failure_reason_);
+    return;
+  }
+  active_recorder_->RequestStop();
+}
+
+void FlutterCockpitPlugin::CompleteStopRecording(
+    bool success,
+    const std::string& failure_reason) {
+  auto result = std::move(pending_stop_result_);
   const auto duration_ms = static_cast<int64_t>(
       std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now() - recording_started_at_)
           .count());
 
-  recording_state_ = RecordingState::Stopping;
-  const uint64_t token = session_token_;
-  RecordingRunResult stop_result = active_recorder_->Stop();
   std::string source_file_path;
-  if (!WideToUtf8(active_recorder_->output_path().wstring(), &source_file_path)) {
+  bool path_ok = true;
+  if (active_recorder_ != nullptr) {
+    path_ok =
+        WideToUtf8(active_recorder_->output_path().wstring(), &source_file_path);
+    active_recorder_->StopAndJoin();
     active_recorder_.reset();
-    recording_state_ = RecordingState::Idle;
+  }
+  has_finished_result_ = false;
+  finished_success_ = false;
+  finished_failure_reason_.clear();
+  recording_state_ = RecordingState::Idle;
+
+  if (result == nullptr) {
+    return;
+  }
+  if (!path_ok) {
     result->Error("recordingPathConversionFailed",
                   "Unable to convert the recording output path to UTF-8.");
     return;
   }
-  active_recorder_.reset();
-  recording_state_ = RecordingState::Idle;
-
-  if (token != session_token_) {
-    result->Error("recordingStaleSession", "The recording session was superseded.");
-    return;
-  }
 
   EncodableMap payload;
-  if (!stop_result.success) {
+  if (!success) {
     payload[EncodableValue("state")] = EncodableValue("failed");
-    payload[EncodableValue("failureReason")] =
-        EncodableValue(stop_result.failure_reason);
+    payload[EncodableValue("failureReason")] = EncodableValue(failure_reason);
     result->Success(EncodableValue(payload));
     return;
   }

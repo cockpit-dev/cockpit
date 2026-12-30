@@ -10,6 +10,7 @@ import android.content.pm.ApplicationInfo;
 import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.util.Base64;
 import android.util.Xml;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
@@ -24,6 +25,7 @@ import org.xmlpull.v1.XmlSerializer;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -68,13 +70,29 @@ public final class CockpitDriverTest {
         Bundle arguments = InstrumentationRegistry.getArguments();
         int maxDepth = boundedInteger(arguments.getString("maxDepth"), 16, 1, 64);
         int maxNodes = boundedInteger(arguments.getString("maxNodes"), 2000, 1, 10000);
-        List<AccessibilityNodeInfo> roots = roots(automation);
-        File output = new File(instrumentation.getTargetContext().getFilesDir(), "window.xml");
+        File filesDir = instrumentation.getTargetContext().getFilesDir();
+        File output = resolveOutputFile(filesDir, arguments.getString("outputFile"));
+        File tempOutput = File.createTempFile("window-", ".tmp", filesDir);
         int count;
-        try (OutputStream stream = new FileOutputStream(output, false)) {
-            count = writeHierarchy(stream, roots, maxDepth, maxNodes);
+        List<AccessibilityNodeInfo> roots = roots(automation);
+        try {
+            try (OutputStream stream = new FileOutputStream(tempOutput, false)) {
+                count = writeHierarchy(stream, roots, maxDepth, maxNodes);
+            }
+            assertTrue("No accessible UI roots were returned", count > 0);
+            if (!tempOutput.renameTo(output)) {
+                throw new IllegalStateException("Failed to move UI tree output to " + output.getName());
+            }
+        } finally {
+            recycleAll(roots);
+            if (tempOutput.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tempOutput.delete();
+            }
         }
-        assertTrue("No accessible UI roots were returned", count > 0);
+        Bundle result = new Bundle();
+        result.putString("outputFile", output.getName());
+        instrumentation.sendStatus(0, result);
     }
 
     @Test
@@ -109,36 +127,43 @@ public final class CockpitDriverTest {
         String projectionLabel = applicationLabel;
         do {
             List<AccessibilityNodeInfo> roots = roots(automation);
-            if (projectionLabel == null) {
-                projectionLabel = mediaProjectionAppLabel(roots);
-            }
-            AccessibilityNodeInfo match = findBestMatch(
-                    roots,
-                    dismiss ? DISMISS_DIALOG_IDS : ACCEPT_DIALOG_IDS,
-                    dismiss ? DISMISS_DIALOG_TEXT : ACCEPT_DIALOG_TEXT,
-                    false
-            );
-            if (match != null && click(match)) {
-                handled = true;
-                SystemClock.sleep(SYSTEM_DIALOG_STEP_DELAY_MILLIS);
-                continue;
-            }
-
-            if (!dismiss) {
-                AccessibilityNodeInfo app = findMediaProjectionApp(roots, projectionLabel);
-                if (app != null && click(app)) {
+            List<AccessibilityNodeInfo> ownedChildren = new ArrayList<>();
+            try {
+                List<AccessibilityNodeInfo> allNodes = collectAllNodes(roots, ownedChildren, 10000);
+                if (projectionLabel == null) {
+                    projectionLabel = mediaProjectionAppLabel(allNodes);
+                }
+                AccessibilityNodeInfo match = findBestMatch(
+                        allNodes,
+                        dismiss ? DISMISS_DIALOG_IDS : ACCEPT_DIALOG_IDS,
+                        dismiss ? DISMISS_DIALOG_TEXT : ACCEPT_DIALOG_TEXT,
+                        false
+                );
+                if (match != null && click(match)) {
                     handled = true;
                     SystemClock.sleep(SYSTEM_DIALOG_STEP_DELAY_MILLIS);
                     continue;
                 }
-            } else if (isSystemOverlay(roots)) {
-                // A system chooser may not expose a Cancel button. Back is the
-                // safe neutral action for an incidental blocker.
-                if (automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) {
-                    handled = true;
+
+                if (!dismiss) {
+                    AccessibilityNodeInfo app = findMediaProjectionApp(allNodes, projectionLabel);
+                    if (app != null && click(app)) {
+                        handled = true;
+                        SystemClock.sleep(SYSTEM_DIALOG_STEP_DELAY_MILLIS);
+                        continue;
+                    }
+                } else if (isSystemOverlay(roots)) {
+                    // A system chooser may not expose a Cancel button. Back is the
+                    // safe neutral action for an incidental blocker.
+                    if (automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) {
+                        handled = true;
+                    }
                 }
+                break;
+            } finally {
+                recycleAll(ownedChildren);
+                recycleAll(roots);
             }
-            break;
         } while (SystemClock.elapsedRealtime() < deadline);
         return handled;
     }
@@ -161,15 +186,11 @@ public final class CockpitDriverTest {
     }
 
     private static AccessibilityNodeInfo findMediaProjectionApp(
-            List<AccessibilityNodeInfo> roots,
+            List<AccessibilityNodeInfo> nodes,
             String label
     ) {
         if (label == null || label.isEmpty()) {
             return null;
-        }
-        List<AccessibilityNodeInfo> nodes = new ArrayList<>();
-        for (AccessibilityNodeInfo root : roots) {
-            collectNodes(root, nodes, 10000);
         }
         for (AccessibilityNodeInfo node : nodes) {
             if (!node.isVisibleToUser() || !node.isEnabled() || !isSystemNode(node)) {
@@ -183,11 +204,7 @@ public final class CockpitDriverTest {
         return null;
     }
 
-    private static String mediaProjectionAppLabel(List<AccessibilityNodeInfo> roots) {
-        List<AccessibilityNodeInfo> nodes = new ArrayList<>();
-        for (AccessibilityNodeInfo root : roots) {
-            collectNodes(root, nodes, 10000);
-        }
+    private static String mediaProjectionAppLabel(List<AccessibilityNodeInfo> nodes) {
         for (AccessibilityNodeInfo node : nodes) {
             CharSequence text = node.getText();
             if (text == null) {
@@ -218,14 +235,70 @@ public final class CockpitDriverTest {
         UiAutomation automation = configuredAutomation(instrumentation);
         String text = InstrumentationRegistry.getArguments().getString("text", "").trim();
         assertTrue("Notification text is required", !text.isEmpty());
-        AccessibilityNodeInfo match = waitForMatch(
+        boolean clicked = waitAndClickMatch(
                 automation,
                 new String[0],
                 new String[]{text},
                 true,
                 3000
         );
-        assertTrue("No matching Android notification was available", match != null && click(match));
+        assertTrue("No matching Android notification was available", clicked);
+    }
+
+    @Test
+    public void setText() throws Exception {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        UiAutomation automation = configuredAutomation(instrumentation);
+        Bundle arguments = InstrumentationRegistry.getArguments();
+        String textBase64 = arguments.getString("textBase64");
+        assertTrue("textBase64 argument is required", textBase64 != null);
+        String decodedText = new String(
+                Base64.decode(textBase64, Base64.DEFAULT),
+                StandardCharsets.UTF_8
+        );
+        String resourceId = arguments.getString("resourceId", "").trim();
+        String targetText = arguments.getString("text", "").trim();
+        String contentDesc = arguments.getString("contentDesc", "").trim();
+
+        boolean applied = false;
+        AccessibilityNodeInfo focused = null;
+        List<AccessibilityNodeInfo> roots = null;
+        List<AccessibilityNodeInfo> ownedChildren = null;
+        try {
+            AccessibilityNodeInfo target = null;
+            if (resourceId.isEmpty() && targetText.isEmpty() && contentDesc.isEmpty()) {
+                focused = automation.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                if (focused != null && focused.isEnabled()) {
+                    target = focused;
+                }
+            }
+            if (target == null) {
+                roots = roots(automation);
+                ownedChildren = new ArrayList<>();
+                List<AccessibilityNodeInfo> allNodes = collectAllNodes(roots, ownedChildren, 10000);
+                target = findTextTarget(allNodes, resourceId, targetText, contentDesc);
+            }
+            if (target != null) {
+                Bundle actionArgs = new Bundle();
+                actionArgs.putCharSequence(
+                        AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        decodedText
+                );
+                applied = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, actionArgs);
+            }
+        } finally {
+            recycleQuietly(focused);
+            if (ownedChildren != null) {
+                recycleAll(ownedChildren);
+            }
+            if (roots != null) {
+                recycleAll(roots);
+            }
+        }
+        assertTrue("No editable Android node accepted ACTION_SET_TEXT", applied);
+        Bundle result = new Bundle();
+        result.putString("cockpitHandled", "true");
+        instrumentation.sendStatus(0, result);
     }
 
     private static UiAutomation configuredAutomation(Instrumentation instrumentation) throws Exception {
@@ -257,15 +330,11 @@ public final class CockpitDriverTest {
     }
 
     private static AccessibilityNodeInfo findBestMatch(
-            List<AccessibilityNodeInfo> roots,
+            List<AccessibilityNodeInfo> nodes,
             String[] resourceIds,
             String[] texts,
             boolean containsText
     ) {
-        List<AccessibilityNodeInfo> nodes = new ArrayList<>();
-        for (AccessibilityNodeInfo root : roots) {
-            collectNodes(root, nodes, 10000);
-        }
         for (String resourceId : resourceIds) {
             for (AccessibilityNodeInfo node : nodes) {
                 if (node.isVisibleToUser()
@@ -289,7 +358,40 @@ public final class CockpitDriverTest {
         return null;
     }
 
-    private static AccessibilityNodeInfo waitForMatch(
+    private static AccessibilityNodeInfo findTextTarget(
+            List<AccessibilityNodeInfo> nodes,
+            String resourceId,
+            String text,
+            String contentDesc
+    ) {
+        boolean hasSelector = !resourceId.isEmpty() || !text.isEmpty() || !contentDesc.isEmpty();
+        if (hasSelector) {
+            for (AccessibilityNodeInfo node : nodes) {
+                if (!node.isVisibleToUser() || !node.isEnabled()) {
+                    continue;
+                }
+                if (!resourceId.isEmpty() && resourceId.equals(node.getViewIdResourceName())) {
+                    return node;
+                }
+                if (!text.isEmpty() && matches(node.getText(), text, false)) {
+                    return node;
+                }
+                if (!contentDesc.isEmpty()
+                        && matches(node.getContentDescription(), contentDesc, false)) {
+                    return node;
+                }
+            }
+            return null;
+        }
+        for (AccessibilityNodeInfo node : nodes) {
+            if (node.isVisibleToUser() && node.isEnabled() && node.isFocused() && node.isEditable()) {
+                return node;
+            }
+        }
+        return null;
+    }
+
+    private static boolean waitAndClickMatch(
             UiAutomation automation,
             String[] resourceIds,
             String[] texts,
@@ -298,33 +400,56 @@ public final class CockpitDriverTest {
     ) {
         long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
         do {
-            AccessibilityNodeInfo match = findBestMatch(
-                    roots(automation),
-                    resourceIds,
-                    texts,
-                    containsText
-            );
-            if (match != null) {
-                return match;
+            List<AccessibilityNodeInfo> roots = roots(automation);
+            List<AccessibilityNodeInfo> ownedChildren = new ArrayList<>();
+            try {
+                List<AccessibilityNodeInfo> allNodes = collectAllNodes(roots, ownedChildren, 10000);
+                AccessibilityNodeInfo match = findBestMatch(
+                        allNodes,
+                        resourceIds,
+                        texts,
+                        containsText
+                );
+                if (match != null) {
+                    return click(match);
+                }
+            } finally {
+                recycleAll(ownedChildren);
+                recycleAll(roots);
             }
             SystemClock.sleep(100);
         } while (SystemClock.elapsedRealtime() < deadline);
-        return null;
+        return false;
     }
 
-    private static void collectNodes(
-            AccessibilityNodeInfo node,
-            List<AccessibilityNodeInfo> nodes,
+    private static List<AccessibilityNodeInfo> collectAllNodes(
+            List<AccessibilityNodeInfo> roots,
+            List<AccessibilityNodeInfo> ownedChildren,
             int maximum
     ) {
-        if (nodes.size() >= maximum) {
-            return;
+        List<AccessibilityNodeInfo> allNodes = new ArrayList<>();
+        for (AccessibilityNodeInfo root : roots) {
+            if (allNodes.size() >= maximum) {
+                break;
+            }
+            allNodes.add(root);
+            collectChildren(root, allNodes, ownedChildren, maximum);
         }
-        nodes.add(node);
-        for (int index = 0; index < node.getChildCount() && nodes.size() < maximum; index++) {
+        return allNodes;
+    }
+
+    private static void collectChildren(
+            AccessibilityNodeInfo node,
+            List<AccessibilityNodeInfo> allNodes,
+            List<AccessibilityNodeInfo> ownedChildren,
+            int maximum
+    ) {
+        for (int index = 0; index < node.getChildCount() && allNodes.size() < maximum; index++) {
             AccessibilityNodeInfo child = node.getChild(index);
             if (child != null) {
-                collectNodes(child, nodes, maximum);
+                ownedChildren.add(child);
+                allNodes.add(child);
+                collectChildren(child, allNodes, ownedChildren, maximum);
             }
         }
     }
@@ -352,16 +477,58 @@ public final class CockpitDriverTest {
     }
 
     private static boolean click(AccessibilityNodeInfo node) {
-        AccessibilityNodeInfo candidate = node;
-        while (candidate != null) {
-            if (candidate.isEnabled()
-                    && candidate.isClickable()
-                    && candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        if (node.isEnabled()
+                && node.isClickable()
+                && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true;
+        }
+        AccessibilityNodeInfo current = node.getParent();
+        while (current != null) {
+            if (current.isEnabled()
+                    && current.isClickable()
+                    && current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                recycleQuietly(current);
                 return true;
             }
-            candidate = candidate.getParent();
+            AccessibilityNodeInfo next = current.getParent();
+            recycleQuietly(current);
+            current = next;
         }
         return node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+    }
+
+    private static File resolveOutputFile(File filesDir, String outputFileArg) {
+        String name = outputFileArg == null ? "" : outputFileArg.trim();
+        if (name.isEmpty()) {
+            return new File(filesDir, "window.xml");
+        }
+        if (name.equals(".")
+                || name.equals("..")
+                || name.indexOf('/') >= 0
+                || name.indexOf('\\') >= 0
+                || name.indexOf(':') >= 0
+                || name.indexOf('\0') >= 0
+                || !new File(name).getName().equals(name)) {
+            throw new IllegalArgumentException("Invalid outputFile argument: " + name);
+        }
+        return new File(filesDir, name);
+    }
+
+    private static void recycleAll(List<AccessibilityNodeInfo> nodes) {
+        for (AccessibilityNodeInfo node : nodes) {
+            recycleQuietly(node);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void recycleQuietly(AccessibilityNodeInfo node) {
+        if (node != null) {
+            try {
+                node.recycle();
+            } catch (IllegalStateException ignored) {
+                // Already recycled by the framework.
+            }
+        }
     }
 
     private static int writeHierarchy(
@@ -429,7 +596,11 @@ public final class CockpitDriverTest {
                 }
                 AccessibilityNodeInfo child = node.getChild(childIndex);
                 if (child != null) {
-                    writeNode(serializer, child, childIndex, depth + 1, maxDepth, budget);
+                    try {
+                        writeNode(serializer, child, childIndex, depth + 1, maxDepth, budget);
+                    } finally {
+                        recycleQuietly(child);
+                    }
                 }
             }
         }

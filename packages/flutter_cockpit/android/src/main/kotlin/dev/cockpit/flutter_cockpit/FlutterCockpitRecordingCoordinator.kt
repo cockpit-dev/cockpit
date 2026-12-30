@@ -64,6 +64,7 @@ internal class FlutterCockpitRecordingCoordinator(
     private var pendingStartResult: MethodChannel.Result? = null
     private var pendingStartRequest: PendingStartRequest? = null
     private var pendingStopResult: MethodChannel.Result? = null
+    private val cancelledRequestCodes = mutableSetOf<Int>()
 
     fun attachActivity(binding: ActivityPluginBinding) {
         if (activityBinding !== binding) {
@@ -165,18 +166,21 @@ internal class FlutterCockpitRecordingCoordinator(
         }
 
         val token = NEXT_SESSION_TOKEN.incrementAndGet()
+        val requestCode = REQUEST_CODE_BASE + (token % REQUEST_CODE_SPAN).toInt()
+        cancelledRequestCodes.remove(requestCode)
         state = RecordingState.Starting
         currentSessionToken = token
         pendingStartRequest =
             PendingStartRequest(
                 token = token,
+                requestCode = requestCode,
                 relativePath = relativePath,
             )
         pendingStartResult = result
 
         try {
             val consentIntent = projectionManager.createScreenCaptureIntent()
-            currentActivity.startActivityForResult(consentIntent, REQUEST_CODE)
+            currentActivity.startActivityForResult(consentIntent, requestCode)
         } catch (error: Exception) {
             completeStartFailure(
                 token = token,
@@ -219,10 +223,14 @@ internal class FlutterCockpitRecordingCoordinator(
         }
 
         val startResult = pendingStartResult
+        val cancelledRequestCode = pendingStartRequest?.requestCode
         pendingStartResult = null
         pendingStartRequest = null
         currentSessionToken = null
         state = RecordingState.Idle
+        if (cancelledRequestCode != null) {
+            recordCancelledRequestCode(cancelledRequestCode)
+        }
         FlutterCockpitRecordingService.cancelPendingStart(token)
         startResult?.error(
             "recordingCancelled",
@@ -233,15 +241,20 @@ internal class FlutterCockpitRecordingCoordinator(
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?): Boolean {
-        if (requestCode != REQUEST_CODE) {
-            return false
+        if (cancelledRequestCodes.remove(requestCode)) {
+            return true
         }
 
         val startRequest = pendingStartRequest
         val startResult = pendingStartResult
         val token = currentSessionToken
-        if (startRequest == null || startResult == null || token == null || token != startRequest.token) {
-            return true
+        if (startRequest == null ||
+            startResult == null ||
+            token == null ||
+            token != startRequest.token ||
+            requestCode != startRequest.requestCode
+        ) {
+            return false
         }
         if (state != RecordingState.Starting || startRequest.consentResultHandled) {
             return true
@@ -411,10 +424,14 @@ internal class FlutterCockpitRecordingCoordinator(
 
         if (state == RecordingState.Starting) {
             val result = pendingStartResult
+            val cancelledRequestCode = pendingStartRequest?.requestCode
             pendingStartResult = null
             pendingStartRequest = null
             currentSessionToken = null
             state = RecordingState.Idle
+            if (cancelledRequestCode != null) {
+                recordCancelledRequestCode(cancelledRequestCode)
+            }
             FlutterCockpitRecordingService.cancelPendingStart(token)
             result?.error("recordingDetached", "Recording detached before it started.", null)
             return
@@ -453,14 +470,30 @@ internal class FlutterCockpitRecordingCoordinator(
         }
     }
 
+    private fun recordCancelledRequestCode(requestCode: Int) {
+        if (cancelledRequestCodes.size >= MAX_CANCELLED_REQUEST_CODES &&
+            !cancelledRequestCodes.contains(requestCode)
+        ) {
+            val iterator = cancelledRequestCodes.iterator()
+            if (iterator.hasNext()) {
+                iterator.next()
+                iterator.remove()
+            }
+        }
+        cancelledRequestCodes.add(requestCode)
+    }
+
     private data class PendingStartRequest(
         val token: Long,
+        val requestCode: Int,
         val relativePath: String,
         var consentResultHandled: Boolean = false,
     )
 
     private companion object {
-        const val REQUEST_CODE = 8493
+        const val REQUEST_CODE_BASE = 8493
+        const val REQUEST_CODE_SPAN = 1000
+        const val MAX_CANCELLED_REQUEST_CODES = 64
         val NEXT_SESSION_TOKEN = AtomicLong()
     }
 }

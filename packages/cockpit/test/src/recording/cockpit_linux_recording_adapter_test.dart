@@ -93,6 +93,10 @@ done
       expect(log, contains('-f x11grab'));
       expect(log, contains('-video_size 1440x900'));
       expect(log, contains('-i :99+0,0'));
+      expect(
+        log,
+        contains('-vf scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p'),
+      );
     },
   );
 

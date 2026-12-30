@@ -814,6 +814,8 @@ final class CockpitSystemTestAutomationAdapter
     Map<String, String> sourcePaths = const <String, String>{};
     int startX;
     int startY;
+    int viewportLeft;
+    int viewportTop;
     int viewportWidth;
     int viewportHeight;
     if (locator != null) {
@@ -829,6 +831,8 @@ final class CockpitSystemTestAutomationAdapter
       }
       startX = point.x!;
       startY = point.y!;
+      viewportLeft = point.viewportLeft;
+      viewportTop = point.viewportTop;
       viewportWidth = point.viewportWidth!;
       viewportHeight = point.viewportHeight!;
       resolution = point.resolution;
@@ -836,14 +840,22 @@ final class CockpitSystemTestAutomationAdapter
       sourcePaths = point.artifactSourcePaths;
     } else {
       final snapshot = await _readSnapshot(deadline);
+      viewportLeft = snapshot.viewportLeft;
+      viewportTop = snapshot.viewportTop;
       viewportWidth = snapshot.viewportWidth;
       viewportHeight = snapshot.viewportHeight;
-      startX = (viewportWidth / 2).round();
-      startY = (viewportHeight / 2).round();
+      startX = viewportLeft + (viewportWidth / 2).round();
+      startY = viewportTop + (viewportHeight / 2).round();
     }
     final delta = _gestureDelta(command, viewportWidth, viewportHeight);
-    final endX = (startX + delta.$1).round().clamp(0, viewportWidth - 1);
-    final endY = (startY + delta.$2).round().clamp(0, viewportHeight - 1);
+    final endX = (startX + delta.$1).round().clamp(
+      viewportLeft,
+      viewportLeft + viewportWidth - 1,
+    );
+    final endY = (startY + delta.$2).round().clamp(
+      viewportTop,
+      viewportTop + viewportHeight - 1,
+    );
     final result =
         await _runAction(CockpitSystemControlAction.drag, <String, Object?>{
           'startX': startX,
@@ -904,9 +916,11 @@ final class CockpitSystemTestAutomationAdapter
       final viewportHeight = point.viewportHeight;
       if (viewportWidth == null || viewportHeight == null) break;
       final upward = command.parameters['reverse'] == true;
-      final x = (viewportWidth * 0.5).round();
-      final startY = (viewportHeight * (upward ? 0.3 : 0.75)).round();
-      final endY = (viewportHeight * (upward ? 0.75 : 0.3)).round();
+      final x = point.viewportLeft + (viewportWidth * 0.5).round();
+      final startY =
+          point.viewportTop + (viewportHeight * (upward ? 0.3 : 0.75)).round();
+      final endY =
+          point.viewportTop + (viewportHeight * (upward ? 0.75 : 0.3)).round();
       final result =
           await _runAction(CockpitSystemControlAction.drag, <String, Object?>{
             'startX': x,
@@ -1223,10 +1237,10 @@ final class CockpitSystemTestAutomationAdapter
         );
       }
       crop = CockpitVisualCrop(
-        left: bounds.left / ui.viewportWidth,
-        top: bounds.top / ui.viewportHeight,
-        right: bounds.right / ui.viewportWidth,
-        bottom: bounds.bottom / ui.viewportHeight,
+        left: (bounds.left - ui.viewportLeft) / ui.viewportWidth,
+        top: (bounds.top - ui.viewportTop) / ui.viewportHeight,
+        right: (bounds.right - ui.viewportLeft) / ui.viewportWidth,
+        bottom: (bounds.bottom - ui.viewportTop) / ui.viewportHeight,
       );
     }
     final captured = await _captureScreenshot(
@@ -1383,7 +1397,8 @@ final class CockpitSystemTestAutomationAdapter
   ) async {
     final snapshot = await _readSnapshot(_deadline(command));
     final digest = sha256.convert(utf8.encode(snapshot.raw)).toString();
-    final path = 'snapshots/native-${digest.substring(0, 16)}.xml';
+    final extension = snapshot.raw.trimLeft().startsWith('{') ? 'json' : 'xml';
+    final path = 'snapshots/native-${digest.substring(0, 16)}.$extension';
     final artifact = CockpitArtifactRef(
       role: 'nativeUiTree',
       relativePath: path,
@@ -1400,6 +1415,8 @@ final class CockpitSystemTestAutomationAdapter
           'adapter': _flutterAwareNative ? 'flutterAwareNative' : 'native',
           'nodeCount': snapshot.nodes.length,
           'viewport': <String, Object?>{
+            if (snapshot.viewportLeft != 0) 'left': snapshot.viewportLeft,
+            if (snapshot.viewportTop != 0) 'top': snapshot.viewportTop,
             'width': snapshot.viewportWidth,
             'height': snapshot.viewportHeight,
           },
@@ -1483,30 +1500,26 @@ final class CockpitSystemTestAutomationAdapter
           match.templateSourcePath,
         );
         if (!match.matched) continue;
-        var x = match.x + match.width ~/ 2;
-        var y = match.y + match.height ~/ 2;
-        var viewportWidth = match.screenshotWidth;
-        var viewportHeight = match.screenshotHeight;
-        if (_isIos) {
-          snapshot ??= await _readSnapshot(deadline);
-          x = _scaleCoordinate(
-            x,
-            sourceExtent: match.screenshotWidth,
-            targetExtent: snapshot.viewportWidth,
-          );
-          y = _scaleCoordinate(
-            y,
-            sourceExtent: match.screenshotHeight,
-            targetExtent: snapshot.viewportHeight,
-          );
-          viewportWidth = snapshot.viewportWidth;
-          viewportHeight = snapshot.viewportHeight;
-        }
+        snapshot ??= await _readSnapshot(deadline);
+        final x = _scaleCoordinate(
+          match.x + match.width ~/ 2,
+          sourceExtent: match.screenshotWidth,
+          targetExtent: snapshot.viewportWidth,
+          targetOrigin: snapshot.viewportLeft,
+        );
+        final y = _scaleCoordinate(
+          match.y + match.height ~/ 2,
+          sourceExtent: match.screenshotHeight,
+          targetExtent: snapshot.viewportHeight,
+          targetOrigin: snapshot.viewportTop,
+        );
         return _ResolvedPoint(
           x: x,
           y: y,
-          viewportWidth: viewportWidth,
-          viewportHeight: viewportHeight,
+          viewportLeft: snapshot.viewportLeft,
+          viewportTop: snapshot.viewportTop,
+          viewportWidth: snapshot.viewportWidth,
+          viewportHeight: snapshot.viewportHeight,
           resolution: CockpitLocatorResolution(
             matchedKind: CockpitLocatorKind.visual,
             matchedValue: candidate.visual!,
@@ -1557,6 +1570,8 @@ final class CockpitSystemTestAutomationAdapter
       return _ResolvedPoint(
         x: x,
         y: y,
+        viewportLeft: snapshot.viewportLeft,
+        viewportTop: snapshot.viewportTop,
         viewportWidth: snapshot.viewportWidth,
         viewportHeight: snapshot.viewportHeight,
         surfaceFingerprint: _isIos ? _surfaceFingerprint(snapshot) : null,
@@ -1612,6 +1627,8 @@ final class CockpitSystemTestAutomationAdapter
           return _ResolvedPoint(
             x: x,
             y: y,
+            viewportLeft: sessionSnapshot.viewportLeft,
+            viewportTop: sessionSnapshot.viewportTop,
             viewportWidth: sessionSnapshot.viewportWidth,
             viewportHeight: sessionSnapshot.viewportHeight,
             surfaceFingerprint: _isIos
@@ -1769,6 +1786,8 @@ final class CockpitSystemTestAutomationAdapter
             return _ResolvedPoint(
               x: (x + width / 2).round(),
               y: (y + height / 2).round(),
+              viewportLeft: snapshot.viewportLeft,
+              viewportTop: snapshot.viewportTop,
               viewportWidth: snapshot.viewportWidth,
               viewportHeight: snapshot.viewportHeight,
               surfaceFingerprint: _isIos ? _surfaceFingerprint(snapshot) : null,
@@ -1821,6 +1840,8 @@ final class CockpitSystemTestAutomationAdapter
         return _ResolvedPoint(
           x: x,
           y: y,
+          viewportLeft: refreshed.viewportLeft,
+          viewportTop: refreshed.viewportTop,
           viewportWidth: refreshed.viewportWidth,
           viewportHeight: refreshed.viewportHeight,
           surfaceFingerprint: _isIos ? _surfaceFingerprint(refreshed) : null,
@@ -1963,7 +1984,9 @@ final class CockpitSystemTestAutomationAdapter
     int value, {
     required int sourceExtent,
     required int targetExtent,
+    int targetOrigin = 0,
   }) =>
+      targetOrigin +
       (value * targetExtent / sourceExtent).round().clamp(0, targetExtent - 1);
 
   bool _requiresStablePoint(_ResolvedPoint point) =>
@@ -2230,6 +2253,8 @@ final class _ResolvedPoint {
   _ResolvedPoint({
     required this.x,
     required this.y,
+    this.viewportLeft = 0,
+    this.viewportTop = 0,
     required this.viewportWidth,
     required this.viewportHeight,
     this.surfaceFingerprint,
@@ -2257,6 +2282,8 @@ final class _ResolvedPoint {
        ),
        x = null,
        y = null,
+       viewportLeft = 0,
+       viewportTop = 0,
        nativePath = null,
        treePath = null,
        textLength = null,
@@ -2265,6 +2292,8 @@ final class _ResolvedPoint {
 
   final int? x;
   final int? y;
+  final int viewportLeft;
+  final int viewportTop;
   final int? viewportWidth;
   final int? viewportHeight;
   final String? surfaceFingerprint;

@@ -91,13 +91,38 @@ Future<String> cockpitReadLinuxAtSpiRole(
       : 'role-$role';
 }
 
+Map<String, Object?> cockpitAssembleLinuxAtSpiTree(
+  List<({int? parent, Map<String, Object?> node})> records,
+) {
+  final nodes = <Map<String, Object?>>[
+    for (final record in records) record.node,
+  ];
+  for (var index = 0; index < records.length; index += 1) {
+    final parent = records[index].parent;
+    if (parent == null) continue;
+    (nodes[parent]['children'] as List<Map<String, Object?>>).add(nodes[index]);
+  }
+  return nodes.first;
+}
+
 Future<CockpitLinuxAtSpiProbeResult> cockpitProbeLinuxAtSpi({
   required Duration timeout,
 }) async {
+  final stopwatch = Stopwatch()..start();
+  Duration remaining() {
+    final value = timeout - stopwatch.elapsed;
+    if (value <= Duration.zero) {
+      throw TimeoutException('Linux AT-SPI probe deadline elapsed.');
+    }
+    return value;
+  }
+
   _CockpitAtSpiConnection? connection;
   try {
-    connection = await _CockpitAtSpiConnection.open().timeout(timeout);
-    await connection.readRegistryChildren().timeout(timeout);
+    connection = await _CockpitAtSpiConnection.open(
+      remaining: remaining,
+    ).timeout(remaining());
+    await connection.readRegistryChildren().timeout(remaining());
     return const CockpitLinuxAtSpiProbeResult.available();
   } on TimeoutException {
     return const CockpitLinuxAtSpiProbeResult.blocked('atSpiProbeTimedOut');
@@ -122,17 +147,29 @@ Future<String> cockpitReadLinuxAtSpiTree({
       'Linux AT-SPI tree reads require an app id or process id.',
     );
   }
+  final stopwatch = Stopwatch()..start();
+  Duration remaining() {
+    final value = timeout - stopwatch.elapsed;
+    if (value <= Duration.zero) {
+      throw TimeoutException('Linux AT-SPI deadline elapsed.');
+    }
+    return value;
+  }
+
   _CockpitAtSpiConnection? connection;
   try {
-    connection = await _CockpitAtSpiConnection.open().timeout(timeout);
+    connection = await _CockpitAtSpiConnection.open(
+      remaining: remaining,
+    ).timeout(remaining());
     return await connection
         .readTree(
           appId: appId,
           processId: processId,
           maxDepth: maxDepth,
           maxNodes: maxNodes,
+          remaining: remaining,
         )
-        .timeout(timeout);
+        .timeout(remaining());
   } on TimeoutException {
     throw CockpitLinuxAtSpiException(
       'linuxAtSpiTimedOut',
@@ -155,7 +192,9 @@ final class _CockpitAtSpiConnection {
 
   final DBusClient _client;
 
-  static Future<_CockpitAtSpiConnection> open() async {
+  static Future<_CockpitAtSpiConnection> open({
+    required Duration Function() remaining,
+  }) async {
     final session = DBusClient.session(introspectable: false);
     try {
       final bus = DBusRemoteObject(
@@ -163,12 +202,14 @@ final class _CockpitAtSpiConnection {
         name: 'org.a11y.Bus',
         path: DBusObjectPath('/org/a11y/bus'),
       );
-      final response = await bus.callMethod(
-        'org.a11y.Bus',
-        'GetAddress',
-        const <DBusValue>[],
-        replySignature: DBusSignature('s'),
-      );
+      final response = await bus
+          .callMethod(
+            'org.a11y.Bus',
+            'GetAddress',
+            const <DBusValue>[],
+            replySignature: DBusSignature('s'),
+          )
+          .timeout(remaining());
       final address = response.returnValues.single.asString().trim();
       if (address.isEmpty) {
         throw const CockpitLinuxAtSpiException(
@@ -200,17 +241,19 @@ final class _CockpitAtSpiConnection {
     required int? processId,
     required int maxDepth,
     required int maxNodes,
+    required Duration Function() remaining,
   }) async {
-    final roots = await readRegistryChildren();
+    final roots = await readRegistryChildren().timeout(remaining());
     final target = await _selectTarget(
       roots,
       appId: appId,
       processId: processId,
-    );
+    ).timeout(remaining());
     final read = await _readBoundedTree(
       target.reference,
       maxDepth: maxDepth,
       maxNodes: maxNodes,
+      remaining: remaining,
     );
     final records = read.records;
     if (records.isEmpty) {
@@ -219,16 +262,12 @@ final class _CockpitAtSpiConnection {
         'The target application exposed no readable AT-SPI nodes.',
       );
     }
-    final nodes = <Map<String, Object?>>[
-      for (final record in records) record.node,
-    ];
-    for (var index = records.length - 1; index >= 0; index -= 1) {
-      final parent = records[index].parent;
-      if (parent == null) continue;
-      (nodes[parent]['children'] as List<Map<String, Object?>>).add(
-        nodes[index],
-      );
-    }
+    final rootNode = cockpitAssembleLinuxAtSpiTree(
+      <({int? parent, Map<String, Object?> node})>[
+        for (final record in records)
+          (parent: record.parent, node: record.node),
+      ],
+    );
     return jsonEncode(<String, Object?>{
       'platform': 'linux',
       'target': <String, Object?>{
@@ -240,7 +279,7 @@ final class _CockpitAtSpiConnection {
       'maxNodes': maxNodes,
       'nodeCount': records.length,
       'truncated': read.truncated,
-      'tree': nodes.first,
+      'tree': rootNode,
     });
   }
 
@@ -320,6 +359,7 @@ final class _CockpitAtSpiConnection {
     _AtSpiReference root, {
     required int maxDepth,
     required int maxNodes,
+    required Duration Function() remaining,
   }) async {
     final records = <_AtSpiNodeRecord>[];
     final pending = <_AtSpiPendingNode>[
@@ -339,7 +379,7 @@ final class _CockpitAtSpiConnection {
       pending.removeRange(0, count);
       final reads = await Future.wait(<Future<_AtSpiNodeRead>>[
         for (final item in batch) _readNode(item.reference),
-      ]);
+      ]).timeout(remaining());
       for (var index = 0; index < batch.length; index += 1) {
         final item = batch[index];
         final key = '${item.reference.bus}:${item.reference.path}';

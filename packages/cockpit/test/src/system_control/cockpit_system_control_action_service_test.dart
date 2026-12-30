@@ -18,6 +18,7 @@ import 'package:cockpit/src/system_control/cockpit_macos_accessibility_tree.dart
 import 'package:cockpit/src/system_control/cockpit_system_control_action_service.dart';
 import 'package:cockpit/src/system_control/cockpit_system_control_service.dart';
 import 'package:cockpit/src/system_control/cockpit_web_cdp_client.dart';
+import 'package:image/image.dart' as img;
 import 'package:test/test.dart';
 
 void main() {
@@ -264,9 +265,9 @@ void main() {
       'shell',
       'input',
       'keyevent',
-      'KEYCODE_DEL',
-      'KEYCODE_DEL',
-      'KEYCODE_DEL',
+      "'KEYCODE_DEL'",
+      "'KEYCODE_DEL'",
+      "'KEYCODE_DEL'",
     ]);
   });
 
@@ -1254,7 +1255,7 @@ void main() {
       'shell',
       'monkey',
       '-p',
-      'dev.cockpit.example',
+      "'dev.cockpit.example'",
       '-c',
       'android.intent.category.LAUNCHER',
       '1',
@@ -1320,8 +1321,8 @@ void main() {
       'shell',
       'pm',
       'grant',
-      'dev.cockpit.example',
-      'android.permission.CAMERA',
+      "'dev.cockpit.example'",
+      "'android.permission.CAMERA'",
     ]);
   });
 
@@ -1351,8 +1352,8 @@ void main() {
       'shell',
       'pm',
       'revoke',
-      'dev.cockpit.example',
-      'android.permission.CAMERA',
+      "'dev.cockpit.example'",
+      "'android.permission.CAMERA'",
     ]);
   });
 
@@ -1408,7 +1409,7 @@ void main() {
       'shell',
       'input',
       'keyevent',
-      'KEYCODE_ENTER',
+      "'KEYCODE_ENTER'",
     ]);
   });
 
@@ -1435,7 +1436,7 @@ void main() {
       'shell',
       'am',
       'force-stop',
-      'dev.cockpit.example',
+      "'dev.cockpit.example'",
     ]);
   });
 
@@ -1706,9 +1707,9 @@ void main() {
       'notification',
       'post',
       '--title',
-      'Download complete',
-      'model-download',
-      'Model is ready',
+      "'Download complete'",
+      "'model-download'",
+      "'Model is ready'",
     ]);
   });
 
@@ -1946,8 +1947,8 @@ void main() {
       expect(
         processManager.starts.map((start) => start.arguments.join(' ')),
         containsAll(<String>[
-          '-s emulator-5554 shell pm grant dev.cockpit.example android.permission.CAMERA',
-          '-s emulator-5554 shell pm grant dev.cockpit.example android.permission.RECORD_AUDIO',
+          "-s emulator-5554 shell pm grant 'dev.cockpit.example' 'android.permission.CAMERA'",
+          "-s emulator-5554 shell pm grant 'dev.cockpit.example' 'android.permission.RECORD_AUDIO'",
         ]),
       );
       expect(
@@ -5098,6 +5099,453 @@ void main() {
     expect(result.recommendedNextStep, 'inspectRecordingFailure');
     expect(result.errorMessage, contains('No active recording session'));
   });
+
+  test(
+    'android resolveBlockers never invokes dumpsys input_method even when dismissKeyboard is true',
+    () async {
+      final processManager = _RecordingAndroidProcessManager(
+        'mCurrentFocus=Window{1 u0 dev.cockpit.example/.MainActivity}',
+      );
+      final service = CockpitSystemControlActionService(
+        processManager: processManager,
+      );
+
+      final result = await service.run(
+        const CockpitSystemControlActionRequest(
+          platform: 'android',
+          deviceId: 'emulator-5554',
+          appId: 'dev.cockpit.example',
+          action: CockpitSystemControlAction.resolveBlockers,
+          parameters: <String, Object?>{'dismissKeyboard': true},
+        ),
+      );
+
+      expect(result.success, isTrue);
+      expect(
+        processManager.runs.any((args) => args.contains('input_method')),
+        isFalse,
+      );
+      expect(
+        processManager.starts.single.arguments,
+        containsAllInOrder(<String>['input', 'keyevent', 'KEYCODE_BACK']),
+      );
+    },
+  );
+
+  test(
+    'physical iOS recording returns structured unsupported error without invoking simctl',
+    () async {
+      final processManager = _FakeProcessManager();
+      final service = CockpitSystemControlActionService(
+        processManager: processManager,
+      );
+
+      for (final action in const <CockpitSystemControlAction>[
+        CockpitSystemControlAction.startRecording,
+        CockpitSystemControlAction.stopRecording,
+      ]) {
+        final result = await service.run(
+          CockpitSystemControlActionRequest(
+            platform: 'ios',
+            deviceId: '00008130-001234567890001E',
+            action: action,
+          ),
+        );
+        expect(result.success, isFalse);
+        expect(
+          result.availability,
+          CockpitSystemControlAvailability.unsupported,
+        );
+        expect(result.errorCode, 'iosPhysicalRecordingUnsupported');
+        expect(
+          result.recommendedNextStep,
+          'useIosSimulatorOrCaptureScreenshot',
+        );
+      }
+      expect(processManager.starts, isEmpty);
+    },
+  );
+
+  test(
+    'web captureScreenshot uses CDP Page.captureScreenshot without appId or OS capture adapter',
+    () async {
+      final image = img.Image(width: 24, height: 24, numChannels: 4);
+      img.fill(image, color: img.ColorRgba8(40, 120, 200, 255));
+      for (var x = 0; x < 12; x += 1) {
+        image.setPixelRgba(x, 12, 240, 80, 40, 255);
+      }
+      final pngBase64 = base64Encode(img.encodePng(image));
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit-web-shot-',
+      );
+      addTearDown(() => tempDir.delete(recursive: true));
+      final outputPath = '${tempDir.path}/web.png';
+      var hostAdapterCalled = false;
+      final control = CockpitSystemControlService(
+        webCdpProbe: ({required cdpUrl, required timeout}) async =>
+            const CockpitWebCdpProbeResult(
+              available: true,
+              webSocketUrl: 'ws://127.0.0.1:9222/devtools/page/1',
+            ),
+      );
+      final service = CockpitSystemControlActionService(
+        systemControlService: control,
+        captureAdapterFactory: (_) {
+          hostAdapterCalled = true;
+          return null;
+        },
+        webCdpActionRunner:
+            ({
+              required webSocketUrl,
+              required action,
+              required parameters,
+              required timeout,
+            }) async {
+              expect(action, CockpitSystemControlAction.captureScreenshot);
+              return CockpitWebCdpActionResult(stdout: pngBase64);
+            },
+      );
+
+      final result = await service.run(
+        CockpitSystemControlActionRequest(
+          platform: 'web',
+          deviceId: 'chrome',
+          metadata: const <String, Object?>{'cdpUrl': 'http://127.0.0.1:9222'},
+          action: CockpitSystemControlAction.captureScreenshot,
+          parameters: <String, Object?>{'outputPath': outputPath},
+        ),
+      );
+
+      expect(result.success, isTrue);
+      expect(hostAdapterCalled, isFalse);
+      expect(result.strategy, 'browser.cdp.captureScreenshot');
+      expect(result.sourceFilePath, outputPath);
+      expect(File(outputPath).existsSync(), isTrue);
+    },
+  );
+
+  test(
+    'web setAppearance, setLocation, and grantPermission route through CDP',
+    () async {
+      final calls =
+          <
+            ({CockpitSystemControlAction action, Map<String, Object?> params})
+          >[];
+      final control = CockpitSystemControlService(
+        webCdpProbe: ({required cdpUrl, required timeout}) async =>
+            const CockpitWebCdpProbeResult(
+              available: true,
+              webSocketUrl: 'ws://127.0.0.1:9222/devtools/page/1',
+            ),
+      );
+      final service = CockpitSystemControlActionService(
+        systemControlService: control,
+        webCdpActionRunner:
+            ({
+              required webSocketUrl,
+              required action,
+              required parameters,
+              required timeout,
+            }) async {
+              calls.add((action: action, params: parameters));
+              return const CockpitWebCdpActionResult(changed: true);
+            },
+      );
+
+      final appearance = await service.run(
+        const CockpitSystemControlActionRequest(
+          platform: 'web',
+          deviceId: 'chrome',
+          metadata: <String, Object?>{'cdpUrl': 'http://127.0.0.1:9222'},
+          action: CockpitSystemControlAction.setAppearance,
+          parameters: <String, Object?>{'appearance': 'dark'},
+        ),
+      );
+      final location = await service.run(
+        const CockpitSystemControlActionRequest(
+          platform: 'web',
+          deviceId: 'chrome',
+          metadata: <String, Object?>{'cdpUrl': 'http://127.0.0.1:9222'},
+          action: CockpitSystemControlAction.setLocation,
+          parameters: <String, Object?>{
+            'latitude': 37.7749,
+            'longitude': -122.4194,
+          },
+        ),
+      );
+      final permission = await service.run(
+        const CockpitSystemControlActionRequest(
+          platform: 'web',
+          deviceId: 'chrome',
+          metadata: <String, Object?>{'cdpUrl': 'http://127.0.0.1:9222'},
+          action: CockpitSystemControlAction.grantPermission,
+          parameters: <String, Object?>{
+            'permission': 'geolocation',
+            'origin': 'https://example.test',
+          },
+        ),
+      );
+
+      expect(appearance.success, isTrue);
+      expect(appearance.strategy, 'browser.cdp.setEmulatedMedia');
+      expect(location.success, isTrue);
+      expect(location.strategy, 'browser.cdp.setGeolocationOverride');
+      expect(permission.success, isTrue);
+      expect(permission.strategy, 'browser.cdp.grantPermissions');
+      expect(calls.map((call) => call.action), <CockpitSystemControlAction>[
+        CockpitSystemControlAction.setAppearance,
+        CockpitSystemControlAction.setLocation,
+        CockpitSystemControlAction.grantPermission,
+      ]);
+      expect(calls[2].params['origin'], 'https://example.test');
+    },
+  );
+
+  test(
+    'android non-ASCII typeText routes end-to-end through driver setText',
+    () async {
+      final processManager = _AndroidDriverProcessManager();
+      final service = _actionServiceWithReachableAndroid(
+        processManager: processManager,
+      );
+      const unicodeText = '你好 Cockpit 🚀';
+      final expectedBase64 = base64Encode(utf8.encode(unicodeText));
+
+      final result = await service.run(
+        const CockpitSystemControlActionRequest(
+          platform: 'android',
+          deviceId: 'emulator-5554',
+          action: CockpitSystemControlAction.typeText,
+          parameters: <String, Object?>{'text': unicodeText},
+        ),
+      );
+
+      expect(result.success, isTrue);
+      expect(result.strategy, 'cockpit.androidx.uiautomator.set-text');
+      expect(result.recommendedNextStep, 'readPostActionState');
+      expect(result.command, isNot(contains(unicodeText)));
+      expect(result.command, isNot(contains(expectedBase64)));
+      final instrumentStart = processManager.starts.singleWhere(
+        (start) => start.arguments.contains('instrument'),
+      );
+      expect(
+        instrumentStart.arguments,
+        containsAllInOrder(<String>[
+          '-e',
+          'class',
+          cockpitShellSingleQuote(
+            'dev.cockpit.driver.CockpitDriverTest#setText',
+          ),
+          '-e',
+          "'textBase64'",
+          cockpitShellSingleQuote(expectedBase64),
+        ]),
+      );
+
+      final blockedResult = await service.run(
+        const CockpitSystemControlActionRequest(
+          platform: 'android',
+          deviceId: 'emulator-5554',
+          metadata: <String, Object?>{'androidDriverSetTextAvailable': false},
+          action: CockpitSystemControlAction.typeText,
+          parameters: <String, Object?>{'text': unicodeText},
+        ),
+      );
+      expect(blockedResult.success, isFalse);
+      expect(blockedResult.errorCode, 'unsupportedSystemActionParameter');
+    },
+  );
+
+  test(
+    'macOS processId-only capture and recording resolve appId from metadata',
+    () async {
+      CockpitSystemControlActionRequest? capturedRequest;
+      CockpitSystemControlActionRequest? recordedRequest;
+      final service = CockpitSystemControlActionService(
+        captureAdapterFactory: (request) {
+          capturedRequest = request;
+          return null;
+        },
+        recordingAdapterFactory: (request) {
+          recordedRequest = request;
+          return null;
+        },
+      );
+
+      await service.run(
+        const CockpitSystemControlActionRequest(
+          platform: 'macos',
+          deviceId: 'host',
+          processId: 4242,
+          metadata: <String, Object?>{'bundleId': 'com.example.demo'},
+          action: CockpitSystemControlAction.captureScreenshot,
+        ),
+      );
+      await service.run(
+        const CockpitSystemControlActionRequest(
+          platform: 'macos',
+          deviceId: 'host',
+          processId: 4242,
+          metadata: <String, Object?>{'bundleId': 'com.example.demo'},
+          action: CockpitSystemControlAction.startRecording,
+        ),
+      );
+
+      expect(capturedRequest?.appId, 'com.example.demo');
+      expect(recordedRequest?.appId, 'com.example.demo');
+    },
+  );
+
+  test(
+    'macosAccessibilityPermissionStale marks dismissSystemDialog as blocked',
+    () async {
+      final service = CockpitSystemControlActionService(
+        macosSystemDialogHandler:
+            ({required processId, required decision, required timeout}) async {
+              throw const CockpitMacosAccessibilityException(
+                code: 'macosAccessibilityPermissionStale',
+                message: 'Permission entry is stale.',
+              );
+            },
+      );
+
+      final result = await service.run(
+        const CockpitSystemControlActionRequest(
+          platform: 'macos',
+          deviceId: 'host',
+          appId: 'com.example.demo',
+          processId: 4242,
+          action: CockpitSystemControlAction.dismissSystemDialog,
+        ),
+      );
+
+      expect(result.success, isFalse);
+      expect(result.availability, CockpitSystemControlAvailability.blocked);
+      expect(result.errorCode, 'macosAccessibilityPermissionStale');
+      expect(result.recommendedNextStep, 'grantAccessibilityPermission');
+    },
+  );
+}
+
+final class _AndroidDriverProcessManager implements CockpitProcessManager {
+  final starts = <_StartedProcess>[];
+
+  @override
+  Future<ProcessResult> run(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    bool includeParentEnvironment = true,
+    bool runInShell = false,
+    Encoding? stdoutEncoding,
+    Encoding? stderrEncoding,
+  }) {
+    throw UnimplementedError('Unexpected run: $executable $arguments');
+  }
+
+  @override
+  Future<Process> start(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    bool includeParentEnvironment = true,
+    bool runInShell = false,
+    ProcessStartMode mode = ProcessStartMode.normal,
+  }) async {
+    starts.add(
+      _StartedProcess(
+        executable: executable,
+        arguments: List<String>.unmodifiable(arguments),
+      ),
+    );
+    if (arguments.contains('dumpsys')) {
+      final version = arguments.last == 'dev.cockpit.driver' ? 5 : 0;
+      return _StdoutFakeProcess('    versionCode=$version minSdk=21\n');
+    }
+    if (arguments.contains('instrument')) {
+      return _StdoutFakeProcess('OK (1 test)\n');
+    }
+    return _StdoutFakeProcess('');
+  }
+}
+
+final class _StdoutFakeProcess implements Process {
+  _StdoutFakeProcess(this._stdout);
+
+  final String _stdout;
+  final StreamController<List<int>> _stdinController =
+      StreamController<List<int>>();
+
+  @override
+  Stream<List<int>> get stdout => _streamText(_stdout);
+
+  @override
+  Stream<List<int>> get stderr => const Stream<List<int>>.empty();
+
+  @override
+  Future<int> get exitCode async => 0;
+
+  @override
+  int get pid => 1235;
+
+  @override
+  IOSink get stdin => IOSink(_stdinController.sink);
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    _stdinController.close();
+    return true;
+  }
+}
+
+final class _RecordingAndroidProcessManager implements CockpitProcessManager {
+  _RecordingAndroidProcessManager(this.windowOutput);
+
+  final String windowOutput;
+  final runs = <List<String>>[];
+  final starts = <_StartedProcess>[];
+
+  @override
+  Future<ProcessResult> run(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    bool includeParentEnvironment = true,
+    bool runInShell = false,
+    Encoding? stdoutEncoding,
+    Encoding? stderrEncoding,
+  }) async {
+    runs.add(<String>[executable, ...arguments]);
+    if (arguments.length == 3 && arguments.last == 'get-state') {
+      return ProcessResult(0, 0, 'device\n', '');
+    }
+    if (arguments.contains('window')) {
+      return ProcessResult(0, 0, windowOutput, '');
+    }
+    throw UnimplementedError('Unexpected run: $executable $arguments');
+  }
+
+  @override
+  Future<Process> start(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    bool includeParentEnvironment = true,
+    bool runInShell = false,
+    ProcessStartMode mode = ProcessStartMode.normal,
+  }) async {
+    starts.add(
+      _StartedProcess(
+        executable: executable,
+        arguments: List<String>.unmodifiable(arguments),
+      ),
+    );
+    return _FakeManagedProcess();
+  }
 }
 
 CockpitSystemControlActionService _actionServiceWithReachableAndroid({

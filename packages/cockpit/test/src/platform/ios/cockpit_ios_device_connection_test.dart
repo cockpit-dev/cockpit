@@ -13,11 +13,34 @@ void main() {
       ),
       isTrue,
     );
+    expect(cockpitLooksLikeIosSimulatorDeviceId('booted'), isTrue);
+    expect(cockpitLooksLikeIosSimulatorDeviceId('BOOTED'), isTrue);
     expect(cockpitLooksLikeIosSimulatorDeviceId('simulator'), isTrue);
     expect(cockpitLooksLikeIosSimulatorDeviceId('ios-simulator'), isTrue);
     expect(
       cockpitLooksLikeIosSimulatorDeviceId('00008110-0009341C2EF3801E'),
       isFalse,
+    );
+    expect(
+      cockpitLooksLikeIosSimulatorDeviceId(
+        '6FD25DED-11E9-4AE9-B4B5-EDF4601981DC',
+        isPhysical: true,
+      ),
+      isFalse,
+    );
+    expect(
+      cockpitIsIosSimulatorTarget(
+        '6FD25DED-11E9-4AE9-B4B5-EDF4601981DC',
+        metadata: const <String, Object?>{'isPhysical': true},
+      ),
+      isFalse,
+    );
+    expect(
+      cockpitIsIosSimulatorTarget(
+        '00008110-0009341C2EF3801E',
+        metadata: const <String, Object?>{'isSimulator': true},
+      ),
+      isTrue,
     );
   });
 

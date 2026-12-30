@@ -66,18 +66,27 @@ Future<CockpitWebCdpProbeResult> cockpitProbeWebCdp({
   if (endpoint == null || !endpoint.hasScheme) {
     return const CockpitWebCdpProbeResult.blocked('cdpUrlInvalid');
   }
+  final stopwatch = Stopwatch()..start();
+  Duration remaining() {
+    final value = timeout - stopwatch.elapsed;
+    if (value <= Duration.zero) {
+      throw TimeoutException('CDP probe deadline elapsed.');
+    }
+    return value;
+  }
+
   try {
     final resolved = await _resolveWebSocketEndpoint(
       endpoint: endpoint,
-      timeout: timeout,
+      timeout: remaining(),
     );
     final connection = await WipConnection.connect(
       resolved.webSocketUrl,
-    ).timeout(timeout);
+    ).timeout(remaining());
     try {
-      await connection.runtime
-          .evaluate('document.readyState', returnByValue: true)
-          .timeout(timeout);
+      // Browser.getVersion does not run on the page JS event loop, so health
+      // probing stays responsive even while alert/confirm/prompt is open.
+      await connection.sendCommand('Browser.getVersion').timeout(remaining());
     } finally {
       await connection.close();
     }
@@ -217,8 +226,14 @@ final class _CockpitWebCdpSession {
     CockpitSystemControlAction.pressBack => _pressBack(),
     CockpitSystemControlAction.activateWindow => _activateWindow(),
     CockpitSystemControlAction.terminateApp => _terminatePage(),
-    CockpitSystemControlAction.dismissSystemDialog => _dismissDialog(),
+    CockpitSystemControlAction.dismissSystemDialog => _dismissDialog(
+      parameters,
+    ),
     CockpitSystemControlAction.dismissKeyboard => _dismissKeyboard(),
+    CockpitSystemControlAction.captureScreenshot => _captureScreenshot(),
+    CockpitSystemControlAction.setAppearance => _setAppearance(parameters),
+    CockpitSystemControlAction.setLocation => _setLocation(parameters),
+    CockpitSystemControlAction.grantPermission => _grantPermission(parameters),
     CockpitSystemControlAction.openUrl => _openUrl(parameters),
     CockpitSystemControlAction.readWindows => _readWindows(),
     CockpitSystemControlAction.readSystemState => _readSystemState(),
@@ -320,15 +335,20 @@ final class _CockpitWebCdpSession {
     const tag = element.tagName.toLowerCase();
     if (['script', 'style', 'template', 'meta', 'link', 'noscript'].includes(tag)) return null;
     const style = (element.ownerDocument?.defaultView || window).getComputedStyle(element);
-    if (style.display === 'none' || style.visibility === 'hidden' ||
-        element.hidden || element.getAttribute('aria-hidden') === 'true') return null;
-    count += 1;
+    if (style.display === 'none' || element.hidden ||
+        element.getAttribute('aria-hidden') === 'true') return null;
+    const isHidden = style.visibility === 'hidden';
+    if (!isHidden) count += 1;
     const childNodes = [];
     for (const child of childrenOf(element, offsetX, offsetY, scaleX, scaleY)) {
-      const node = visit(child.element, depth + 1, false,
+      const visited = visit(child.element, depth + 1, false,
         child.offsetX, child.offsetY, child.scaleX, child.scaleY);
-      if (node) childNodes.push(node);
+      if (Array.isArray(visited)) childNodes.push(...visited);
+      else if (visited) childNodes.push(visited);
       if (count >= maxNodes) break;
+    }
+    if (isHidden && !forceRoot) {
+      return childNodes.length ? childNodes : null;
     }
     const localRect = forceRoot
       ? {left: 0, top: 0, width: window.innerWidth, height: window.innerHeight,
@@ -372,7 +392,7 @@ final class _CockpitWebCdpSession {
       role: roleOf(element),
       type: tag,
       frame: {x: rect.left, y: rect.top, width: rect.width, height: rect.height},
-      visible: forceRoot || intersects,
+      visible: !isHidden && (forceRoot || intersects),
       enabled: !element.disabled && !element.hasAttribute('inert'),
       focusable,
       focused: element.ownerDocument?.activeElement === element,
@@ -395,7 +415,10 @@ final class _CockpitWebCdpSession {
       const aria = element.getAttribute('aria-' + state);
       if (aria === 'true' || aria === 'false') node[state] = aria === 'true';
     }
-    if ('checked' in element) node.checked = Boolean(element.checked);
+    if (tag === 'input' &&
+        (element.type === 'checkbox' || element.type === 'radio')) {
+      node.checked = Boolean(element.checked);
+    }
     if ('selected' in element) node.selected = Boolean(element.selected);
     return node;
   };
@@ -564,11 +587,21 @@ final class _CockpitWebCdpSession {
     return const CockpitWebCdpActionResult(changed: true);
   }
 
-  Future<CockpitWebCdpActionResult> _dismissDialog() async {
+  Future<CockpitWebCdpActionResult> _dismissDialog(
+    Map<String, Object?> parameters,
+  ) async {
+    final accept = switch (parameters['decision']) {
+      null || 'dismiss' => false,
+      'accept' => true,
+      final other => throw CockpitWebCdpException(
+        'invalidWebCdpParameter',
+        'dismissSystemDialog decision must be accept or dismiss, got $other.',
+      ),
+    };
     try {
       await connection.sendCommand(
         'Page.handleJavaScriptDialog',
-        <String, dynamic>{'accept': false},
+        <String, dynamic>{'accept': accept},
       );
       return const CockpitWebCdpActionResult(changed: true);
     } on WipError catch (error) {
@@ -577,6 +610,86 @@ final class _CockpitWebCdpSession {
       }
       rethrow;
     }
+  }
+
+  Future<CockpitWebCdpActionResult> _captureScreenshot() async {
+    final response = await connection.sendCommand(
+      'Page.captureScreenshot',
+      <String, dynamic>{'format': 'png'},
+    );
+    final data = response.result?['data'];
+    if (data is! String || data.isEmpty) {
+      throw const CockpitWebCdpException(
+        'webScreenshotInvalid',
+        'Chromium returned an empty screenshot.',
+      );
+    }
+    return CockpitWebCdpActionResult(stdout: data);
+  }
+
+  Future<CockpitWebCdpActionResult> _setAppearance(
+    Map<String, Object?> parameters,
+  ) async {
+    final appearance = parameters['appearance'];
+    if (appearance is! String ||
+        (appearance != 'light' && appearance != 'dark')) {
+      throw const CockpitWebCdpException(
+        'invalidWebCdpParameter',
+        'appearance must be light or dark.',
+      );
+    }
+    await connection.sendCommand(
+      'Emulation.setEmulatedMedia',
+      <String, dynamic>{
+        'features': <Map<String, String>>[
+          <String, String>{'name': 'prefers-color-scheme', 'value': appearance},
+        ],
+      },
+    );
+    return const CockpitWebCdpActionResult(changed: true);
+  }
+
+  Future<CockpitWebCdpActionResult> _setLocation(
+    Map<String, Object?> parameters,
+  ) async {
+    final latitude = _number(parameters, 'latitude');
+    final longitude = _number(parameters, 'longitude');
+    if (latitude < -90 ||
+        latitude > 90 ||
+        longitude < -180 ||
+        longitude > 180) {
+      throw const CockpitWebCdpException(
+        'invalidWebCdpParameter',
+        'latitude must be in -90..90 and longitude must be in -180..180.',
+      );
+    }
+    await connection.sendCommand(
+      'Emulation.setGeolocationOverride',
+      <String, dynamic>{
+        'latitude': latitude,
+        'longitude': longitude,
+        'accuracy': 1,
+      },
+    );
+    return const CockpitWebCdpActionResult(changed: true);
+  }
+
+  Future<CockpitWebCdpActionResult> _grantPermission(
+    Map<String, Object?> parameters,
+  ) async {
+    final permission = parameters['permission'];
+    if (permission is! String || permission.trim().isEmpty) {
+      throw const CockpitWebCdpException(
+        'invalidWebCdpParameter',
+        'permission must be a non-empty string.',
+      );
+    }
+    final origin = parameters['origin'];
+    await connection.sendCommand('Browser.grantPermissions', <String, dynamic>{
+      'permissions': <String>[permission.trim()],
+      if (origin is String && origin.trim().isNotEmpty) 'origin': origin.trim(),
+    });
+    return const CockpitWebCdpActionResult(changed: true);
   }
 
   Future<CockpitWebCdpActionResult> _dismissKeyboard() async {
@@ -760,14 +873,80 @@ Map<String, dynamic> _keyDescriptor(String value) {
       'windowsVirtualKeyCode': 32,
       'nativeVirtualKeyCode': 32,
     },
-    _ when value.runes.length == 1 => <String, dynamic>{
-      'key': value,
-      'code': 'Key${value.toUpperCase()}',
-      'text': value,
-    },
+    _ when value.runes.length == 1 => _singleCharacterKeyDescriptor(value),
     _ => throw CockpitWebCdpException(
       'unsupportedWebKey',
       'Chromium key "$value" is not supported.',
     ),
   };
 }
+
+Map<String, dynamic> _singleCharacterKeyDescriptor(String value) {
+  final unit = value.codeUnitAt(0);
+  if ((unit >= 0x41 && unit <= 0x5a) || (unit >= 0x61 && unit <= 0x7a)) {
+    final upper = value.toUpperCase();
+    final vk = upper.codeUnitAt(0);
+    return <String, dynamic>{
+      'key': value,
+      'code': 'Key$upper',
+      'text': value,
+      'windowsVirtualKeyCode': vk,
+      'nativeVirtualKeyCode': vk,
+    };
+  }
+  if (unit >= 0x30 && unit <= 0x39) {
+    return <String, dynamic>{
+      'key': value,
+      'code': 'Digit$value',
+      'text': value,
+      'windowsVirtualKeyCode': unit,
+      'nativeVirtualKeyCode': unit,
+    };
+  }
+  if (_punctuationKeys[value] case final spec?) {
+    return <String, dynamic>{
+      'key': value,
+      'code': spec.code,
+      'text': value,
+      'windowsVirtualKeyCode': spec.keyCode,
+      'nativeVirtualKeyCode': spec.keyCode,
+    };
+  }
+  return <String, dynamic>{'key': value, 'text': value};
+}
+
+const Map<String, ({String code, int keyCode})> _punctuationKeys =
+    <String, ({String code, int keyCode})>{
+      '!': (code: 'Digit1', keyCode: 49),
+      '@': (code: 'Digit2', keyCode: 50),
+      '#': (code: 'Digit3', keyCode: 51),
+      r'$': (code: 'Digit4', keyCode: 52),
+      '%': (code: 'Digit5', keyCode: 53),
+      '^': (code: 'Digit6', keyCode: 54),
+      '&': (code: 'Digit7', keyCode: 55),
+      '*': (code: 'Digit8', keyCode: 56),
+      '(': (code: 'Digit9', keyCode: 57),
+      ')': (code: 'Digit0', keyCode: 48),
+      '-': (code: 'Minus', keyCode: 189),
+      '_': (code: 'Minus', keyCode: 189),
+      '=': (code: 'Equal', keyCode: 187),
+      '+': (code: 'Equal', keyCode: 187),
+      '[': (code: 'BracketLeft', keyCode: 219),
+      '{': (code: 'BracketLeft', keyCode: 219),
+      ']': (code: 'BracketRight', keyCode: 221),
+      '}': (code: 'BracketRight', keyCode: 221),
+      r'\': (code: 'Backslash', keyCode: 220),
+      '|': (code: 'Backslash', keyCode: 220),
+      ';': (code: 'Semicolon', keyCode: 186),
+      ':': (code: 'Semicolon', keyCode: 186),
+      "'": (code: 'Quote', keyCode: 222),
+      '"': (code: 'Quote', keyCode: 222),
+      '`': (code: 'Backquote', keyCode: 192),
+      '~': (code: 'Backquote', keyCode: 192),
+      ',': (code: 'Comma', keyCode: 188),
+      '<': (code: 'Comma', keyCode: 188),
+      '.': (code: 'Period', keyCode: 190),
+      '>': (code: 'Period', keyCode: 190),
+      '/': (code: 'Slash', keyCode: 191),
+      '?': (code: 'Slash', keyCode: 191),
+    };

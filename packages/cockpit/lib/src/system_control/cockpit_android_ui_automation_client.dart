@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import '../infrastructure/cockpit_process_manager.dart';
@@ -6,6 +7,9 @@ import '../infrastructure/cockpit_runtime_resources.dart';
 
 const String cockpitAndroidUiAutomationCommandExecutable =
     '__cockpit_android_ui_automation';
+
+String cockpitShellSingleQuote(String value) =>
+    "'${value.replaceAll("'", "'\\''")}'";
 
 typedef CockpitAndroidDriverAssetResolver = Future<Uri?> Function(Uri uri);
 
@@ -36,8 +40,12 @@ final class CockpitAndroidUiAutomationClient
   CockpitAndroidUiAutomationClient({
     CockpitProcessManager? processManager,
     CockpitAndroidDriverAssetResolver? assetResolver,
+    Duration installCheckCacheTtl = const Duration(seconds: 30),
+    DateTime Function()? clock,
   }) : _processManager = processManager ?? const LocalCockpitProcessManager(),
-       _assetResolver = assetResolver ?? cockpitResolveRuntimePackageAsset;
+       _assetResolver = assetResolver ?? cockpitResolveRuntimePackageAsset,
+       _installCheckCacheTtl = installCheckCacheTtl,
+       _clock = clock ?? DateTime.now;
 
   static const String _driverPackage = 'dev.cockpit.driver';
   static const String _testPackage = 'dev.cockpit.driver.test';
@@ -48,6 +56,17 @@ final class CockpitAndroidUiAutomationClient
 
   final CockpitProcessManager _processManager;
   final CockpitAndroidDriverAssetResolver _assetResolver;
+  final Duration _installCheckCacheTtl;
+  final DateTime Function() _clock;
+  final Map<String, DateTime> _verifiedDevices = <String, DateTime>{};
+
+  void clearDriverCache([String? deviceId]) {
+    if (deviceId == null) {
+      _verifiedDevices.clear();
+    } else {
+      _verifiedDevices.remove(deviceId);
+    }
+  }
 
   @override
   Future<String> readUiTree({
@@ -128,6 +147,19 @@ final class CockpitAndroidUiAutomationClient
     return 'tapNotification text=$text handled=true';
   }
 
+  Future<String> setText({
+    required String deviceId,
+    required String text,
+    required Duration timeout,
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    await _ensureInstalled(deviceId, deadline);
+    await _runInstrumentation(deviceId, 'setText', <String, String>{
+      'textBase64': base64Encode(utf8.encode(text)),
+    }, deadline);
+    return 'setText length=${text.length}';
+  }
+
   Future<String> _runInstrumentation(
     String deviceId,
     String method,
@@ -142,18 +174,19 @@ final class CockpitAndroidUiAutomationClient
       '-r',
       '-e',
       'class',
-      '$_testClass#$method',
+      cockpitShellSingleQuote('$_testClass#$method'),
       for (final parameter in parameters.entries) ...<String>[
         '-e',
-        parameter.key,
-        parameter.value,
+        cockpitShellSingleQuote(parameter.key),
+        cockpitShellSingleQuote(parameter.value),
       ],
-      '$_testPackage/$_runner',
+      cockpitShellSingleQuote('$_testPackage/$_runner'),
     ], deadline);
     final output = '${instrumentation.stdout}';
     if (instrumentation.exitCode != 0 ||
         !output.contains('OK (1 test)') ||
         output.contains('INSTRUMENTATION_FAILED')) {
+      _verifiedDevices.remove(deviceId);
       throw StateError(
         _failureMessage(
           'Android UI Automation action $method failed',
@@ -165,6 +198,11 @@ final class CockpitAndroidUiAutomationClient
   }
 
   Future<void> _ensureInstalled(String deviceId, DateTime deadline) async {
+    final verifiedAt = _verifiedDevices[deviceId];
+    if (verifiedAt != null &&
+        _clock().difference(verifiedAt) < _installCheckCacheTtl) {
+      return;
+    }
     final driverCurrent = await _hasExpectedVersion(
       deviceId,
       _driverPackage,
@@ -177,12 +215,13 @@ final class CockpitAndroidUiAutomationClient
       _testDriverVersionCode,
       deadline,
     );
-    if (driverCurrent && testDriverCurrent) return;
-
-    final driver = await _resolveAsset('cockpit-driver.apk');
-    final testDriver = await _resolveAsset('cockpit-driver-test.apk');
-    await _install(deviceId, driver, deadline);
-    await _install(deviceId, testDriver, deadline);
+    if (!driverCurrent || !testDriverCurrent) {
+      final driver = await _resolveAsset('cockpit-driver.apk');
+      final testDriver = await _resolveAsset('cockpit-driver-test.apk');
+      await _install(deviceId, driver, deadline);
+      await _install(deviceId, testDriver, deadline);
+    }
+    _verifiedDevices[deviceId] = _clock();
   }
 
   Future<bool> _hasExpectedVersion(

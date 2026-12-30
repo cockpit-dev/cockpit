@@ -270,4 +270,101 @@ void main() {
     expect(result.node?.state('enabled'), isTrue);
     expect(result.node?.nativeIds, contains('New task'));
   });
+
+  test(
+    'computes bounding viewport for negative-origin left secondary monitor snapshots',
+    () {
+      final xml = CockpitNativeUiSnapshot.parse('''
+<hierarchy>
+  <node text="Window" bounds="[-1920,-100][-720,700]">
+    <node text="Save" bounds="[-1500,100][-1300,160]" />
+  </node>
+</hierarchy>
+''');
+      expect(xml.viewportLeft, -1920);
+      expect(xml.viewportTop, -100);
+      expect(xml.viewportWidth, 1200);
+      expect(xml.viewportHeight, 800);
+      final coordinate = xml.resolve(CockpitTestLocator(x: 0.5, y: 0.5));
+      expect(coordinate.found, isTrue);
+      expect(coordinate.centerX, -1320);
+      expect(coordinate.centerY, 300);
+
+      final json = CockpitNativeUiSnapshot.parse('''
+{"platform":"macos","windows":[{"role":"AXWindow","frame":{"x":-1920,"y":-100,"width":1200,"height":800},"children":[{"role":"AXButton","title":"OK","frame":{"x":-1500,"y":100,"width":100,"height":40}}]}]}
+''');
+      expect(json.viewportLeft, -1920);
+      expect(json.viewportTop, -100);
+      expect(json.viewportWidth, 1200);
+      expect(json.viewportHeight, 800);
+      final button = json.resolve(CockpitTestLocator(label: 'OK'));
+      expect(button.found, isTrue);
+      expect(button.centerX, -1450);
+      expect(button.centerY, 120);
+    },
+  );
+
+  test(
+    'does not inflate viewport width for right secondary monitor or zero-area nodes',
+    () {
+      final rightMonitor = CockpitNativeUiSnapshot.parse('''
+{"platform":"windows","tree":{"controlType":"Window","frame":{"x":1920,"y":0,"width":1200,"height":900},"children":[{"controlType":"Pane","frame":{"x":0,"y":0,"width":0,"height":0}},{"controlType":"Button","name":"Apply","frame":{"x":2020,"y":100,"width":120,"height":40}}]}}
+''');
+
+      expect(rightMonitor.viewportLeft, 1920);
+      expect(rightMonitor.viewportTop, 0);
+      expect(rightMonitor.viewportWidth, 1200);
+      expect(rightMonitor.viewportHeight, 900);
+      final coordinate = rightMonitor.resolve(
+        CockpitTestLocator(x: 0.25, y: 0.5),
+      );
+      expect(coordinate.centerX, 2220);
+      expect(coordinate.centerY, 450);
+    },
+  );
+
+  test(
+    'resolves relational locators cleanly on large trees and short-circuits empty relations',
+    () {
+      final buffer = StringBuffer(
+        '{"tree":{"role":"window","frame":{"x":0,"y":0,"width":1000,"height":2000},"children":[',
+      );
+      for (var i = 0; i < 1500; i += 1) {
+        if (i > 0) buffer.write(',');
+        buffer.write(
+          '{"role":"button","name":"Item $i","frame":{"x":10,"y":${i % 1900},"width":100,"height":20}}',
+        );
+      }
+      buffer.write(']}}');
+      final large = CockpitNativeUiSnapshot.parse(buffer.toString());
+
+      final match = large.resolve(
+        CockpitTestLocator(
+          text: 'Item 1499',
+          ancestor: CockpitTestLocator(role: 'window'),
+          above: CockpitTestLocator(text: 'Item 1500'),
+        ),
+      );
+      expect(match.found, isFalse);
+
+      final found = large.resolve(
+        CockpitTestLocator(
+          text: 'Item 1499',
+          ancestor: CockpitTestLocator(role: 'window'),
+          above: CockpitTestLocator(text: 'Item 1800'),
+        ),
+      );
+      expect(found.found, isFalse);
+
+      final valid = large.resolve(
+        CockpitTestLocator(
+          text: 'Item 5',
+          ancestor: CockpitTestLocator(role: 'window'),
+          above: CockpitTestLocator(text: 'Item 50'),
+        ),
+      );
+      expect(valid.found, isTrue);
+      expect(valid.node?.textValues, contains('Item 5'));
+    },
+  );
 }

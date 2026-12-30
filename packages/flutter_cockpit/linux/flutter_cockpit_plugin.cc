@@ -5,6 +5,7 @@
 #include <gst/gst.h>
 #include <gtk/gtk.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -138,70 +139,77 @@ bool HasRecordingPipelineSupport() {
 std::optional<std::filesystem::path> BuildTemporaryArtifactPath(
     const std::string& relative,
     std::string* failure_reason) {
-  if (relative.empty() || relative.front() == '/' ||
-      relative.find('\\') != std::string::npos) {
+  auto fail = [failure_reason]() -> std::nullopt_t {
     if (failure_reason != nullptr) {
       *failure_reason = "recordingInvalidPath";
     }
     return std::nullopt;
+  };
+
+  if (relative.empty() || relative.front() == '/' ||
+      relative.find('\\') != std::string::npos ||
+      relative.find('\0') != std::string::npos) {
+    return fail();
   }
 
-  auto root = std::filesystem::temp_directory_path() /
-              "flutter_cockpit_recordings";
+  const std::filesystem::path relative_path(relative);
+  if (relative_path.empty() || relative_path.is_absolute()) {
+    return fail();
+  }
+  for (const auto& part : relative_path) {
+    if (part == "." || part == "..") {
+      return fail();
+    }
+  }
+  const auto normalized_relative = relative_path.lexically_normal();
+  if (normalized_relative.empty() || normalized_relative == "." ||
+      normalized_relative == ".." || normalized_relative.is_absolute()) {
+    return fail();
+  }
+
   try {
     std::error_code error;
+    const auto root = std::filesystem::temp_directory_path(error) /
+                      "flutter_cockpit_recordings";
+    if (error) {
+      return fail();
+    }
     std::filesystem::create_directories(root, error);
     if (error) {
-      if (failure_reason != nullptr) {
-        *failure_reason = "recordingInvalidPath";
-      }
-      return std::nullopt;
+      return fail();
     }
     const auto canonical_root = std::filesystem::weakly_canonical(root, error);
     if (error) {
-      if (failure_reason != nullptr) {
-        *failure_reason = "recordingInvalidPath";
-      }
-      return std::nullopt;
+      return fail();
     }
-    const auto candidate = canonical_root /
-                           std::filesystem::path(relative).lexically_normal();
-    const auto canonical_parent =
-        std::filesystem::weakly_canonical(candidate.parent_path(), error);
+    const auto candidate = canonical_root / normalized_relative;
+    const auto canonical_candidate =
+        std::filesystem::weakly_canonical(candidate, error);
+    if (error || canonical_candidate == canonical_root ||
+        !canonical_candidate.has_filename()) {
+      return fail();
+    }
+    const auto relative_candidate =
+        std::filesystem::relative(canonical_candidate, canonical_root, error);
+    if (error || relative_candidate.empty() || relative_candidate == "." ||
+        relative_candidate == "..") {
+      return fail();
+    }
+    for (const auto& part : relative_candidate) {
+      if (part == "..") {
+        return fail();
+      }
+    }
+    std::filesystem::create_directories(canonical_candidate.parent_path(),
+                                        error);
     if (error) {
-      if (failure_reason != nullptr) {
-        *failure_reason = "recordingInvalidPath";
-      }
-      return std::nullopt;
+      return fail();
     }
-    const auto relative_parent =
-        std::filesystem::relative(canonical_parent, canonical_root, error);
-    const auto relative_parent_string = relative_parent.string();
-    if (error || relative_parent == ".." ||
-        relative_parent_string.rfind("..", 0) == 0) {
-      if (failure_reason != nullptr) {
-        *failure_reason = "recordingInvalidPath";
-      }
-      return std::nullopt;
-    }
-    std::filesystem::create_directories(canonical_parent, error);
-    if (error) {
-      if (failure_reason != nullptr) {
-        *failure_reason = "recordingInvalidPath";
-      }
-      return std::nullopt;
-    }
-    return canonical_parent / candidate.filename();
+    return canonical_candidate;
   } catch (const std::filesystem::filesystem_error&) {
-    if (failure_reason != nullptr) {
-      *failure_reason = "recordingInvalidPath";
-    }
-    return std::nullopt;
+    return fail();
   } catch (const std::exception&) {
-    if (failure_reason != nullptr) {
-      *failure_reason = "recordingInvalidPath";
-    }
-    return std::nullopt;
+    return fail();
   }
 }
 
@@ -323,7 +331,7 @@ FrameCapture ConvertPixbufToRgba(GdkPixbuf* pixbuf) {
 
   frame.width = width;
   frame.height = height;
-  frame.rgba.resize(static_cast<size_t>(width * height * 4));
+  frame.rgba.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
 
   for (int y = 0; y < height; ++y) {
     const guchar* source_row = pixels + (y * rowstride);
@@ -384,15 +392,8 @@ class CockpitLinuxRecorder {
   }
 
   ~CockpitLinuxRecorder() {
-    if (timer_id_ != 0) {
-      g_source_remove(timer_id_);
-      timer_id_ = 0;
-    }
-    if (pipeline_ != nullptr) {
-      gst_element_set_state(pipeline_, GST_STATE_NULL);
-      gst_object_unref(pipeline_);
-      pipeline_ = nullptr;
-    }
+    StopTimer();
+    ShutdownPipeline();
     g_weak_ref_clear(&view_ref_);
   }
 
@@ -411,9 +412,13 @@ class CockpitLinuxRecorder {
       *failure_reason = frame.failure_reason;
       return false;
     }
+    if (frame.width < 2 || frame.height < 2) {
+      *failure_reason = "Flutter view is too small for recording.";
+      return false;
+    }
 
-    width_ = frame.width;
-    height_ = frame.height;
+    width_ = std::max(frame.width & ~1, 2);
+    height_ = std::max(frame.height & ~1, 2);
 
     std::error_code error;
     std::filesystem::create_directories(output_path_.parent_path(), error);
@@ -424,6 +429,7 @@ class CockpitLinuxRecorder {
     }
 
     if (!PushFrame(frame, failure_reason)) {
+      ShutdownPipeline();
       return false;
     }
 
@@ -432,27 +438,42 @@ class CockpitLinuxRecorder {
     return true;
   }
 
-  RecordingStopResult Stop() {
-    RecordingStopResult result;
+  // Must be called on the GTK main thread before Finalize() runs off-thread.
+  void PrepareStop() {
+    StopTimer();
 
-    if (timer_id_ != 0) {
-      g_source_remove(timer_id_);
-      timer_id_ = 0;
+    if (encountered_error_ || pipeline_ == nullptr) {
+      return;
     }
 
-    if (!encountered_error_) {
-      auto view = GetView();
-      auto pixbuf_capture = CaptureViewPixbuf(view.get());
-      if (pixbuf_capture.success) {
-        auto frame = ConvertPixbufToRgba(pixbuf_capture.pixbuf.get());
-        if (frame.success) {
-          std::string failure_reason;
-          if (!PushFrame(frame, &failure_reason)) {
-            encountered_error_ = true;
-            failure_reason_ = failure_reason;
-          }
-        }
-      }
+    auto view = GetView();
+    auto pixbuf_capture = CaptureViewPixbuf(view.get());
+    if (!pixbuf_capture.success) {
+      return;
+    }
+    auto frame = ConvertPixbufToRgba(pixbuf_capture.pixbuf.get());
+    if (!frame.success) {
+      return;
+    }
+    if (!MatchesRecordingDimensions(frame)) {
+      return;
+    }
+    std::string failure_reason;
+    if (!PushFrame(frame, &failure_reason)) {
+      encountered_error_ = true;
+      failure_reason_ = failure_reason;
+      ShutdownPipeline();
+    }
+  }
+
+  // Safe to invoke from a background thread after PrepareStop() completes.
+  RecordingStopResult Finalize() {
+    RecordingStopResult result;
+
+    if (encountered_error_) {
+      ShutdownPipeline();
+      result.failure_reason = failure_reason_;
+      return result;
     }
 
     if (pipeline_ == nullptr || appsrc_ == nullptr) {
@@ -464,6 +485,7 @@ class CockpitLinuxRecorder {
 
     GstFlowReturn eos_result = gst_app_src_end_of_stream(GST_APP_SRC(appsrc_));
     if (eos_result != GST_FLOW_OK) {
+      ShutdownPipeline();
       result.failure_reason = "recordingEndOfStreamFailed";
       return result;
     }
@@ -474,10 +496,6 @@ class CockpitLinuxRecorder {
       return result;
     }
 
-    if (encountered_error_) {
-      result.failure_reason = failure_reason_;
-      return result;
-    }
     if (captured_frame_count_ == 0) {
       result.failure_reason = "recordingCapturedNoFrames";
       return result;
@@ -501,6 +519,28 @@ class CockpitLinuxRecorder {
                                                : G_SOURCE_REMOVE;
   }
 
+  void StopTimer() {
+    if (timer_id_ != 0) {
+      g_source_remove(timer_id_);
+      timer_id_ = 0;
+    }
+  }
+
+  void ShutdownPipeline() {
+    if (pipeline_ != nullptr) {
+      gst_element_set_state(pipeline_, GST_STATE_NULL);
+      gst_object_unref(pipeline_);
+      pipeline_ = nullptr;
+    }
+    appsrc_ = nullptr;
+  }
+
+  bool MatchesRecordingDimensions(const FrameCapture& frame) const {
+    return frame.width >= 2 && frame.height >= 2 &&
+           std::max(frame.width & ~1, 2) == width_ &&
+           std::max(frame.height & ~1, 2) == height_;
+  }
+
   GObjectHandle<FlView> GetView() {
     return AdoptGObject<FlView>(FL_VIEW(g_weak_ref_get(&view_ref_)));
   }
@@ -512,6 +552,7 @@ class CockpitLinuxRecorder {
       encountered_error_ = true;
       failure_reason_ = pixbuf_capture.failure_reason;
       timer_id_ = 0;
+      ShutdownPipeline();
       return false;
     }
 
@@ -520,19 +561,22 @@ class CockpitLinuxRecorder {
       encountered_error_ = true;
       failure_reason_ = frame.failure_reason;
       timer_id_ = 0;
+      ShutdownPipeline();
       return false;
     }
 
-    if (frame.width != width_ || frame.height != height_) {
+    if (!MatchesRecordingDimensions(frame)) {
       encountered_error_ = true;
       failure_reason_ = "Flutter view size changed during Linux recording.";
       timer_id_ = 0;
+      ShutdownPipeline();
       return false;
     }
 
     if (!PushFrame(frame, &failure_reason_)) {
       encountered_error_ = true;
       timer_id_ = 0;
+      ShutdownPipeline();
       return false;
     }
 
@@ -669,8 +713,16 @@ class CockpitLinuxRecorder {
       return false;
     }
 
-    GstBuffer* buffer =
-        gst_buffer_new_allocate(nullptr, frame.rgba.size(), nullptr);
+    if (!MatchesRecordingDimensions(frame)) {
+      if (failure_reason != nullptr) {
+        *failure_reason = "Flutter view size changed during Linux recording.";
+      }
+      return false;
+    }
+
+    const size_t row_bytes = static_cast<size_t>(width_) * 4;
+    const size_t frame_bytes = row_bytes * static_cast<size_t>(height_);
+    GstBuffer* buffer = gst_buffer_new_allocate(nullptr, frame_bytes, nullptr);
     if (buffer == nullptr) {
       if (failure_reason != nullptr) {
         *failure_reason = "GStreamer failed to allocate a video buffer.";
@@ -687,7 +739,16 @@ class CockpitLinuxRecorder {
       return false;
     }
 
-    memcpy(map.data, frame.rgba.data(), frame.rgba.size());
+    if (frame.width == width_ && frame.height == height_) {
+      memcpy(map.data, frame.rgba.data(), frame_bytes);
+    } else {
+      const size_t source_stride = static_cast<size_t>(frame.width) * 4;
+      for (int y = 0; y < height_; ++y) {
+        memcpy(map.data + (static_cast<size_t>(y) * row_bytes),
+               frame.rgba.data() + (static_cast<size_t>(y) * source_stride),
+               row_bytes);
+      }
+    }
     gst_buffer_unmap(buffer, &map);
 
     const GstClockTime pts = captured_frame_count_ * (GST_SECOND / kRecordingFrameRate);
@@ -727,6 +788,7 @@ class CockpitLinuxRecorder {
       if (failure_reason != nullptr) {
         *failure_reason = "recordingFinalizeTimeout";
       }
+      ShutdownPipeline();
       return false;
     }
 
@@ -749,10 +811,7 @@ class CockpitLinuxRecorder {
     }
 
     gst_message_unref(message);
-    gst_element_set_state(pipeline_, GST_STATE_NULL);
-    gst_object_unref(pipeline_);
-    pipeline_ = nullptr;
-    appsrc_ = nullptr;
+    ShutdownPipeline();
     return success;
   }
 
@@ -915,6 +974,12 @@ void HandleRecordingMethodCall(FlutterCockpitPlugin* self,
     return;
   }
 
+  if (strcmp(method, "cancelRecordingStart") == 0) {
+    g_autoptr(FlValue) value = fl_value_new_bool(FALSE);
+    Respond(method_call, SuccessResponse(value));
+    return;
+  }
+
   if (strcmp(method, "stopRecording") == 0) {
     if (self->recording_state ==
         FlutterCockpitPlugin::RecordingState::Stopping) {
@@ -940,6 +1005,9 @@ void HandleRecordingMethodCall(FlutterCockpitPlugin* self,
     self->recording_state = FlutterCockpitPlugin::RecordingState::Stopping;
     const guint64 token = self->session_token;
 
+    // Stop the GLib timer and capture the final GTK frame on the main thread.
+    recorder->PrepareStop();
+
     const gint64 duration_ms =
         (g_get_monotonic_time() - self->recording_started_at_us) / 1000;
     struct LinuxStopOperation {
@@ -959,7 +1027,7 @@ void HandleRecordingMethodCall(FlutterCockpitPlugin* self,
         {},
     };
     std::thread([operation]() {
-      operation->stop_result = operation->recorder->Stop();
+      operation->stop_result = operation->recorder->Finalize();
       g_main_context_invoke(
           nullptr,
           [](gpointer user_data) -> gboolean {

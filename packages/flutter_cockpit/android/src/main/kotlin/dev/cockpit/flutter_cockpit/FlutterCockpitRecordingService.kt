@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import java.io.File
@@ -174,8 +175,9 @@ internal class FlutterCockpitRecordingService : Service() {
         val outputFile =
             try {
                 FlutterCockpitRecordingPathResolver.resolve(cacheDir, relativePath)
-            } catch (_: Exception) {
-                failStart(sessionToken, "recordingInvalidPath")
+            } catch (error: Exception) {
+                Log.w(TAG, "Invalid recording path: ${error.message}", error)
+                failStart(sessionToken, "recordingInvalidPath", error.message)
                 return
             }
 
@@ -259,17 +261,22 @@ internal class FlutterCockpitRecordingService : Service() {
                 sessionToken,
                 mapOf<String, Any>("state" to "recording"),
             )
-        } catch (_: Exception) {
-            failStart(sessionToken, "recordingStartFailed")
+        } catch (error: Exception) {
+            Log.e(TAG, "Failed to start MediaProjection recording: ${error.message}", error)
+            failStart(sessionToken, "recordingStartFailed", error.message)
         }
     }
 
-    private fun failStart(sessionToken: Long, failureReason: String) {
+    private fun failStart(
+        sessionToken: Long,
+        failureReason: String,
+        failureDetail: String? = null,
+    ) {
         val partialOutput = outputPath?.let(::File)
         isFinalizing = true
         cleanupProjection()
         partialOutput?.delete()
-        resolvePendingStart(sessionToken, failedPayload(failureReason))
+        resolvePendingStart(sessionToken, failedPayload(failureReason, failureDetail))
         stopForegroundCompat()
         stopSelf()
     }
@@ -288,6 +295,7 @@ internal class FlutterCockpitRecordingService : Service() {
             }
         val outputFile = outputPath?.let(::File)
         var resolvedFailureReason = failureReason
+        var resolvedFailureDetail: String? = null
         var finalized = false
 
         try {
@@ -298,8 +306,10 @@ internal class FlutterCockpitRecordingService : Service() {
                 recorder.stop()
                 finalized = true
             }
-        } catch (_: RuntimeException) {
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "MediaRecorder.stop() failed: ${error.message}", error)
             resolvedFailureReason = resolvedFailureReason ?: "recordingFinalizeFailed"
+            resolvedFailureDetail = error.message
         } finally {
             cleanupProjection()
         }
@@ -323,7 +333,10 @@ internal class FlutterCockpitRecordingService : Service() {
                     "sourceFilePath" to outputFile.absolutePath,
                 )
             } else {
-                failedPayload(resolvedFailureReason ?: "recordingOutputMissing")
+                failedPayload(
+                    resolvedFailureReason ?: "recordingOutputMissing",
+                    resolvedFailureDetail,
+                )
             }
 
         try {
@@ -347,31 +360,36 @@ internal class FlutterCockpitRecordingService : Service() {
 
         try {
             virtualDisplay?.release()
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w(TAG, "virtualDisplay.release() failed: ${error.message}", error)
         }
         virtualDisplay = null
 
         try {
             mediaRecorder?.reset()
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w(TAG, "mediaRecorder.reset() failed: ${error.message}", error)
         }
         try {
             mediaRecorder?.release()
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w(TAG, "mediaRecorder.release() failed: ${error.message}", error)
         }
         mediaRecorder = null
 
         projectionCallback?.let { callback ->
             try {
                 mediaProjection?.unregisterCallback(callback)
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                Log.w(TAG, "mediaProjection.unregisterCallback() failed: ${error.message}", error)
             }
         }
         projectionCallback = null
 
         try {
             mediaProjection?.stop()
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w(TAG, "mediaProjection.stop() failed: ${error.message}", error)
         }
         mediaProjection = null
         outputPath = null
@@ -418,7 +436,8 @@ internal class FlutterCockpitRecordingService : Service() {
     private fun stopForegroundCompat() {
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w(TAG, "stopForeground() failed: ${error.message}", error)
         }
     }
 
@@ -445,6 +464,8 @@ internal class FlutterCockpitRecordingService : Service() {
         activeSessionToken != null || isFinalizing
 
     companion object {
+        private const val TAG = "FlutterCockpitRecording"
+        private const val MAX_CANCELLED_SESSION_TOKENS = 64
         private const val ACTION_START = "dev.cockpit.flutter_cockpit.action.START_RECORDING"
         private const val EXTRA_RESULT_CODE = "resultCode"
         private const val EXTRA_PROJECTION_DATA = "projectionData"
@@ -470,6 +491,10 @@ internal class FlutterCockpitRecordingService : Service() {
             onTerminated: (Map<String, Any?>) -> Unit,
         ) {
             synchronized(this) {
+                if (cancelledSessionTokens.remove(sessionToken)) {
+                    onStarted(failedPayload("recordingCancelled"))
+                    return
+                }
                 if (pendingStartCallback != null) {
                     onStarted(failedPayload("recordingAlreadyActive"))
                     return
@@ -489,8 +514,12 @@ internal class FlutterCockpitRecordingService : Service() {
                 }
             try {
                 ContextCompat.startForegroundService(context, intent)
-            } catch (_: Exception) {
-                resolvePendingStart(sessionToken, failedPayload("recordingStartFailed"))
+            } catch (error: Exception) {
+                Log.e(TAG, "startForegroundService() failed: ${error.message}", error)
+                resolvePendingStart(
+                    sessionToken,
+                    failedPayload("recordingStartFailed", error.message),
+                )
             }
         }
 
@@ -512,8 +541,17 @@ internal class FlutterCockpitRecordingService : Service() {
                     pendingStartToken = null
                     pendingStartCallback = null
                     sessionTerminationCallbacks.remove(sessionToken)
-                    cancelledSessionTokens.add(sessionToken)
                 }
+                if (cancelledSessionTokens.size >= MAX_CANCELLED_SESSION_TOKENS &&
+                    !cancelledSessionTokens.contains(sessionToken)
+                ) {
+                    val iterator = cancelledSessionTokens.iterator()
+                    if (iterator.hasNext()) {
+                        iterator.next()
+                        iterator.remove()
+                    }
+                }
+                cancelledSessionTokens.add(sessionToken)
             }
             activeService?.cancelSession(sessionToken)
         }
@@ -572,10 +610,21 @@ internal class FlutterCockpitRecordingService : Service() {
             }
         }
 
-        private fun failedPayload(failureReason: String): Map<String, Any?> =
-            mapOf(
+        private fun failedPayload(
+            failureReason: String,
+            failureDetail: String? = null,
+        ): Map<String, Any?> {
+            if (failureDetail.isNullOrBlank()) {
+                return mapOf(
+                    "state" to "failed",
+                    "failureReason" to failureReason,
+                )
+            }
+            return mapOf(
                 "state" to "failed",
                 "failureReason" to failureReason,
+                "failureDetail" to failureDetail,
             )
+        }
     }
 }

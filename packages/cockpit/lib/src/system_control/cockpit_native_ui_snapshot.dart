@@ -7,12 +7,16 @@ final class CockpitNativeUiSnapshot {
   CockpitNativeUiSnapshot._({
     required this.raw,
     required this.nodes,
+    required this.viewportLeft,
+    required this.viewportTop,
     required this.viewportWidth,
     required this.viewportHeight,
   });
 
   final String raw;
   final List<CockpitNativeUiNode> nodes;
+  final int viewportLeft;
+  final int viewportTop;
   final int viewportWidth;
   final int viewportHeight;
 
@@ -70,24 +74,14 @@ final class CockpitNativeUiSnapshot {
     }
 
     visit(document.rootElement, const <String>[]);
-    var width = 0;
-    var height = 0;
-    for (final node in nodes) {
-      final bounds = node.bounds;
-      if (bounds == null) continue;
-      if (bounds.right > width) width = bounds.right;
-      if (bounds.bottom > height) height = bounds.bottom;
-    }
-    if (width <= 0 || height <= 0) {
-      throw const FormatException(
-        'Native UI tree does not contain a usable viewport.',
-      );
-    }
+    final viewport = _computeViewport(nodes);
     return CockpitNativeUiSnapshot._(
       raw: raw,
       nodes: List<CockpitNativeUiNode>.unmodifiable(nodes),
-      viewportWidth: width,
-      viewportHeight: height,
+      viewportLeft: viewport.left,
+      viewportTop: viewport.top,
+      viewportWidth: viewport.width,
+      viewportHeight: viewport.height,
     );
   }
 
@@ -222,24 +216,14 @@ final class CockpitNativeUiSnapshot {
     for (final root in roots) {
       visit(root, const <String>[], rootCounts);
     }
-    var width = 0;
-    var height = 0;
-    for (final node in nodes) {
-      final bounds = node.bounds;
-      if (bounds == null) continue;
-      if (bounds.right > width) width = bounds.right;
-      if (bounds.bottom > height) height = bounds.bottom;
-    }
-    if (width <= 0 || height <= 0) {
-      throw const FormatException(
-        'Native UI tree does not contain a usable viewport.',
-      );
-    }
+    final viewport = _computeViewport(nodes);
     return CockpitNativeUiSnapshot._(
       raw: raw,
       nodes: List<CockpitNativeUiNode>.unmodifiable(nodes),
-      viewportWidth: width,
-      viewportHeight: height,
+      viewportLeft: viewport.left,
+      viewportTop: viewport.top,
+      viewportWidth: viewport.width,
+      viewportHeight: viewport.height,
     );
   }
 
@@ -271,8 +255,12 @@ final class CockpitNativeUiSnapshot {
       return CockpitNativeUiResolution.coordinate(
         locator: locator,
         adapter: adapter,
-        x: (locator.x! * viewportWidth).round().clamp(0, viewportWidth - 1),
-        y: (locator.y! * viewportHeight).round().clamp(0, viewportHeight - 1),
+        x:
+            viewportLeft +
+            (locator.x! * viewportWidth).round().clamp(0, viewportWidth - 1),
+        y:
+            viewportTop +
+            (locator.y! * viewportHeight).round().clamp(0, viewportHeight - 1),
       );
     }
     if (locator.strategy == CockpitTestLocatorStrategy.visual) {
@@ -327,6 +315,89 @@ final class CockpitNativeUiSnapshot {
     required bool flutterAware,
     required bool ignoreVisibility,
   }) {
+    final ancestorPaths = locator.ancestor == null
+        ? null
+        : _resolvedRelationNodes(
+            locator.ancestor!,
+            flutterAware: flutterAware,
+            ignoreVisibility: ignoreVisibility,
+          ).map((candidate) => candidate.path).toSet();
+    if (ancestorPaths != null && ancestorPaths.isEmpty) {
+      return const <CockpitNativeUiNode>[];
+    }
+    final childParentPaths = locator.child == null
+        ? null
+        : _resolvedRelationNodes(
+                locator.child!,
+                flutterAware: flutterAware,
+                ignoreVisibility: ignoreVisibility,
+              )
+              .map((candidate) => candidate.parentPath)
+              .whereType<String>()
+              .toSet();
+    if (childParentPaths != null && childParentPaths.isEmpty) {
+      return const <CockpitNativeUiNode>[];
+    }
+    final descendantAncestorPaths = locator.descendant == null
+        ? null
+        : <String>{
+            for (final candidate in _resolvedRelationNodes(
+              locator.descendant!,
+              flutterAware: flutterAware,
+              ignoreVisibility: ignoreVisibility,
+            ))
+              ...candidate.ancestorPaths,
+          };
+    if (descendantAncestorPaths != null && descendantAncestorPaths.isEmpty) {
+      return const <CockpitNativeUiNode>[];
+    }
+    final spatialRelations =
+        <
+          ({
+            List<CockpitNativeUiNode> candidates,
+            bool Function(CockpitNativeUiBounds, CockpitNativeUiBounds) matches,
+          })
+        >[
+          if (locator.above case final reference?)
+            (
+              candidates: _resolvedRelationNodes(
+                reference,
+                flutterAware: flutterAware,
+                ignoreVisibility: ignoreVisibility,
+              ),
+              matches: (subject, target) => subject.bottom <= target.top,
+            ),
+          if (locator.below case final reference?)
+            (
+              candidates: _resolvedRelationNodes(
+                reference,
+                flutterAware: flutterAware,
+                ignoreVisibility: ignoreVisibility,
+              ),
+              matches: (subject, target) => subject.top >= target.bottom,
+            ),
+          if (locator.leftOf case final reference?)
+            (
+              candidates: _resolvedRelationNodes(
+                reference,
+                flutterAware: flutterAware,
+                ignoreVisibility: ignoreVisibility,
+              ),
+              matches: (subject, target) => subject.right <= target.left,
+            ),
+          if (locator.rightOf case final reference?)
+            (
+              candidates: _resolvedRelationNodes(
+                reference,
+                flutterAware: flutterAware,
+                ignoreVisibility: ignoreVisibility,
+              ),
+              matches: (subject, target) => subject.left >= target.right,
+            ),
+        ];
+    if (spatialRelations.any((relation) => relation.candidates.isEmpty)) {
+      return const <CockpitNativeUiNode>[];
+    }
     final matches = nodes
         .where(
           (node) =>
@@ -336,8 +407,10 @@ final class CockpitNativeUiSnapshot {
               _matchesLocator(
                 node,
                 locator,
-                flutterAware: flutterAware,
-                ignoreVisibility: ignoreVisibility,
+                ancestorPaths: ancestorPaths,
+                childParentPaths: childParentPaths,
+                descendantAncestorPaths: descendantAncestorPaths,
+                spatialRelations: spatialRelations,
               ),
         )
         .toList(growable: false);
@@ -437,8 +510,16 @@ final class CockpitNativeUiSnapshot {
   bool _matchesLocator(
     CockpitNativeUiNode node,
     CockpitTestLocator locator, {
-    required bool flutterAware,
-    required bool ignoreVisibility,
+    required Set<String>? ancestorPaths,
+    required Set<String>? childParentPaths,
+    required Set<String>? descendantAncestorPaths,
+    required List<
+      ({
+        List<CockpitNativeUiNode> candidates,
+        bool Function(CockpitNativeUiBounds, CockpitNativeUiBounds) matches,
+      })
+    >
+    spatialRelations,
   }) {
     for (final signal in locator.signals) {
       if (!_matchesSignal(
@@ -453,71 +534,29 @@ final class CockpitNativeUiSnapshot {
     for (final state in locator.stateMap.entries) {
       if (node.state(state.key) != state.value) return false;
     }
-    if (locator.ancestor case final ancestor?) {
-      final paths = _resolvedRelationNodes(
-        ancestor,
-        flutterAware: flutterAware,
-        ignoreVisibility: ignoreVisibility,
-      ).map((candidate) => candidate.path).toSet();
-      if (!node.ancestorPaths.any(paths.contains)) return false;
+    if (ancestorPaths != null &&
+        !node.ancestorPaths.any(ancestorPaths.contains)) {
+      return false;
     }
-    if (locator.child case final child?) {
-      if (!_resolvedRelationNodes(
-        child,
-        flutterAware: flutterAware,
-        ignoreVisibility: ignoreVisibility,
-      ).any((candidate) => candidate.parentPath == node.path)) {
-        return false;
-      }
+    if (childParentPaths != null && !childParentPaths.contains(node.path)) {
+      return false;
     }
-    if (locator.descendant case final descendant?) {
-      if (!_resolvedRelationNodes(
-        descendant,
-        flutterAware: flutterAware,
-        ignoreVisibility: ignoreVisibility,
-      ).any((candidate) => candidate.ancestorPaths.contains(node.path))) {
-        return false;
-      }
+    if (descendantAncestorPaths != null &&
+        !descendantAncestorPaths.contains(node.path)) {
+      return false;
     }
-    for (final relation
-        in <
-          ({
-            CockpitTestLocator? locator,
-            bool Function(CockpitNativeUiBounds, CockpitNativeUiBounds) matches,
-          })
-        >[
-          (
-            locator: locator.above,
-            matches: (subject, reference) => subject.bottom <= reference.top,
-          ),
-          (
-            locator: locator.below,
-            matches: (subject, reference) => subject.top >= reference.bottom,
-          ),
-          (
-            locator: locator.leftOf,
-            matches: (subject, reference) => subject.right <= reference.left,
-          ),
-          (
-            locator: locator.rightOf,
-            matches: (subject, reference) => subject.left >= reference.right,
-          ),
-        ]) {
-      final reference = relation.locator;
-      if (reference == null) continue;
+    if (spatialRelations.isNotEmpty) {
       final bounds = node.bounds;
-      if (bounds == null ||
-          !_resolvedRelationNodes(
-            reference,
-            flutterAware: flutterAware,
-            ignoreVisibility: ignoreVisibility,
-          ).any(
-            (candidate) =>
-                candidate.path != node.path &&
-                candidate.bounds != null &&
-                relation.matches(bounds, candidate.bounds!),
-          )) {
-        return false;
+      if (bounds == null) return false;
+      for (final relation in spatialRelations) {
+        if (!relation.candidates.any(
+          (candidate) =>
+              candidate.path != node.path &&
+              candidate.bounds != null &&
+              relation.matches(bounds, candidate.bounds!),
+        )) {
+          return false;
+        }
       }
     }
     return true;
@@ -795,6 +834,41 @@ final class CockpitNativeUiResolution {
   bool get ambiguous => !found && matchCount > 1;
   int? get centerX => x ?? node?.bounds?.centerX;
   int? get centerY => y ?? node?.bounds?.centerY;
+}
+
+({int left, int top, int width, int height}) _computeViewport(
+  List<CockpitNativeUiNode> nodes,
+) {
+  int? minLeft;
+  int? minTop;
+  int? maxRight;
+  int? maxBottom;
+  for (final node in nodes) {
+    final bounds = node.bounds;
+    if (bounds == null || !bounds.hasArea) continue;
+    if (minLeft == null || bounds.left < minLeft) minLeft = bounds.left;
+    if (minTop == null || bounds.top < minTop) minTop = bounds.top;
+    if (maxRight == null || bounds.right > maxRight) maxRight = bounds.right;
+    if (maxBottom == null || bounds.bottom > maxBottom) {
+      maxBottom = bounds.bottom;
+    }
+  }
+  if (minLeft == null ||
+      minTop == null ||
+      maxRight == null ||
+      maxBottom == null) {
+    throw const FormatException(
+      'Native UI tree does not contain a usable viewport.',
+    );
+  }
+  final width = maxRight - minLeft;
+  final height = maxBottom - minTop;
+  if (width <= 0 || height <= 0) {
+    throw const FormatException(
+      'Native UI tree does not contain a usable viewport.',
+    );
+  }
+  return (left: minLeft, top: minTop, width: width, height: height);
 }
 
 CockpitNativeUiBounds? _readBounds(Map<String, String> attributes) {

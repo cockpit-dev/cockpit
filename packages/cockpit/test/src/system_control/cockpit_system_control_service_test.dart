@@ -867,15 +867,55 @@ void main() {
         CockpitSystemControlAction.readUiTree,
         CockpitSystemControlAction.openUrl,
         CockpitSystemControlAction.readSystemState,
+        CockpitSystemControlAction.captureScreenshot,
+        CockpitSystemControlAction.setAppearance,
+        CockpitSystemControlAction.setLocation,
+        CockpitSystemControlAction.grantPermission,
       ]),
     );
     expect(
+      result.profile
+          .capabilityFor(CockpitSystemControlAction.captureScreenshot)
+          ?.strategy,
+      'browser.cdp.captureScreenshot',
+    );
+    expect(
+      result.profile
+          .capabilityFor(CockpitSystemControlAction.setAppearance)
+          ?.strategy,
+      'browser.cdp.setEmulatedMedia',
+    );
+    expect(
+      result.profile
+          .capabilityFor(CockpitSystemControlAction.setLocation)
+          ?.strategy,
+      'browser.cdp.setGeolocationOverride',
+    );
+    expect(
+      result.profile
+          .capabilityFor(CockpitSystemControlAction.grantPermission)
+          ?.strategy,
+      'browser.cdp.grantPermissions',
+    );
+    expect(
       result.profile.availableActions,
-      isNot(contains(CockpitSystemControlAction.grantPermission)),
+      isNot(contains(CockpitSystemControlAction.setClipboard)),
     );
     expect(
       result.metadata['cdpWebSocketUrl'],
       'ws://127.0.0.1:9222/devtools/page/1',
+    );
+
+    final withoutWindowTarget = await service.describe(
+      const CockpitSystemControlDescribeRequest(
+        platform: 'web',
+        deviceId: 'chrome',
+        metadata: <String, Object?>{'cdpUrl': 'http://127.0.0.1:9222'},
+      ),
+    );
+    expect(
+      withoutWindowTarget.profile.availableActions,
+      contains(CockpitSystemControlAction.captureScreenshot),
     );
   });
 
@@ -922,7 +962,7 @@ void main() {
         const CockpitSystemControlDescribeRequest(platform: 'macos'),
       );
       expect(
-        withoutTarget.profile.availableActions,
+        withoutTarget.profile.blockedActions,
         contains(CockpitSystemControlAction.tap),
       );
       expect(
@@ -1419,6 +1459,189 @@ void main() {
       );
     }
   });
+
+  test('caches adb get-state probe briefly using injected clock', () async {
+    var now = DateTime.utc(2026, 1, 1);
+    var probeCalls = 0;
+    final service = CockpitSystemControlService(
+      clock: () => now,
+      androidDeviceStateProbe: (deviceId, {required timeout}) async {
+        probeCalls += 1;
+        return const CockpitAndroidDeviceProbeResult.reachable('device');
+      },
+    );
+
+    await service.describe(
+      const CockpitSystemControlDescribeRequest(
+        platform: 'android',
+        deviceId: 'emulator-5554',
+      ),
+    );
+    now = now.add(const Duration(seconds: 4));
+    await service.describe(
+      const CockpitSystemControlDescribeRequest(
+        platform: 'android',
+        deviceId: 'emulator-5554',
+      ),
+    );
+    expect(probeCalls, 1);
+
+    now = now.add(const Duration(seconds: 2));
+    await service.describe(
+      const CockpitSystemControlDescribeRequest(
+        platform: 'android',
+        deviceId: 'emulator-5554',
+      ),
+    );
+    expect(probeCalls, 2);
+  });
+
+  test(
+    'linux and web probe caches use injected clock without sliding TTL extension',
+    () async {
+      var now = DateTime.utc(2026, 1, 1);
+      var linuxProbes = 0;
+      var webProbes = 0;
+      final service = CockpitSystemControlService(
+        clock: () => now,
+        linuxHost: true,
+        linuxAtSpiProbe: ({required timeout}) async {
+          linuxProbes += 1;
+          return const CockpitLinuxAtSpiProbeResult.available();
+        },
+        webCdpProbe: ({required cdpUrl, required timeout}) async {
+          webProbes += 1;
+          return const CockpitWebCdpProbeResult.blocked('down');
+        },
+      );
+
+      await service.describe(
+        const CockpitSystemControlDescribeRequest(
+          platform: 'linux',
+          deviceId: 'host',
+        ),
+      );
+      await service.describe(
+        const CockpitSystemControlDescribeRequest(
+          platform: 'web',
+          deviceId: 'chrome',
+          metadata: <String, Object?>{'cdpUrl': 'http://127.0.0.1:9222'},
+        ),
+      );
+      expect(linuxProbes, 1);
+      expect(webProbes, 1);
+
+      now = now.add(const Duration(seconds: 1, milliseconds: 500));
+      await service.describe(
+        const CockpitSystemControlDescribeRequest(
+          platform: 'web',
+          deviceId: 'chrome',
+          metadata: <String, Object?>{'cdpUrl': 'http://127.0.0.1:9222'},
+        ),
+      );
+      expect(webProbes, 1);
+
+      now = now.add(const Duration(seconds: 1));
+      await service.describe(
+        const CockpitSystemControlDescribeRequest(
+          platform: 'web',
+          deviceId: 'chrome',
+          metadata: <String, Object?>{'cdpUrl': 'http://127.0.0.1:9222'},
+        ),
+      );
+      expect(webProbes, 2);
+
+      now = now.add(const Duration(seconds: 3));
+      await service.describe(
+        const CockpitSystemControlDescribeRequest(
+          platform: 'linux',
+          deviceId: 'host',
+        ),
+      );
+      expect(linuxProbes, 2);
+    },
+  );
+
+  test(
+    'web CDP and iOS WDA probe caches evict oldest entries when bounded capacity is reached',
+    () async {
+      final now = DateTime.utc(2026, 1, 1);
+      final webCalls = <String>[];
+      final iosCalls = <String>[];
+      final service = CockpitSystemControlService(
+        clock: () => now,
+        webCdpProbe: ({required cdpUrl, required timeout}) async {
+          webCalls.add(cdpUrl);
+          return const CockpitWebCdpProbeResult(
+            available: true,
+            webSocketUrl: 'ws://127.0.0.1:9222/devtools/page/1',
+          );
+        },
+        iosWdaEndpointProbe: (uri, {required timeout}) async {
+          iosCalls.add(uri.toString());
+          return true;
+        },
+      );
+
+      for (var i = 0; i < 65; i += 1) {
+        await service.describe(
+          CockpitSystemControlDescribeRequest(
+            platform: 'web',
+            deviceId: 'chrome',
+            metadata: <String, Object?>{
+              'cdpUrl': 'http://127.0.0.1:${9200 + i}',
+            },
+          ),
+        );
+        await service.describe(
+          CockpitSystemControlDescribeRequest(
+            platform: 'ios',
+            deviceId: '6FD25DED-11E9-4AE9-B4B5-EDF4601981DC',
+            metadata: <String, Object?>{
+              'wdaUrl': 'http://127.0.0.1:${8100 + i}',
+            },
+          ),
+        );
+      }
+      expect(webCalls, hasLength(65));
+      expect(iosCalls, hasLength(65));
+
+      // Entry 0 was evicted when entry 64 was inserted, while entry 64 stayed cached.
+      await service.describe(
+        const CockpitSystemControlDescribeRequest(
+          platform: 'web',
+          deviceId: 'chrome',
+          metadata: <String, Object?>{'cdpUrl': 'http://127.0.0.1:9264'},
+        ),
+      );
+      await service.describe(
+        const CockpitSystemControlDescribeRequest(
+          platform: 'ios',
+          deviceId: '6FD25DED-11E9-4AE9-B4B5-EDF4601981DC',
+          metadata: <String, Object?>{'wdaUrl': 'http://127.0.0.1:8164'},
+        ),
+      );
+      expect(webCalls, hasLength(65));
+      expect(iosCalls, hasLength(65));
+
+      await service.describe(
+        const CockpitSystemControlDescribeRequest(
+          platform: 'web',
+          deviceId: 'chrome',
+          metadata: <String, Object?>{'cdpUrl': 'http://127.0.0.1:9200'},
+        ),
+      );
+      await service.describe(
+        const CockpitSystemControlDescribeRequest(
+          platform: 'ios',
+          deviceId: '6FD25DED-11E9-4AE9-B4B5-EDF4601981DC',
+          metadata: <String, Object?>{'wdaUrl': 'http://127.0.0.1:8100'},
+        ),
+      );
+      expect(webCalls, hasLength(66));
+      expect(iosCalls, hasLength(66));
+    },
+  );
 }
 
 final class _AdbByteStderrProcessManager implements CockpitProcessManager {
@@ -1505,6 +1728,13 @@ Map<String, Object?> _validParametersFor(
   };
   for (final parameter in capability.parameters) {
     parameters[parameter.name] = _sampleValueFor(parameter);
+  }
+  if (capability.strategy == 'xcrun.simctl.get_app_container+cp') {
+    if (capability.action == CockpitSystemControlAction.pushFile) {
+      parameters['destinationPath'] = 'Documents/cockpit-destination.dat';
+    } else if (capability.action == CockpitSystemControlAction.pullFile) {
+      parameters['sourcePath'] = 'Documents/cockpit-source.dat';
+    }
   }
   return parameters;
 }

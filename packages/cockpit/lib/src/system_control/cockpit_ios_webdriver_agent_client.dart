@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
 import '../infrastructure/cockpit_process_manager.dart';
+import '../platform/ios/cockpit_ios_device_connection.dart';
 import 'cockpit_system_control_action.dart';
 import 'cockpit_system_control_adapter.dart';
 
@@ -44,12 +46,23 @@ final class CockpitIosWebDriverAgentClient {
   final http.Client? _httpClient;
   final CockpitIosWdaHttpClientFactory _httpClientFactory;
   final CockpitIosWdaProcessRunner _processRunner;
+  final Map<String, CockpitIosWdaSession> _sessionCache =
+      <String, CockpitIosWdaSession>{};
+
+  void clearSessionCache([Uri? baseUri]) {
+    if (baseUri == null) {
+      _sessionCache.clear();
+    } else {
+      _sessionCache.remove(_sessionCacheKey(baseUri));
+    }
+  }
 
   Future<void> ping(Uri baseUri, {required Duration timeout}) {
+    final deadline = _WdaDeadline(timeout);
     return _withClient((client) async {
       final response = await client
           .get(_resolve(baseUri, '/status'))
-          .timeout(timeout);
+          .timeout(deadline.remaining);
       _ensureSuccess(response, 'read WebDriverAgent status');
       _decodeObject(response.body);
     });
@@ -59,13 +72,18 @@ final class CockpitIosWebDriverAgentClient {
     Uri baseUri, {
     required Duration timeout,
   }) async {
-    final session = await resolveSession(baseUri, timeout: timeout);
+    final deadline = _WdaDeadline(timeout);
     return _withClient((client) async {
+      final session = await _resolveSessionWithClient(
+        client,
+        baseUri,
+        deadline: deadline,
+      );
       final response = await _getSession(
         client,
         session,
         'screenshot',
-        timeout: timeout,
+        deadline: deadline,
       );
       final value = _decodeObject(response.body)['value'];
       if (value is! String || value.trim().isEmpty) {
@@ -81,29 +99,49 @@ final class CockpitIosWebDriverAgentClient {
     Uri baseUri, {
     required Duration timeout,
   }) async {
-    return _withClient((client) async {
-      final response = await client
-          .get(_resolve(baseUri, '/status'))
-          .timeout(timeout);
-      _ensureSuccess(response, 'read WebDriverAgent status');
-      final decoded = _decodeObject(response.body);
-      final resolvedSessionId =
-          _readNestedString(decoded, const <String>['sessionId']) ??
-          _readNestedString(decoded, const <String>['value', 'sessionId']);
-      if (resolvedSessionId == null || resolvedSessionId.trim().isEmpty) {
-        return _createSession(client, baseUri, timeout: timeout);
-      }
-      return CockpitIosWdaSession(
-        baseUri: baseUri,
-        sessionId: resolvedSessionId.trim(),
-      );
-    });
+    final deadline = _WdaDeadline(timeout);
+    return _withClient(
+      (client) =>
+          _resolveSessionWithClient(client, baseUri, deadline: deadline),
+    );
   }
+
+  Future<CockpitIosWdaSession> _resolveSessionWithClient(
+    http.Client client,
+    Uri baseUri, {
+    required _WdaDeadline deadline,
+  }) async {
+    final cacheKey = _sessionCacheKey(baseUri);
+    final cached = _sessionCache[cacheKey];
+    if (cached != null) {
+      return cached;
+    }
+    final response = await client
+        .get(_resolve(baseUri, '/status'))
+        .timeout(deadline.remaining);
+    _ensureSuccess(response, 'read WebDriverAgent status');
+    final decoded = _decodeObject(response.body);
+    final resolvedSessionId =
+        _readNestedString(decoded, const <String>['sessionId']) ??
+        _readNestedString(decoded, const <String>['value', 'sessionId']);
+    final session =
+        resolvedSessionId == null || resolvedSessionId.trim().isEmpty
+        ? await _createSession(client, baseUri, deadline: deadline)
+        : CockpitIosWdaSession(
+            baseUri: baseUri,
+            sessionId: resolvedSessionId.trim(),
+          );
+    _sessionCache[cacheKey] = session;
+    return session;
+  }
+
+  String _sessionCacheKey(Uri baseUri) =>
+      baseUri.replace(query: '', fragment: '').toString();
 
   Future<CockpitIosWdaSession> _createSession(
     http.Client client,
     Uri baseUri, {
-    required Duration timeout,
+    required _WdaDeadline deadline,
   }) async {
     final response = await client
         .post(
@@ -118,7 +156,7 @@ final class CockpitIosWebDriverAgentClient {
             'desiredCapabilities': <String, Object?>{},
           }),
         )
-        .timeout(timeout);
+        .timeout(deadline.remaining);
     _ensureSuccess(response, 'create WebDriverAgent session');
     final decoded = _decodeObject(response.body);
     final resolvedSessionId =
@@ -189,8 +227,13 @@ final class CockpitIosWebDriverAgentClient {
     CockpitIosWdaCommand command, {
     required Duration timeout,
   }) async {
-    final session = await resolveSession(command.baseUri, timeout: timeout);
+    final deadline = _WdaDeadline(timeout);
     return _withClient((client) async {
+      final session = await _resolveSessionWithClient(
+        client,
+        command.baseUri,
+        deadline: deadline,
+      );
       switch (command.action) {
         case CockpitIosWdaAction.tap:
           final x = _requiredInt(command.parameters, 'x');
@@ -198,7 +241,7 @@ final class CockpitIosWebDriverAgentClient {
           await _postSession(client, session, 'wda/tap', <String, Object?>{
             'x': x,
             'y': y,
-          }, timeout: timeout);
+          }, deadline: deadline);
           return 'tap x=$x y=$y';
         case CockpitIosWdaAction.longPress:
           final x = _requiredInt(command.parameters, 'x');
@@ -225,7 +268,7 @@ final class CockpitIosWebDriverAgentClient {
                 ],
               },
             ],
-          }, timeout: timeout);
+          }, deadline: deadline);
           return 'longPress x=$x y=$y durationMs=$durationMs';
         case CockpitIosWdaAction.drag:
           final startX = _requiredInt(command.parameters, 'startX');
@@ -260,7 +303,7 @@ final class CockpitIosWebDriverAgentClient {
                 ],
               },
             ],
-          }, timeout: timeout);
+          }, deadline: deadline);
           return 'drag start=($startX,$startY) end=($endX,$endY) durationMs=$durationMs';
         case CockpitIosWdaAction.typeText:
           final text = _requiredString(command.parameters, 'text');
@@ -272,11 +315,11 @@ final class CockpitIosWebDriverAgentClient {
                 'actions': _keyboardActions(text),
               },
             ],
-          }, timeout: timeout);
+          }, deadline: deadline);
           return 'typeText length=${text.length}';
         case CockpitIosWdaAction.pressKey:
           final key = _requiredString(command.parameters, 'key');
-          final mapped = _mapKey(key);
+          final mapped = mapKey(key);
           final repeat =
               _optionalPositiveInt(command.parameters, 'repeat') ?? 1;
           if (repeat > 500) {
@@ -295,7 +338,7 @@ final class CockpitIosWebDriverAgentClient {
                 ],
               },
             ],
-          }, timeout: timeout);
+          }, deadline: deadline);
           return 'pressKey key=$key repeat=$repeat';
         case CockpitIosWdaAction.dismissSystemDialog:
           final mode =
@@ -311,7 +354,7 @@ final class CockpitIosWebDriverAgentClient {
             session,
             endpoint,
             const <String, Object?>{},
-            timeout: timeout,
+            deadline: deadline,
           );
           return 'dismissSystemDialog mode=$mode';
         case CockpitIosWdaAction.dismissKeyboard:
@@ -320,7 +363,7 @@ final class CockpitIosWebDriverAgentClient {
             session,
             'wda/keyboard/dismiss',
             const <String, Object?>{},
-            timeout: timeout,
+            deadline: deadline,
           );
           return 'dismissKeyboard';
         case CockpitIosWdaAction.pressButton:
@@ -337,7 +380,7 @@ final class CockpitIosWebDriverAgentClient {
               'name': _mapButtonName(name),
               if (durationMs != null) 'duration': durationMs / 1000.0,
             },
-            timeout: timeout,
+            deadline: deadline,
           );
           return 'pressButton name=$name';
         case CockpitIosWdaAction.pressHome:
@@ -348,7 +391,7 @@ final class CockpitIosWebDriverAgentClient {
             session.baseUri,
             'wda/homescreen',
             const <String, Object?>{},
-            timeout: timeout,
+            deadline: deadline,
           );
           return 'pressHome';
         case CockpitIosWdaAction.activateApp:
@@ -358,7 +401,7 @@ final class CockpitIosWebDriverAgentClient {
             session,
             'wda/apps/activate',
             <String, Object?>{'bundleId': bundleId},
-            timeout: timeout,
+            deadline: deadline,
           );
           return 'activateApp bundleId=$bundleId';
         case CockpitIosWdaAction.terminateApp:
@@ -368,7 +411,7 @@ final class CockpitIosWebDriverAgentClient {
             session,
             'wda/apps/terminate',
             <String, Object?>{'bundleId': bundleId},
-            timeout: timeout,
+            deadline: deadline,
           );
           return 'terminateApp bundleId=$bundleId';
         case CockpitIosWdaAction.setOrientation:
@@ -378,21 +421,9 @@ final class CockpitIosWebDriverAgentClient {
           );
           await _postSession(client, session, 'orientation', <String, Object?>{
             'orientation': _mapOrientation(orientation),
-          }, timeout: timeout);
+          }, deadline: deadline);
           return 'setOrientation orientation=$orientation';
         case CockpitIosWdaAction.readUiTree:
-          // Prefer the foreground source so a session that survived a
-          // simulator app switch cannot expose a previous application's tree.
-          // Callers resolving a target may explicitly request the session
-          // source as a bounded fallback: older WDA builds can briefly lag the
-          // foreground snapshot endpoint during Flutter route transitions.
-          // WDA's JSON tree always evaluates `customActions` for every node,
-          // even when visibility/accessibility attributes are excluded.  On
-          // a Flutter hierarchy this can keep XCTest busy for the whole
-          // command deadline after an app handoff.  The XML source honours
-          // excluded attributes and omits that expensive lookup while still
-          // retaining type, label, value, bounds, and enabled state required
-          // by native locator resolution.
           final queryParameters = command.fullSource
               ? const <String, String>{'format': 'xml'}
               : command.stabilitySnapshot
@@ -408,14 +439,14 @@ final class CockpitIosWebDriverAgentClient {
                   session,
                   'source',
                   queryParameters: queryParameters,
-                  timeout: timeout,
+                  deadline: deadline,
                 )
               : await _getRoot(
                   client,
                   session.baseUri,
                   'source',
                   queryParameters: queryParameters,
-                  timeout: timeout,
+                  deadline: deadline,
                 );
           final decoded = _decodeObject(response.body);
           final value = decoded['value'];
@@ -427,16 +458,12 @@ final class CockpitIosWebDriverAgentClient {
           if (command.parameters['activate'] == true &&
               bundleId != null &&
               bundleId.trim().isNotEmpty) {
-            // A simulator relaunch through simctl can leave an existing WDA
-            // session bound to the previous foreground application. Re-select
-            // the target before querying so mixed-plane locators stay scoped
-            // to the requested app instead of a neighboring process.
             await _postSessionOrNull(
               client,
               session,
               'wda/apps/activate',
               <String, Object?>{'bundleId': bundleId.trim()},
-              timeout: timeout,
+              deadline: deadline,
             );
           }
           final response = await _postSession(
@@ -444,7 +471,7 @@ final class CockpitIosWebDriverAgentClient {
             session,
             'element',
             <String, Object?>{'using': using, 'value': value},
-            timeout: timeout,
+            deadline: deadline,
           );
           final elementId = _readElementId(response.body);
           if (elementId == null) {
@@ -456,7 +483,7 @@ final class CockpitIosWebDriverAgentClient {
             client,
             session,
             'element/$elementId/rect',
-            timeout: timeout,
+            deadline: deadline,
           );
           final decodedRect = _decodeObject(rect.body);
           final valueRect = decodedRect['value'];
@@ -490,7 +517,7 @@ final class CockpitIosWebDriverAgentClient {
             client,
             session,
             'wda/device/info',
-            timeout: timeout,
+            deadline: deadline,
           );
           return response.body;
         case CockpitIosWdaAction.readFocusState:
@@ -498,13 +525,13 @@ final class CockpitIosWebDriverAgentClient {
             client,
             session,
             'wda/keyboard/isShown',
-            timeout: timeout,
+            deadline: deadline,
           );
           final sourceResponse = await _getSessionOrNull(
             client,
             session,
             'source',
-            timeout: timeout,
+            deadline: deadline,
           );
           return jsonEncode(<String, Object?>{
             'keyboardVisible': _readWdaBooleanValue(keyboardResponse?.body),
@@ -512,70 +539,82 @@ final class CockpitIosWebDriverAgentClient {
               'sourcePreview': _trimForDiagnostics(sourceResponse.body),
           });
         case CockpitIosWdaAction.expandNotifications:
-          final size = await _readWindowSize(client, session, timeout: timeout);
+          final size = await _readWindowSize(
+            client,
+            session,
+            deadline: deadline,
+          );
           await _dragPoint(
             client,
             session,
-            start: _WdaPoint((size.width * 0.5).round(), 2),
-            end: _WdaPoint(
-              (size.width * 0.5).round(),
-              (size.height * 0.62).round(),
+            start: (x: (size.width * 0.5).round(), y: 2),
+            end: (
+              x: (size.width * 0.5).round(),
+              y: (size.height * 0.62).round(),
             ),
             durationMs: 450,
             id: 'cockpit-notification-center-drag',
-            timeout: timeout,
+            deadline: deadline,
           );
           return 'expandNotifications width=${size.width} height=${size.height}';
         case CockpitIosWdaAction.expandQuickSettings:
-          final size = await _readWindowSize(client, session, timeout: timeout);
+          final size = await _readWindowSize(
+            client,
+            session,
+            deadline: deadline,
+          );
           await _dragPoint(
             client,
             session,
-            start: _WdaPoint((size.width * 0.92).round(), 2),
-            end: _WdaPoint(
-              (size.width * 0.92).round(),
-              (size.height * 0.62).round(),
+            start: (x: (size.width * 0.92).round(), y: 2),
+            end: (
+              x: (size.width * 0.92).round(),
+              y: (size.height * 0.62).round(),
             ),
             durationMs: 450,
             id: 'cockpit-control-center-drag',
-            timeout: timeout,
+            deadline: deadline,
           );
           return 'expandQuickSettings width=${size.width} height=${size.height}';
         case CockpitIosWdaAction.collapseSystemUi:
-          final size = await _readWindowSize(client, session, timeout: timeout);
+          final size = await _readWindowSize(
+            client,
+            session,
+            deadline: deadline,
+          );
           await _dragPoint(
             client,
             session,
-            start: _WdaPoint(
-              (size.width * 0.5).round(),
-              (size.height * 0.90).round(),
+            start: (
+              x: (size.width * 0.5).round(),
+              y: (size.height * 0.90).round(),
             ),
-            end: _WdaPoint(
-              (size.width * 0.5).round(),
-              (size.height * 0.18).round(),
+            end: (
+              x: (size.width * 0.5).round(),
+              y: (size.height * 0.18).round(),
             ),
             durationMs: 350,
             id: 'cockpit-system-ui-collapse-drag',
-            timeout: timeout,
+            deadline: deadline,
           );
           return 'collapseSystemUi width=${size.width} height=${size.height}';
         case CockpitIosWdaAction.tapNotification:
           final matchText = _notificationMatchText(command.parameters);
-          await _openNotificationCenter(client, session, timeout: timeout);
+          await _openNotificationCenter(client, session, deadline: deadline);
           final sourceResponse = await _getSession(
             client,
             session,
             'source',
-            timeout: timeout,
+            deadline: deadline,
           );
           final source = _extractWdaSourceValue(sourceResponse.body);
-          final point = _findXmlNodeCenterForText(source, matchText);
+          final point = findXmlNodeCenterForText(source, matchText);
           if (point == null) {
             throw StateError(
               'WebDriverAgent source did not contain notification text "$matchText".',
             );
           }
-          await _tapPoint(client, session, point, timeout: timeout);
+          await _tapPoint(client, session, point, deadline: deadline);
           return 'tapNotification text=$matchText x=${point.x} y=${point.y}';
         case CockpitIosWdaAction.resolveBlockers:
           final decision =
@@ -586,7 +625,7 @@ final class CockpitIosWebDriverAgentClient {
             client,
             session,
             decision: decision,
-            timeout: timeout,
+            deadline: deadline,
           );
           if (dismissKeyboard) {
             await _postSessionOrNull(
@@ -594,19 +633,22 @@ final class CockpitIosWebDriverAgentClient {
               session,
               'wda/keyboard/dismiss',
               const <String, Object?>{},
-              timeout: timeout,
+              deadline: deadline,
             );
           }
           final appId = _requiredString(command.parameters, 'appId');
           final deviceId =
               _optionalString(command.parameters, 'deviceId') ?? 'booted';
-          if (_looksLikeIosSimulatorDeviceId(deviceId)) {
+          if (cockpitIsIosSimulatorTarget(
+            deviceId,
+            metadata: command.parameters,
+          )) {
             final launchOutput = await _processRunner('xcrun', <String>[
               'simctl',
               'launch',
               deviceId,
               appId,
-            ]).timeout(timeout);
+            ]).timeout(deadline.remaining);
             if (launchOutput.exitCode != 0) {
               throw StateError(
                 'Failed to relaunch iOS simulator app $appId: ${launchOutput.stderr}',
@@ -618,7 +660,7 @@ final class CockpitIosWebDriverAgentClient {
               session,
               'wda/apps/activate',
               <String, Object?>{'bundleId': appId},
-              timeout: timeout,
+              deadline: deadline,
             );
           }
           return 'resolveBlockers appId=$appId decision=$decision';
@@ -637,7 +679,7 @@ final class CockpitIosWebDriverAgentClient {
     CockpitIosWdaSession session,
     String path,
     Map<String, Object?> payload, {
-    required Duration timeout,
+    required _WdaDeadline deadline,
   }) async {
     final response = await client
         .post(
@@ -650,7 +692,11 @@ final class CockpitIosWebDriverAgentClient {
           },
           body: jsonEncode(payload),
         )
-        .timeout(timeout);
+        .timeout(deadline.remaining);
+    if (response.statusCode == 404 &&
+        _isInvalidSessionResponse(response.body)) {
+      clearSessionCache(session.baseUri);
+    }
     _ensureSuccess(response, 'run WebDriverAgent $path');
     return response;
   }
@@ -660,7 +706,7 @@ final class CockpitIosWebDriverAgentClient {
     Uri baseUri,
     String path,
     Map<String, Object?> payload, {
-    required Duration timeout,
+    required _WdaDeadline deadline,
   }) async {
     final response = await client
         .post(
@@ -670,7 +716,7 @@ final class CockpitIosWebDriverAgentClient {
           },
           body: jsonEncode(payload),
         )
-        .timeout(timeout);
+        .timeout(deadline.remaining);
     _ensureSuccess(response, 'run WebDriverAgent $path');
     return response;
   }
@@ -680,7 +726,7 @@ final class CockpitIosWebDriverAgentClient {
     CockpitIosWdaSession session,
     String path, {
     Map<String, String> queryParameters = const <String, String>{},
-    required Duration timeout,
+    required _WdaDeadline deadline,
   }) async {
     final response = await client
         .get(
@@ -690,7 +736,11 @@ final class CockpitIosWebDriverAgentClient {
             queryParameters: queryParameters,
           ),
         )
-        .timeout(timeout);
+        .timeout(deadline.remaining);
+    if (response.statusCode == 404 &&
+        _isInvalidSessionResponse(response.body)) {
+      clearSessionCache(session.baseUri);
+    }
     _ensureSuccess(response, 'run WebDriverAgent $path');
     return response;
   }
@@ -700,11 +750,11 @@ final class CockpitIosWebDriverAgentClient {
     Uri baseUri,
     String path, {
     Map<String, String> queryParameters = const <String, String>{},
-    required Duration timeout,
+    required _WdaDeadline deadline,
   }) async {
     final response = await client
         .get(_resolve(baseUri, '/$path', queryParameters: queryParameters))
-        .timeout(timeout);
+        .timeout(deadline.remaining);
     _ensureSuccess(response, 'read WebDriverAgent $path');
     return response;
   }
@@ -713,11 +763,14 @@ final class CockpitIosWebDriverAgentClient {
     http.Client client,
     CockpitIosWdaSession session,
     String path, {
-    required Duration timeout,
+    required _WdaDeadline deadline,
   }) async {
     try {
-      return await _getSession(client, session, path, timeout: timeout);
+      return await _getSession(client, session, path, deadline: deadline);
+    } on TimeoutException {
+      rethrow;
     } on Object {
+      if (deadline.isExpired) rethrow;
       return null;
     }
   }
@@ -727,7 +780,7 @@ final class CockpitIosWebDriverAgentClient {
     CockpitIosWdaSession session,
     String path,
     Map<String, Object?> payload, {
-    required Duration timeout,
+    required _WdaDeadline deadline,
   }) async {
     try {
       return await _postSession(
@@ -735,11 +788,20 @@ final class CockpitIosWebDriverAgentClient {
         session,
         path,
         payload,
-        timeout: timeout,
+        deadline: deadline,
       );
+    } on TimeoutException {
+      rethrow;
     } on Object {
+      if (deadline.isExpired) rethrow;
       return null;
     }
+  }
+
+  bool _isInvalidSessionResponse(String body) {
+    final lower = body.toLowerCase();
+    return lower.contains('invalid session id') ||
+        lower.contains('session does not exist');
   }
 
   Uri _resolve(
@@ -887,28 +949,28 @@ final class CockpitIosWebDriverAgentClient {
   Future<void> _openNotificationCenter(
     http.Client client,
     CockpitIosWdaSession session, {
-    required Duration timeout,
+    required _WdaDeadline deadline,
   }) async {
-    final size = await _readWindowSize(client, session, timeout: timeout);
+    final size = await _readWindowSize(client, session, deadline: deadline);
     await _dragPoint(
       client,
       session,
-      start: _WdaPoint((size.width * 0.5).round(), 2),
-      end: _WdaPoint((size.width * 0.5).round(), (size.height * 0.62).round()),
+      start: (x: (size.width * 0.5).round(), y: 2),
+      end: (x: (size.width * 0.5).round(), y: (size.height * 0.62).round()),
       durationMs: 450,
       id: 'cockpit-notification-drag',
-      timeout: timeout,
+      deadline: deadline,
     );
   }
 
   Future<void> _dragPoint(
     http.Client client,
     CockpitIosWdaSession session, {
-    required _WdaPoint start,
-    required _WdaPoint end,
+    required ({int x, int y}) start,
+    required ({int x, int y}) end,
     required int durationMs,
     required String id,
-    required Duration timeout,
+    required _WdaDeadline deadline,
   }) async {
     await _postSession(client, session, 'actions', <String, Object?>{
       'actions': <Object?>[
@@ -936,26 +998,26 @@ final class CockpitIosWebDriverAgentClient {
           ],
         },
       ],
-    }, timeout: timeout);
+    }, deadline: deadline);
   }
 
   Future<void> _tapPoint(
     http.Client client,
     CockpitIosWdaSession session,
-    _WdaPoint point, {
-    required Duration timeout,
+    ({int x, int y}) point, {
+    required _WdaDeadline deadline,
   }) async {
     await _postSession(client, session, 'wda/tap', <String, Object?>{
       'x': point.x,
       'y': point.y,
-    }, timeout: timeout);
+    }, deadline: deadline);
   }
 
   Future<void> _dismissAlertIfPresent(
     http.Client client,
     CockpitIosWdaSession session, {
     required String decision,
-    required Duration timeout,
+    required _WdaDeadline deadline,
   }) async {
     final endpoint = switch (decision) {
       'dismiss' || 'cancel' || 'deny' => 'alert/dismiss',
@@ -966,7 +1028,7 @@ final class CockpitIosWebDriverAgentClient {
       session,
       endpoint,
       const <String, Object?>{},
-      timeout: timeout,
+      deadline: deadline,
     );
   }
 
@@ -992,13 +1054,13 @@ final class CockpitIosWebDriverAgentClient {
   Future<_WdaSize> _readWindowSize(
     http.Client client,
     CockpitIosWdaSession session, {
-    required Duration timeout,
+    required _WdaDeadline deadline,
   }) async {
     final response = await _getSession(
       client,
       session,
       'window/size',
-      timeout: timeout,
+      deadline: deadline,
     );
     final decoded = _decodeObject(response.body);
     final value = decoded['value'];
@@ -1024,30 +1086,67 @@ final class CockpitIosWebDriverAgentClient {
     return null;
   }
 
-  _WdaPoint? _findXmlNodeCenterForText(String source, String text) {
+  static ({int x, int y})? findXmlNodeCenterForText(
+    String source,
+    String text,
+  ) {
     final normalized = text.trim();
     if (normalized.isEmpty) {
       return null;
     }
+    ({int x, int y, double area, bool isSelfClosing})? best;
     for (final match in RegExp(r'<[^>]+>').allMatches(source)) {
       final node = match.group(0)!;
-      if (!node.contains(normalized)) {
+      if (node.startsWith('</') ||
+          node.startsWith('<?') ||
+          node.startsWith('<!')) {
+        continue;
+      }
+      if (!_nodeAttributeContainsText(node, normalized)) {
         continue;
       }
       final x = _readDoubleAttribute(node, 'x');
       final y = _readDoubleAttribute(node, 'y');
       final width = _readDoubleAttribute(node, 'width');
       final height = _readDoubleAttribute(node, 'height');
-      if (x == null || y == null || width == null || height == null) {
+      if (x == null ||
+          y == null ||
+          width == null ||
+          height == null ||
+          width <= 0 ||
+          height <= 0) {
         continue;
       }
-      return _WdaPoint((x + width / 2).round(), (y + height / 2).round());
+      final area = width * height;
+      final isSelfClosing = node.endsWith('/>');
+      if (best == null ||
+          area < best.area ||
+          (area == best.area && isSelfClosing && !best.isSelfClosing)) {
+        best = (
+          x: (x + width / 2).round(),
+          y: (y + height / 2).round(),
+          area: area,
+          isSelfClosing: isSelfClosing,
+        );
+      }
     }
-    return null;
+    return best == null ? null : (x: best.x, y: best.y);
   }
 
-  double? _readDoubleAttribute(String node, String name) {
-    final match = RegExp('$name="([^"]+)"').firstMatch(node);
+  static bool _nodeAttributeContainsText(String node, String needle) {
+    for (final match in RegExp(
+      r'([A-Za-z_][\w:.-]*)="([^"]*)"',
+    ).allMatches(node)) {
+      final decoded = cockpitDecodeXmlEntities(match.group(2)!);
+      if (decoded.contains(needle)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static double? _readDoubleAttribute(String node, String name) {
+    final match = RegExp('\\b$name="([^"]+)"').firstMatch(node);
     if (match == null) {
       return null;
     }
@@ -1074,12 +1173,21 @@ final class CockpitIosWebDriverAgentClient {
         .toList(growable: false);
   }
 
-  String _mapKey(String key) {
+  static String mapKey(String key) {
     return switch (key.trim().toLowerCase()) {
       'enter' || 'return' || 'keycode_enter' => '\uE007',
       'tab' || 'keycode_tab' => '\uE004',
       'escape' || 'esc' || 'keycode_escape' => '\uE00C',
       'backspace' || 'delete' || 'keycode_del' => '\uE003',
+      'forwarddelete' || 'keycode_forward_del' => '\uE017',
+      'space' || 'keycode_space' => ' ',
+      'left' || 'arrowleft' || 'arrow_left' || 'keycode_dpad_left' => '\uE012',
+      'up' || 'arrowup' || 'arrow_up' || 'keycode_dpad_up' => '\uE013',
+      'right' ||
+      'arrowright' ||
+      'arrow_right' ||
+      'keycode_dpad_right' => '\uE014',
+      'down' || 'arrowdown' || 'arrow_down' || 'keycode_dpad_down' => '\uE015',
       _ => key,
     };
   }
@@ -1105,11 +1213,50 @@ final class CockpitIosWebDriverAgentClient {
   }
 }
 
-bool _looksLikeIosSimulatorDeviceId(String deviceId) =>
-    deviceId.toLowerCase() == 'booted' ||
-    RegExp(
-      r'^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$',
-    ).hasMatch(deviceId);
+String cockpitDecodeXmlEntities(String value) {
+  if (!value.contains('&')) {
+    return value;
+  }
+  return value
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&apos;', "'")
+      .replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (match) {
+        final codePoint = int.tryParse(match.group(1)!, radix: 16);
+        return codePoint == null
+            ? match.group(0)!
+            : String.fromCharCode(codePoint);
+      })
+      .replaceAllMapped(RegExp(r'&#([0-9]+);'), (match) {
+        final codePoint = int.tryParse(match.group(1)!);
+        return codePoint == null
+            ? match.group(0)!
+            : String.fromCharCode(codePoint);
+      })
+      .replaceAll('&amp;', '&');
+}
+
+final class _WdaDeadline {
+  _WdaDeadline(this.timeout) : _stopwatch = Stopwatch()..start() {
+    if (timeout <= Duration.zero) {
+      throw TimeoutException('WebDriverAgent action timed out.');
+    }
+  }
+
+  final Duration timeout;
+  final Stopwatch _stopwatch;
+
+  bool get isExpired => _stopwatch.elapsed >= timeout;
+
+  Duration get remaining {
+    final value = timeout - _stopwatch.elapsed;
+    if (value <= Duration.zero) {
+      throw TimeoutException('WebDriverAgent action timed out.');
+    }
+    return value;
+  }
+}
 
 final class CockpitIosWdaSession {
   const CockpitIosWdaSession({required this.baseUri, required this.sessionId});
@@ -1163,11 +1310,4 @@ final class _WdaSize {
 
   final int width;
   final int height;
-}
-
-final class _WdaPoint {
-  const _WdaPoint(this.x, this.y);
-
-  final int x;
-  final int y;
 }

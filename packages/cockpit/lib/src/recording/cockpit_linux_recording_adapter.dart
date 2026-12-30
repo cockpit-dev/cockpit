@@ -133,7 +133,7 @@ final class CockpitLinuxRecordingAdapter
           ? '${displayConfig.display}+0,0'
           : displayConfig.display,
       '-vf',
-      'format=yuv420p',
+      'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p',
       '-c:v',
       'libx264',
       '-movflags',

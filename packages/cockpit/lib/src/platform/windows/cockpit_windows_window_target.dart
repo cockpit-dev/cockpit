@@ -50,6 +50,13 @@ final class CockpitWindowsWindowException implements Exception {
   String toString() => '$code: $message';
 }
 
+void cockpitEnsureWindowsDpiAwareness() {
+  if (!Platform.isWindows) {
+    return;
+  }
+  _CockpitWindowsApi.instance.setProcessDpiAware();
+}
+
 Future<CockpitWindowsWindowTarget> cockpitResolveWindowsWindowTarget({
   required String appId,
   required int? processId,
@@ -186,6 +193,9 @@ final class _CockpitWindowsApi {
         .lookupFunction<_ShowWindowAsyncNative, _ShowWindowAsyncDart>(
           'ShowWindowAsync',
         );
+    _isIconic = _user32.lookupFunction<_IsIconicNative, _IsIconicDart>(
+      'IsIconic',
+    );
     _bringWindowToTop = _user32
         .lookupFunction<_BringWindowToTopNative, _BringWindowToTopDart>(
           'BringWindowToTop',
@@ -194,6 +204,15 @@ final class _CockpitWindowsApi {
         .lookupFunction<_SetForegroundWindowNative, _SetForegroundWindowDart>(
           'SetForegroundWindow',
         );
+    try {
+      _setProcessDpiAwarenessContext = _user32
+          .lookupFunction<
+            _SetProcessDpiAwarenessContextNative,
+            _SetProcessDpiAwarenessContextDart
+          >('SetProcessDpiAwarenessContext');
+    } on ArgumentError {
+      _setProcessDpiAwarenessContext = null;
+    }
     _setProcessDpiAware = _user32
         .lookupFunction<_SetProcessDpiAwareNative, _SetProcessDpiAwareDart>(
           'SetProcessDPIAware',
@@ -222,14 +241,27 @@ final class _CockpitWindowsApi {
   late final _GetWindowThreadProcessIdDart _getWindowThreadProcessId;
   late final _GetForegroundWindowDart _getForegroundWindow;
   late final _ShowWindowAsyncDart _showWindowAsync;
+  late final _IsIconicDart _isIconic;
   late final _BringWindowToTopDart _bringWindowToTop;
   late final _SetForegroundWindowDart _setForegroundWindow;
+  late final _SetProcessDpiAwarenessContextDart? _setProcessDpiAwarenessContext;
   late final _SetProcessDpiAwareDart _setProcessDpiAware;
+  bool _dpiAwarenessInitialized = false;
   late final _OpenProcessDart _openProcess;
   late final _QueryFullProcessImageNameDart _queryFullProcessImageName;
   late final _CloseHandleDart _closeHandle;
 
   void setProcessDpiAware() {
+    if (_dpiAwarenessInitialized) {
+      return;
+    }
+    _dpiAwarenessInitialized = true;
+    final setContext = _setProcessDpiAwarenessContext;
+    if (setContext != null) {
+      // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == (DPI_AWARENESS_CONTEXT)-4.
+      setContext(_dpiAwarenessContextPerMonitorAwareV2);
+      return;
+    }
     _setProcessDpiAware();
   }
 
@@ -303,7 +335,9 @@ final class _CockpitWindowsApi {
   }
 
   void activate(int windowHandle) {
-    _showWindowAsync(windowHandle, _swRestore);
+    if (_isIconic(windowHandle) != 0) {
+      _showWindowAsync(windowHandle, _swRestore);
+    }
     _bringWindowToTop(windowHandle);
     _setForegroundWindow(windowHandle);
   }
@@ -408,6 +442,7 @@ final class _CockpitWindowsApi {
 
 const int _gwOwner = 4;
 const int _swRestore = 9;
+const int _dpiAwarenessContextPerMonitorAwareV2 = -4;
 const int _processQueryLimitedInformation = 0x1000;
 const int _maximumProcessPathLength = 32768;
 
@@ -447,10 +482,14 @@ typedef _GetForegroundWindowNative = IntPtr Function();
 typedef _GetForegroundWindowDart = int Function();
 typedef _ShowWindowAsyncNative = Int32 Function(IntPtr, Int32);
 typedef _ShowWindowAsyncDart = int Function(int, int);
+typedef _IsIconicNative = Int32 Function(IntPtr);
+typedef _IsIconicDart = int Function(int);
 typedef _BringWindowToTopNative = Int32 Function(IntPtr);
 typedef _BringWindowToTopDart = int Function(int);
 typedef _SetForegroundWindowNative = Int32 Function(IntPtr);
 typedef _SetForegroundWindowDart = int Function(int);
+typedef _SetProcessDpiAwarenessContextNative = Int32 Function(IntPtr);
+typedef _SetProcessDpiAwarenessContextDart = int Function(int);
 typedef _SetProcessDpiAwareNative = Int32 Function();
 typedef _SetProcessDpiAwareDart = int Function();
 typedef _OpenProcessNative = IntPtr Function(Uint32, Int32, Uint32);

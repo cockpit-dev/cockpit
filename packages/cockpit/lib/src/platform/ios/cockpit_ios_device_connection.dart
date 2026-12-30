@@ -13,15 +13,41 @@ typedef CockpitIosDeviceConnectionProcessRunner =
       String? workingDirectory,
     });
 
-bool cockpitLooksLikeIosSimulatorDeviceId(String deviceId) {
-  final normalized = deviceId.trim();
-  final lowercase = normalized.toLowerCase();
-  if (lowercase == 'simulator' || lowercase == 'ios-simulator') {
+final RegExp _iosUuidPattern = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+);
+
+bool cockpitLooksLikeIosSimulatorDeviceId(
+  String deviceId, {
+  bool? isSimulator,
+  bool? isPhysical,
+}) {
+  if (isSimulator != null) {
+    return isSimulator;
+  }
+  if (isPhysical != null) {
+    return !isPhysical;
+  }
+  final normalized = deviceId.trim().toLowerCase();
+  if (normalized == 'booted' ||
+      normalized == 'simulator' ||
+      normalized == 'ios-simulator') {
     return true;
   }
-  return RegExp(
-    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-  ).hasMatch(normalized);
+  return _iosUuidPattern.hasMatch(normalized);
+}
+
+bool cockpitIsIosSimulatorTarget(
+  String deviceId, {
+  Map<String, Object?> metadata = const <String, Object?>{},
+}) {
+  final isSimulator = metadata['isSimulator'];
+  final isPhysical = metadata['isPhysical'];
+  return cockpitLooksLikeIosSimulatorDeviceId(
+    deviceId,
+    isSimulator: isSimulator is bool ? isSimulator : null,
+    isPhysical: isPhysical is bool ? isPhysical : null,
+  );
 }
 
 final class CockpitIosDeviceConnection {

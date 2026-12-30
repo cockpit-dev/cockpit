@@ -1332,6 +1332,256 @@ void main() {
       'systemScreenRecordingPermissionDenied',
     );
   });
+
+  test(
+    'macOS Retina 2x visual taps scale screenshot pixels and apply window offset',
+    () async {
+      final workspace = await Directory.systemTemp.createTemp(
+        'cockpit-macos-visual-',
+      );
+      addTearDown(() => workspace.delete(recursive: true));
+      final template = img.Image(width: 16, height: 16, numChannels: 4);
+      for (var y = 0; y < template.height; y += 1) {
+        for (var x = 0; x < template.width; x += 1) {
+          template.setPixelRgba(
+            x,
+            y,
+            (x * 17 + y * 5) % 256,
+            (x * 11 + y * 23) % 256,
+            (x * 7 + y * 29) % 256,
+            255,
+          );
+        }
+      }
+      final screenshot = img.Image(width: 240, height: 160, numChannels: 4);
+      img.fill(screenshot, color: img.ColorRgba8(16, 20, 28, 255));
+      _copyImage(template, screenshot, x: 112, y: 52);
+      await _writePng(workspace, 'assets/target.png', template);
+      final screenshotFile = await _writePng(
+        workspace,
+        'captures/screen.png',
+        screenshot,
+      );
+      final processes = _MacosTapProcessManager();
+      final controls = CockpitSystemControlService(processManager: processes);
+      const macosOffsetTree =
+          '{"platform":"macos","windows":[{"nativePath":"w0","role":"AXWindow","frame":{"x":100,"y":50,"width":120,"height":80},"children":[{"nativePath":"w0/c0","role":"AXButton","title":"Target","frame":{"x":120,"y":60,"width":40,"height":20}}]}]}';
+      final adapter = CockpitSystemTestAutomationAdapter(
+        target: CockpitSystemTestTarget(
+          platform: 'macos',
+          deviceId: 'macos',
+          appId: 'dev.cockpit.demo',
+          processId: 4242,
+        ),
+        controlService: controls,
+        actionService: CockpitSystemControlActionService(
+          processManager: processes,
+          systemControlService: controls,
+          captureAdapterFactory: (_) =>
+              _ScreenshotCaptureAdapter(screenshotFile.path),
+          macosAccessibilityTreeReader:
+              ({
+                required processId,
+                required maxDepth,
+                required maxNodes,
+                required timeout,
+              }) async => macosOffsetTree,
+        ),
+        workspaceRoot: workspace.path,
+        delay: (_) async {},
+      );
+
+      final execution = await adapter.execute(
+        CockpitCommand(
+          commandId: 'macos-visual-tap',
+          commandType: CockpitCommandType.tap,
+          parameters: const <String, Object?>{
+            'cockpitTestLocator': <String, Object?>{
+              'visual': 'assets/target.png',
+              'threshold': 0.99,
+            },
+          },
+          timeoutMs: 3000,
+        ),
+      );
+
+      expect(
+        execution.result.success,
+        isTrue,
+        reason: '${execution.result.error?.message}',
+      );
+      // Match center is (112 + 8, 52 + 8) = (120, 60) in 240x160 pixels
+      // -> (60, 30) in 120x80 logical points -> (160, 80) with (100, 50) origin.
+      final tap = processes.starts.single;
+      expect(tap, containsAllInOrder(<String>['tap', '160', '80']));
+    },
+  );
+
+  test(
+    'negative-origin left-monitor visual tap scales and offsets into negative coordinates',
+    () async {
+      final workspace = await Directory.systemTemp.createTemp(
+        'cockpit-neg-visual-',
+      );
+      addTearDown(() => workspace.delete(recursive: true));
+      final template = img.Image(width: 12, height: 12, numChannels: 4);
+      for (var y = 0; y < template.height; y += 1) {
+        for (var x = 0; x < template.width; x += 1) {
+          template.setPixelRgba(
+            x,
+            y,
+            (x * 19 + y * 3) % 256,
+            (x * 13 + y * 17) % 256,
+            (x * 7 + y * 31) % 256,
+            255,
+          );
+        }
+      }
+      final screenshot = img.Image(width: 240, height: 160, numChannels: 4);
+      img.fill(screenshot, color: img.ColorRgba8(10, 12, 16, 255));
+      _copyImage(template, screenshot, x: 74, y: 34);
+      await _writePng(workspace, 'assets/neg.png', template);
+      final screenshotFile = await _writePng(
+        workspace,
+        'captures/neg.png',
+        screenshot,
+      );
+      final processes = _MacosTapProcessManager();
+      final controls = CockpitSystemControlService(processManager: processes);
+      const negativeTree =
+          '{"platform":"macos","windows":[{"nativePath":"w0","role":"AXWindow","frame":{"x":-1920,"y":-100,"width":120,"height":80},"children":[]}]}';
+      final adapter = CockpitSystemTestAutomationAdapter(
+        target: CockpitSystemTestTarget(
+          platform: 'macos',
+          deviceId: 'macos',
+          appId: 'dev.cockpit.demo',
+          processId: 4242,
+        ),
+        controlService: controls,
+        actionService: CockpitSystemControlActionService(
+          processManager: processes,
+          systemControlService: controls,
+          captureAdapterFactory: (_) =>
+              _ScreenshotCaptureAdapter(screenshotFile.path),
+          macosAccessibilityTreeReader:
+              ({
+                required processId,
+                required maxDepth,
+                required maxNodes,
+                required timeout,
+              }) async => negativeTree,
+        ),
+        workspaceRoot: workspace.path,
+        delay: (_) async {},
+      );
+
+      final execution = await adapter.execute(
+        CockpitCommand(
+          commandId: 'neg-visual-tap',
+          commandType: CockpitCommandType.tap,
+          parameters: const <String, Object?>{
+            'cockpitTestLocator': <String, Object?>{
+              'visual': 'assets/neg.png',
+              'threshold': 0.99,
+            },
+          },
+          timeoutMs: 3000,
+        ),
+      );
+
+      expect(
+        execution.result.success,
+        isTrue,
+        reason: '${execution.result.error?.message}',
+      );
+      // Match center (80, 40) in 240x160 -> (40, 20) in 120x80 -> (-1880, -80).
+      expect(
+        processes.starts.single,
+        containsAllInOrder(<String>['tap', '-1880', '-80']),
+      );
+    },
+  );
+
+  test(
+    'collectSnapshot uses .json extension for JSON trees and .xml for XML trees',
+    () async {
+      final processes = _TransientUiTreeProcessManager(failFirst: false);
+      final controls = CockpitSystemControlService(processManager: processes);
+      final macAdapter = CockpitSystemTestAutomationAdapter(
+        target: CockpitSystemTestTarget(
+          platform: 'macos',
+          deviceId: 'macos',
+          appId: 'dev.cockpit.demo',
+          processId: 4242,
+        ),
+        controlService: controls,
+        actionService: CockpitSystemControlActionService(
+          processManager: processes,
+          systemControlService: controls,
+          macosAccessibilityTreeReader:
+              ({
+                required processId,
+                required maxDepth,
+                required maxNodes,
+                required timeout,
+              }) async => _macosBackTree,
+        ),
+        workspaceRoot: Directory.current.path,
+      );
+      final macSnapshot = await macAdapter.execute(
+        CockpitCommand(
+          commandId: 'snap-json',
+          commandType: CockpitCommandType.collectSnapshot,
+        ),
+      );
+      expect(macSnapshot.result.success, isTrue);
+      expect(
+        macSnapshot.result.artifacts.single.relativePath,
+        endsWith('.json'),
+      );
+      final viewport =
+          macSnapshot.result.snapshot?['viewport'] as Map<Object?, Object?>?;
+      expect(viewport?['left'], 100);
+      expect(viewport?['top'], 50);
+      expect(viewport?['width'], 800);
+      expect(viewport?['height'], 600);
+
+      final androidAdapter = CockpitSystemTestAutomationAdapter(
+        target: CockpitSystemTestTarget(
+          platform: 'android',
+          deviceId: 'emulator-5554',
+          appId: 'dev.cockpit.demo',
+        ),
+        controlService: controls,
+        actionService: CockpitSystemControlActionService(
+          processManager: processes,
+          systemControlService: controls,
+          androidUiAutomation: _TransientUiTreeProcessManager(
+            uiTree:
+                '<?xml version="1.0"?><hierarchy><node text="OK" bounds="[0,0][400,800]" /></hierarchy>',
+            failFirst: false,
+          ),
+        ),
+        workspaceRoot: Directory.current.path,
+      );
+      final androidSnapshot = await androidAdapter.execute(
+        CockpitCommand(
+          commandId: 'snap-xml',
+          commandType: CockpitCommandType.collectSnapshot,
+        ),
+      );
+      expect(androidSnapshot.result.success, isTrue);
+      expect(
+        androidSnapshot.result.artifacts.single.relativePath,
+        endsWith('.xml'),
+      );
+      final androidViewport =
+          androidSnapshot.result.snapshot?['viewport']
+              as Map<Object?, Object?>?;
+      expect(androidViewport?.containsKey('left'), isFalse);
+      expect(androidViewport?.containsKey('top'), isFalse);
+    },
+  );
 }
 
 final class _ScreenRecordingDeniedAdapter implements CockpitCaptureAdapter {
@@ -1485,6 +1735,38 @@ final class _TransientUiTreeProcessManager
       return _CompletedProcess();
     }
     throw StateError('Unexpected process: $executable ${arguments.join(' ')}');
+  }
+}
+
+final class _MacosTapProcessManager implements CockpitProcessManager {
+  final List<List<String>> starts = <List<String>>[];
+
+  @override
+  Future<ProcessResult> run(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    bool includeParentEnvironment = true,
+    bool runInShell = false,
+    Encoding? stdoutEncoding,
+    Encoding? stderrEncoding,
+  }) => throw StateError(
+    'Unexpected process: $executable ${arguments.join(' ')}',
+  );
+
+  @override
+  Future<Process> start(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    bool includeParentEnvironment = true,
+    bool runInShell = false,
+    ProcessStartMode mode = ProcessStartMode.normal,
+  }) async {
+    starts.add(List<String>.unmodifiable(arguments));
+    return _CompletedProcess();
   }
 }
 

@@ -506,6 +506,12 @@ final class CockpitSystemControlParameterSets {
       description:
           'Browser permission token supported by the active browser driver.',
     ),
+    CockpitSystemControlParameter(
+      name: 'origin',
+      valueType: CockpitSystemControlParameterType.string,
+      description:
+          'Optional origin URL to scope the granted permission in Chromium CDP.',
+    ),
   ];
 
   static const androidAppearance = <CockpitSystemControlParameter>[

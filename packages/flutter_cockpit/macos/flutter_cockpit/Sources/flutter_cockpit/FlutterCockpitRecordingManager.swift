@@ -3,6 +3,7 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import FlutterMacOS
+import QuartzCore
 
 final class FlutterCockpitRecordingManager {
   init(windowProvider: @escaping () -> NSWindow?) {
@@ -181,22 +182,32 @@ final class FlutterCockpitRecordingManager {
     let relative = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
     let components = relative.split(separator: "/", omittingEmptySubsequences: true)
     guard !relative.isEmpty,
+      !relative.contains("\0"),
       !relative.hasPrefix("/"),
       !relative.contains(":") && !relative.contains("\\"),
+      !components.isEmpty,
       !components.contains(where: { $0 == ".." || $0 == "." })
     else {
       throw FlutterCockpitRecordingError("recordingInvalidPath")
     }
 
-    let temporaryRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+    let temporaryRootURL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
       .appendingPathComponent("flutter_cockpit_recordings", isDirectory: true)
+    try FileManager.default.createDirectory(
+      at: temporaryRootURL,
+      withIntermediateDirectories: true
+    )
+    let temporaryRoot = temporaryRootURL
       .standardizedFileURL
       .resolvingSymlinksInPath()
-    let outputURL = temporaryRoot.appendingPathComponent(relative).standardizedFileURL
-    let rootComponents = temporaryRoot.pathComponents
-    let outputComponents = outputURL.deletingLastPathComponent().pathComponents
-    guard outputComponents.count >= rootComponents.count,
-      Array(outputComponents.prefix(rootComponents.count)) == rootComponents
+    let outputURL = temporaryRoot
+      .appendingPathComponent(relative)
+      .standardizedFileURL
+      .resolvingSymlinksInPath()
+    let rootPath = temporaryRoot.path
+    let outputPath = outputURL.path
+    guard outputPath != rootPath,
+      outputPath.hasPrefix(rootPath + "/")
     else {
       throw FlutterCockpitRecordingError("recordingInvalidPath")
     }
@@ -240,7 +251,7 @@ private final class FlutterCockpitWindowRecorder {
     ]
     input = AVAssetWriterInput(mediaType: .video, outputSettings: outputSettings)
     input.expectsMediaDataInRealTime = true
-    input.mediaTimeScale = frameRate
+    input.mediaTimeScale = presentationTimeScale
     adaptor = AVAssetWriterInputPixelBufferAdaptor(
       assetWriterInput: input,
       sourcePixelBufferAttributes: [
@@ -264,7 +275,8 @@ private final class FlutterCockpitWindowRecorder {
   private let input: AVAssetWriterInput
   private let adaptor: AVAssetWriterInputPixelBufferAdaptor
   private var timer: DispatchSourceTimer?
-  private var nextFrameIndex: Int64 = 0
+  private var startMediaTime: CFTimeInterval = 0
+  private var lastPresentationTime: CMTime?
   private var isStopping = false
   private var capturedFrameCount = 0
   private let frameLock = NSLock()
@@ -277,7 +289,7 @@ private final class FlutterCockpitWindowRecorder {
   private let renderWidth: Int
   private let renderHeight: Int
 
-  private let frameRate: CMTimeScale = 15
+  private let presentationTimeScale: CMTimeScale = 600
   private let frameInterval: DispatchTimeInterval = .milliseconds(67)
 
   func start() throws {
@@ -286,6 +298,8 @@ private final class FlutterCockpitWindowRecorder {
         writer.error?.localizedDescription ?? "AVAssetWriter failed to start writing."
       )
     }
+    startMediaTime = CACurrentMediaTime()
+    lastPresentationTime = nil
     writer.startSession(atSourceTime: .zero)
 
     captureAndEnqueueFrame()
@@ -318,19 +332,27 @@ private final class FlutterCockpitWindowRecorder {
 
       input.markAsFinished()
       writer.finishWriting { [self] in
-        if self.writer.status == .completed,
-          self.capturedFrameCount > 0,
-          self.waitForRecordingFile(at: self.outputURL)
-        {
-          completion(.completed(self.outputURL))
+        guard self.writer.status == .completed, self.capturedFrameCount > 0 else {
+          let failureReason = self.writer.error?.localizedDescription
+            ?? (self.capturedFrameCount == 0
+              ? "recordingCapturedNoFrames"
+              : "recordingFinalizeFailed")
+          completion(.failed(failureReason))
           return
         }
 
-        let failureReason = self.writer.error?.localizedDescription
-          ?? (self.capturedFrameCount == 0
-            ? "recordingCapturedNoFrames"
-            : "recordingFinalizeFailed")
-        completion(.failed(failureReason))
+        self.waitForRecordingFile(
+          at: self.outputURL,
+          deadline: CACurrentMediaTime() + 10,
+          lastKnownSize: 0,
+          stableSince: nil
+        ) { ready in
+          if ready {
+            completion(.completed(self.outputURL))
+          } else {
+            completion(.failed("recordingFinalizeFailed"))
+          }
+        }
       }
     }
   }
@@ -390,8 +412,21 @@ private final class FlutterCockpitWindowRecorder {
   }
 
   private func nextPresentationTime() -> CMTime {
-    defer { nextFrameIndex += 1 }
-    return CMTime(value: nextFrameIndex, timescale: frameRate)
+    let elapsed = max(0, CACurrentMediaTime() - startMediaTime)
+    var candidate = CMTime(
+      seconds: elapsed,
+      preferredTimescale: presentationTimeScale
+    )
+    if let lastPresentationTime,
+      CMTimeCompare(candidate, lastPresentationTime) <= 0
+    {
+      candidate = CMTimeAdd(
+        lastPresentationTime,
+        CMTime(value: 1, timescale: presentationTimeScale)
+      )
+    }
+    lastPresentationTime = candidate
+    return candidate
   }
 
   private func append(cgImage: CGImage, at presentationTime: CMTime) -> Bool {
@@ -456,39 +491,54 @@ private final class FlutterCockpitWindowRecorder {
     return appended
   }
 
-  private func waitForRecordingFile(at outputURL: URL) -> Bool {
-    let deadline = Date().addingTimeInterval(10)
-    var lastKnownSize = 0
-    var stableSince: Date?
-
-    while Date() < deadline {
-      if let attributes = try? FileManager.default.attributesOfItem(atPath: outputURL.path),
-        let fileSize = attributes[.size] as? NSNumber,
-        fileSize.intValue > 0
-      {
-        let currentSize = fileSize.intValue
-        if currentSize == lastKnownSize {
-          if stableSince == nil {
-            stableSince = Date()
-          }
-          if let stableSince, Date().timeIntervalSince(stableSince) >= 0.4 {
-            return true
-          }
-        } else {
-          lastKnownSize = currentSize
-          stableSince = Date()
-        }
-      }
-
-      Thread.sleep(forTimeInterval: 0.05)
-    }
-
+  private func waitForRecordingFile(
+    at outputURL: URL,
+    deadline: CFTimeInterval,
+    lastKnownSize: Int,
+    stableSince: CFTimeInterval?,
+    completion: @escaping (Bool) -> Void
+  ) {
+    let now = CACurrentMediaTime()
+    var currentSize = 0
     if let attributes = try? FileManager.default.attributesOfItem(atPath: outputURL.path),
       let fileSize = attributes[.size] as? NSNumber
     {
-      return fileSize.intValue > 0
+      currentSize = fileSize.intValue
     }
-    return false
+
+    var nextLastKnownSize = 0
+    var nextStableSince: CFTimeInterval?
+    if currentSize > 0 {
+      if currentSize == lastKnownSize {
+        let stableStart = stableSince ?? now
+        if now - stableStart >= 0.4 || now >= deadline {
+          completion(true)
+          return
+        }
+        nextLastKnownSize = currentSize
+        nextStableSince = stableStart
+      } else {
+        if now >= deadline {
+          completion(true)
+          return
+        }
+        nextLastKnownSize = currentSize
+        nextStableSince = now
+      }
+    } else if now >= deadline {
+      completion(false)
+      return
+    }
+
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.05) { [self] in
+      self.waitForRecordingFile(
+        at: outputURL,
+        deadline: deadline,
+        lastKnownSize: nextLastKnownSize,
+        stableSince: nextStableSince,
+        completion: completion
+      )
+    }
   }
 
   private static func evenDimension(_ value: Int) -> Int {

@@ -39,6 +39,8 @@ public final class FlutterCockpitPlugin: NSObject, FlutterPlugin {
     case "startRecording":
       let arguments = call.arguments as? [String: Any] ?? [:]
       recordingManager.startRecording(arguments: arguments, result: result)
+    case "cancelRecordingStart":
+      recordingManager.cancelRecordingStart(result: result)
     case "stopRecording":
       recordingManager.stopRecording(result: result)
     case "queryViewportAvailability":
@@ -121,11 +123,13 @@ public final class FlutterCockpitPlugin: NSObject, FlutterPlugin {
 
   private func activeWindow() -> UIWindow? {
     if #available(iOS 13.0, *) {
-      let scenes = UIApplication.shared.connectedScenes
+      let windowScenes = UIApplication.shared.connectedScenes
         .compactMap { $0 as? UIWindowScene }
-        .filter { $0.activationState == .foregroundActive }
+      let orderedScenes =
+        windowScenes.filter { $0.activationState == .foregroundActive }
+        + windowScenes.filter { $0.activationState == .foregroundInactive }
 
-      for scene in scenes {
+      for scene in orderedScenes {
         if let keyWindow = scene.windows.first(where: \.isKeyWindow) {
           return keyWindow
         }

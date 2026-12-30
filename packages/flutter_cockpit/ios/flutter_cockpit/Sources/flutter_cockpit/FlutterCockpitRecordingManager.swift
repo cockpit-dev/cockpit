@@ -2,7 +2,7 @@ import Flutter
 import Foundation
 import ReplayKit
 
-final class FlutterCockpitRecordingManager {
+final class FlutterCockpitRecordingManager: NSObject {
   private enum RecordingState {
     case idle
     case starting
@@ -21,6 +21,7 @@ final class FlutterCockpitRecordingManager {
   private var state: RecordingState = .idle
   private var sessionToken: UUID?
   private var session: RecordingSession?
+  private var pendingStartResult: FlutterResult?
 
   private var nativeRecordingAvailable: Bool {
 #if targetEnvironment(simulator)
@@ -118,29 +119,63 @@ final class FlutterCockpitRecordingManager {
     state = .starting
     sessionToken = token
     session = RecordingSession(token: token, outputURL: outputURL, startedAt: Date())
+    pendingStartResult = result
+    recorder.delegate = self
     recorder.isMicrophoneEnabled = false
 
     recorder.startRecording { [weak self] error in
       DispatchQueue.main.async {
-        guard let self, self.sessionToken == token, self.state == .starting else {
+        guard let self else {
+          return
+        }
+        guard self.sessionToken == token, self.state == .starting else {
+          if error == nil, self.state == .idle, self.recorder.isRecording {
+            self.recorder.stopRecording(handler: nil)
+          }
           return
         }
 
+        let startResult = self.pendingStartResult
+        self.pendingStartResult = nil
+
         if let error {
           self.clearSession()
-          self.sendError(
-            result,
-            code: "recordingStartFailed",
-            message: "ReplayKit could not start recording.",
-            details: error.localizedDescription
-          )
+          if let startResult {
+            self.sendError(
+              startResult,
+              code: "recordingStartFailed",
+              message: "ReplayKit could not start recording.",
+              details: error.localizedDescription
+            )
+          }
           return
         }
 
         self.state = .recording
-        result(["state": "recording"])
+        startResult?(["state": "recording"])
       }
     }
+  }
+
+  func cancelRecordingStart(result: @escaping FlutterResult) {
+    guard state == .starting else {
+      result(false)
+      return
+    }
+
+    let startResult = pendingStartResult
+    clearSession()
+    if recorder.isRecording {
+      recorder.stopRecording(handler: nil)
+    }
+    if let startResult {
+      sendError(
+        startResult,
+        code: "recordingCancelled",
+        message: "Recording startup was cancelled."
+      )
+    }
+    result(true)
   }
 
   func stopRecording(result: @escaping FlutterResult) {
@@ -329,6 +364,10 @@ final class FlutterCockpitRecordingManager {
     state = .idle
     sessionToken = nil
     session = nil
+    pendingStartResult = nil
+    if recorder.delegate === self {
+      recorder.delegate = nil
+    }
   }
 
   private func sendError(
@@ -338,5 +377,36 @@ final class FlutterCockpitRecordingManager {
     details: String? = nil
   ) {
     result(FlutterError(code: code, message: message, details: details))
+  }
+}
+
+extension FlutterCockpitRecordingManager: RPScreenRecorderDelegate {
+  func screenRecorder(
+    _ screenRecorder: RPScreenRecorder,
+    didStopRecordingWith previewViewController: RPPreviewViewController?,
+    error: Error?
+  ) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self else {
+        return
+      }
+      switch self.state {
+      case .starting:
+        let startResult = self.pendingStartResult
+        self.clearSession()
+        if let startResult {
+          self.sendError(
+            startResult,
+            code: "recordingInterrupted",
+            message: "ReplayKit stopped before recording became active.",
+            details: error?.localizedDescription
+          )
+        }
+      case .recording:
+        self.clearSession()
+      case .idle, .stopping:
+        break
+      }
+    }
   }
 }

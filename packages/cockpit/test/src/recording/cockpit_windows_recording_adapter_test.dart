@@ -88,6 +88,10 @@ void main() {
       expect(File(result.sourceFilePath!).readAsStringSync(), 'windows-video');
       expect(ffmpegInvocations.single.join(' '), contains('-f gdigrab'));
       expect(ffmpegInvocations.single.join(' '), contains('-i hwnd=4242'));
+      expect(
+        ffmpegInvocations.single.join(' '),
+        contains('-vf scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p'),
+      );
       expect(ffmpegInvocations.single.join(' '), isNot(contains('title=')));
       expect(ffmpegInvocations.single.join(' '), isNot(contains('-i desktop')));
     },

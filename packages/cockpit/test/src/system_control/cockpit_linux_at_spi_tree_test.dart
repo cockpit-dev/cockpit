@@ -57,4 +57,69 @@ void main() {
       expect(role, 'button');
     },
   );
+
+  test(
+    'cockpitAssembleLinuxAtSpiTree preserves sibling order at every depth',
+    () {
+      final tree = cockpitAssembleLinuxAtSpiTree(
+        <({int? parent, Map<String, Object?> node})>[
+          (
+            parent: null,
+            node: <String, Object?>{
+              'name': 'root',
+              'children': <Map<String, Object?>>[],
+            },
+          ),
+          (
+            parent: 0,
+            node: <String, Object?>{
+              'name': 'first',
+              'children': <Map<String, Object?>>[],
+            },
+          ),
+          (
+            parent: 0,
+            node: <String, Object?>{
+              'name': 'second',
+              'children': <Map<String, Object?>>[],
+            },
+          ),
+          (
+            parent: 0,
+            node: <String, Object?>{
+              'name': 'third',
+              'children': <Map<String, Object?>>[],
+            },
+          ),
+          (
+            parent: 1,
+            node: <String, Object?>{
+              'name': 'first-a',
+              'children': <Map<String, Object?>>[],
+            },
+          ),
+          (
+            parent: 1,
+            node: <String, Object?>{
+              'name': 'first-b',
+              'children': <Map<String, Object?>>[],
+            },
+          ),
+        ],
+      );
+
+      final rootChildren = tree['children'] as List<Map<String, Object?>>;
+      expect(rootChildren.map((child) => child['name']).toList(), <Object?>[
+        'first',
+        'second',
+        'third',
+      ]);
+      final firstChildren =
+          rootChildren.first['children'] as List<Map<String, Object?>>;
+      expect(firstChildren.map((child) => child['name']).toList(), <Object?>[
+        'first-a',
+        'first-b',
+      ]);
+    },
+  );
 }

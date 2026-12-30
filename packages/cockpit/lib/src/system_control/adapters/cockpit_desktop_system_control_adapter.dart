@@ -57,9 +57,18 @@ final class CockpitDesktopSystemControlAdapter
       recommendedNextStep: 'preferFlutterSemanticPlane',
       capabilities: cockpitCompleteSystemControlCapabilities(
         <CockpitSystemControlCapability>[
-          _coordinateInputCapability(CockpitSystemControlAction.tap),
-          _coordinateInputCapability(CockpitSystemControlAction.longPress),
-          _coordinateInputCapability(CockpitSystemControlAction.drag),
+          _coordinateInputCapability(
+            CockpitSystemControlAction.tap,
+            hasInputTarget: hasInputTarget,
+          ),
+          _coordinateInputCapability(
+            CockpitSystemControlAction.longPress,
+            hasInputTarget: hasInputTarget,
+          ),
+          _coordinateInputCapability(
+            CockpitSystemControlAction.drag,
+            hasInputTarget: hasInputTarget,
+          ),
           _targetedInputCapability(
             CockpitSystemControlAction.typeText,
             hasInputTarget: hasInputTarget,
@@ -800,30 +809,23 @@ final class CockpitDesktopSystemControlAdapter
           <String>['longPress', '$x', '$y', '$x', '$y', '$durationMs'],
         ),
       ),
-      CockpitSystemControlAction.drag => cockpitDragCommand(request, (
-        startX,
-        startY,
-        endX,
-        endY,
-        durationMs,
-      ) {
-        return _macosJxaWithTarget(request, _macosMouseScript, <String>[
-          'drag',
-          '$startX',
-          '$startY',
-          '$endX',
-          '$endY',
-          '$durationMs',
-        ]);
-      }),
+      CockpitSystemControlAction.drag => _dragOrScrollCommand(
+        request,
+        (gesture, startX, startY, endX, endY, durationMs) =>
+            _macosJxaWithTarget(request, _macosMouseScript, <String>[
+              gesture,
+              '$startX',
+              '$startY',
+              '$endX',
+              '$endY',
+              '$durationMs',
+            ]),
+      ),
       CockpitSystemControlAction.typeText => cockpitTextCommand(
         request,
         'text',
-        (text) => _macosAppleScriptWithTarget(
-          request,
-          _macosTypeTextScript,
-          <String>[text],
-        ),
+        (text) =>
+            _macosJxaWithTarget(request, _macosTypeTextScript, <String>[text]),
       ),
       CockpitSystemControlAction.pressKey => cockpitTextCommand(
         request,
@@ -831,16 +833,16 @@ final class CockpitDesktopSystemControlAdapter
         (key) {
           final repeat = _pressKeyRepeat(request);
           if (repeat == null) return _invalidPressKeyRepeat;
-          return _macosAppleScriptWithTarget(
-            request,
-            _macosPressKeyScript,
-            <String>[key, '$repeat'],
-          );
+          return _macosJxaWithTarget(request, _macosPressKeyScript, <String>[
+            key,
+            '$repeat',
+          ]);
         },
       ),
-      CockpitSystemControlAction.pressBack => _macosAppleScriptWithTarget(
+      CockpitSystemControlAction.pressBack => _macosJxaWithTarget(
         request,
-        _macosPressBackScript,
+        _macosPressKeyScript,
+        const <String>['escape', '1'],
       ),
       CockpitSystemControlAction.activateWindow =>
         _macosApplicationActivationCommand(request),
@@ -960,24 +962,20 @@ final class CockpitDesktopSystemControlAdapter
           '$durationMs',
         ]),
       ),
-      CockpitSystemControlAction.drag => cockpitDragCommand(request, (
-        startX,
-        startY,
-        endX,
-        endY,
-        durationMs,
-      ) {
-        return _windowsInput(<String>[
-          'drag',
-          '',
-          '',
-          '$startX',
-          '$startY',
-          '$endX',
-          '$endY',
-          '$durationMs',
-        ]);
-      }),
+      CockpitSystemControlAction.drag => _dragOrScrollCommand(
+        request,
+        (gesture, startX, startY, endX, endY, durationMs) =>
+            _windowsInput(<String>[
+              gesture,
+              '',
+              '',
+              '$startX',
+              '$startY',
+              '$endX',
+              '$endY',
+              '$durationMs',
+            ]),
+      ),
       CockpitSystemControlAction.typeText => cockpitTextCommand(
         request,
         'text',
@@ -1016,11 +1014,17 @@ final class CockpitDesktopSystemControlAdapter
       CockpitSystemControlAction.terminateApp => _windowsTerminateCommand(
         request,
       ),
-      CockpitSystemControlAction.dismissSystemDialog => _windowsInput(<String>[
-        'pressBack',
-        request.appId ?? '',
-        request.processId?.toString() ?? '',
-      ]),
+      CockpitSystemControlAction.dismissSystemDialog =>
+        _systemDialogDecisionCommand(
+          request,
+          (decision) => _windowsInput(<String>[
+            'pressKey',
+            request.appId ?? '',
+            request.processId?.toString() ?? '',
+            decision == 'dismiss' ? 'escape' : 'enter',
+            '1',
+          ]),
+        ),
       CockpitSystemControlAction.openUrl => cockpitTextCommand(
         request,
         'url',
@@ -1145,29 +1149,27 @@ final class CockpitDesktopSystemControlAdapter
               '1',
             ]),
       ),
-      CockpitSystemControlAction.drag => cockpitDragCommand(request, (
-        startX,
-        startY,
-        endX,
-        endY,
-        durationMs,
-      ) {
-        return CockpitResolvedSystemControlCommand('xdotool', <String>[
-          'mousemove',
-          '$startX',
-          '$startY',
-          'mousedown',
-          '1',
-          'sleep',
-          '${durationMs / 1000.0}',
-          'mousemove',
-          '--sync',
-          '$endX',
-          '$endY',
-          'mouseup',
-          '1',
-        ]);
-      }),
+      CockpitSystemControlAction.drag => _dragOrScrollCommand(
+        request,
+        (gesture, startX, startY, endX, endY, durationMs) =>
+            CockpitResolvedSystemControlCommand(
+              'xdotool',
+              gesture == 'scroll'
+                  ? cockpitLinuxScrollXdotoolArgs(
+                      startX: startX,
+                      startY: startY,
+                      endX: endX,
+                      endY: endY,
+                    )
+                  : cockpitLinuxDragXdotoolArgs(
+                      startX: startX,
+                      startY: startY,
+                      endX: endX,
+                      endY: endY,
+                      durationMs: durationMs,
+                    ),
+            ),
+      ),
       CockpitSystemControlAction.typeText => cockpitTextCommand(
         request,
         'text',
@@ -1208,10 +1210,14 @@ final class CockpitDesktopSystemControlAdapter
       CockpitSystemControlAction.terminateApp => _linuxTerminateCommand(
         request,
       ),
-      CockpitSystemControlAction.dismissSystemDialog => _linuxTargetedXdotool(
-        request,
-        const <String>['key', 'Escape'],
-      ),
+      CockpitSystemControlAction.dismissSystemDialog =>
+        _systemDialogDecisionCommand(
+          request,
+          (decision) => _linuxTargetedXdotool(request, <String>[
+            'key',
+            decision == 'dismiss' ? 'Escape' : 'Return',
+          ]),
+        ),
       CockpitSystemControlAction.openUrl => cockpitTextCommand(
         request,
         'url',
@@ -1349,16 +1355,46 @@ final class CockpitDesktopSystemControlAdapter
     );
   }
 
-  CockpitResolvedSystemControlCommand _macosDismissSystemDialogCommand(
+  CockpitResolvedSystemControlCommand _dragOrScrollCommand(
     CockpitSystemControlActionRequest request,
+    CockpitResolvedSystemControlCommand Function(
+      String gesture,
+      int startX,
+      int startY,
+      int endX,
+      int endY,
+      int durationMs,
+    )
+    factory,
   ) {
-    final target = _targetArgs(request);
-    if (target == null) {
+    final gesture = cockpitReadSystemControlStringParameter(
+      request.parameters,
+      'gesture',
+      allowedValues: const <String>['drag', 'scroll'],
+    );
+    if (gesture.isInvalid) {
       return const CockpitResolvedSystemControlCommand.error(
-        code: 'missingSystemActionTarget',
-        message: 'This macOS action requires --app-id or --process-id.',
+        code: 'invalidSystemActionParameter',
+        message: 'drag gesture must be drag or scroll when provided.',
       );
     }
+    return cockpitDragCommand(
+      request,
+      (startX, startY, endX, endY, durationMs) => factory(
+        gesture.value ?? 'drag',
+        startX,
+        startY,
+        endX,
+        endY,
+        durationMs,
+      ),
+    );
+  }
+
+  CockpitResolvedSystemControlCommand _systemDialogDecisionCommand(
+    CockpitSystemControlActionRequest request,
+    CockpitResolvedSystemControlCommand Function(String decision) factory,
+  ) {
     final decision = cockpitReadSystemControlStringParameter(
       request.parameters,
       'decision',
@@ -1371,9 +1407,25 @@ final class CockpitDesktopSystemControlAdapter
             'dismissSystemDialog decision must be accept or dismiss when provided.',
       );
     }
-    return CockpitResolvedSystemControlCommand(
-      cockpitMacosSystemDialogCommandExecutable,
-      <String>[decision.value ?? 'accept'],
+    return factory(decision.value ?? 'accept');
+  }
+
+  CockpitResolvedSystemControlCommand _macosDismissSystemDialogCommand(
+    CockpitSystemControlActionRequest request,
+  ) {
+    final target = _targetArgs(request);
+    if (target == null) {
+      return const CockpitResolvedSystemControlCommand.error(
+        code: 'missingSystemActionTarget',
+        message: 'This macOS action requires --app-id or --process-id.',
+      );
+    }
+    return _systemDialogDecisionCommand(
+      request,
+      (decision) => CockpitResolvedSystemControlCommand(
+        cockpitMacosSystemDialogCommandExecutable,
+        <String>[decision],
+      ),
     );
   }
 
@@ -1876,16 +1928,7 @@ final class CockpitDesktopSystemControlAdapter
   }
 
   String _normalizeDesktopKeyForXdotool(String key) {
-    final trimmed = key.trim();
-    return switch (trimmed.toLowerCase()) {
-      'enter' || 'return' => 'Return',
-      'escape' || 'esc' => 'Escape',
-      'tab' => 'Tab',
-      'backspace' => 'BackSpace',
-      'delete' => 'Delete',
-      'space' => 'space',
-      _ => trimmed,
-    };
+    return cockpitNormalizeXdotoolKey(key);
   }
 
   List<String>? _targetArgs(CockpitSystemControlActionRequest request) {
@@ -1945,14 +1988,22 @@ final class CockpitDesktopSystemControlAdapter
   }
 
   CockpitSystemControlCapability _coordinateInputCapability(
-    CockpitSystemControlAction action,
-  ) {
+    CockpitSystemControlAction action, {
+    required bool hasInputTarget,
+  }) {
+    final requiresTarget = platform == 'macos';
+    final blocked = requiresTarget && !hasInputTarget;
     return CockpitSystemControlCapability(
       action: action,
       plane: CockpitPlaneKind.deviceSystemPlane,
-      availability: CockpitSystemControlAvailability.available,
+      availability: blocked
+          ? CockpitSystemControlAvailability.blocked
+          : CockpitSystemControlAvailability.available,
       strategy: inputStrategy,
-      requires: _coordinateInputRequires,
+      requires: <String>[
+        ..._coordinateInputRequires,
+        if (blocked) 'app id or process id',
+      ],
       limitations: <String>[
         ...limitations,
         'coordinate input has no semantic locator',
@@ -2142,6 +2193,7 @@ function run(argv) {
   const durationMs = Number(argv[7] || '0')
   ObjC.import('ApplicationServices')
   ObjC.import('AppKit')
+  ObjC.bindFunction('CGEventCreateScrollWheelEvent2', ['void*', ['void*', 'uint32', 'uint32', 'int32', 'int32', 'int32']])
   let app = null
   if (targetKind === 'processId') {
     app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(targetValue))
@@ -2161,16 +2213,59 @@ function run(argv) {
   const leftButton = 0
   const mouseDown = 1
   const mouseUp = 2
+  const mouseMoved = 5
   const mouseDragged = 6
   function point(x, y) { return $.CGPointMake(x, y) }
   function post(kind, x, y) {
     const event = $.CGEventCreateMouseEvent(null, kind, point(x, y), leftButton)
     $.CGEventPost(eventTap, event)
   }
+  if (action === 'scroll') {
+    post(mouseMoved, startX, startY)
+    const dx = endX - startX
+    const dy = endY - startY
+    const totalMs = Math.max(durationMs, 0)
+    const steps = totalMs <= 0 ? 1 : Math.max(1, Math.min(30, Math.ceil(totalMs / 16)))
+    let sentX = 0
+    let sentY = 0
+    let elapsedMs = 0
+    for (let i = 1; i <= steps; i += 1) {
+      const targetX = Math.round((dx * i) / steps)
+      const targetY = Math.round((dy * i) / steps)
+      const stepX = targetX - sentX
+      const stepY = targetY - sentY
+      sentX = targetX
+      sentY = targetY
+      if (stepX !== 0 || stepY !== 0) {
+        const scrollEvent = $.CGEventCreateScrollWheelEvent2(null, 0, 2, stepY, stepX, 0)
+        $.CGEventPost(eventTap, scrollEvent)
+      }
+      if (i < steps && totalMs > 0) {
+        const targetMs = Math.round((totalMs * i) / steps)
+        const waitMs = targetMs - elapsedMs
+        elapsedMs = targetMs
+        if (waitMs > 0) delay(waitMs / 1000.0)
+      }
+    }
+    return
+  }
   post(mouseDown, startX, startY)
   if (action === 'drag') {
-    delay(Math.max(durationMs, 1) / 1000.0)
-    post(mouseDragged, endX, endY)
+    const totalMs = Math.max(durationMs, 0)
+    const steps = totalMs <= 0 ? 1 : Math.max(1, Math.min(60, Math.ceil(totalMs / 16)))
+    let elapsedMs = 0
+    for (let i = 1; i <= steps; i += 1) {
+      if (totalMs > 0) {
+        const targetMs = Math.round((totalMs * i) / steps)
+        const waitMs = targetMs - elapsedMs
+        elapsedMs = targetMs
+        if (waitMs > 0) delay(waitMs / 1000.0)
+      }
+      const t = i / steps
+      const nextX = Math.round(startX + (endX - startX) * t)
+      const nextY = Math.round(startY + (endY - startY) * t)
+      post(mouseDragged, nextX, nextY)
+    }
   } else if (action === 'longPress') {
     delay(Math.max(durationMs, 1) / 1000.0)
   } else {
@@ -2181,68 +2276,158 @@ function run(argv) {
 ''';
 
   static const String _macosTypeTextScript = r'''
-on run argv
-  set targetKind to item 1 of argv
-  set targetValue to item 2 of argv
-  set textValue to item 3 of argv
-  if targetKind is "appId" then
-    tell application id targetValue to activate
-  else
-    tell application "System Events"
-      set frontmost of first application process whose unix id is (targetValue as integer) to true
-    end tell
-  end if
-  tell application "System Events" to keystroke textValue
-end run
+function run(argv) {
+  const targetKind = argv[0]
+  const targetValue = argv[1]
+  const textValue = String(argv[2] || '').replace(/\r\n/g, '\n')
+  ObjC.import('ApplicationServices')
+  ObjC.import('AppKit')
+  ObjC.import('Foundation')
+  ObjC.bindFunction('CGEventKeyboardSetUnicodeString', ['void', ['void*', 'unsigned long', 'void*']])
+  let app = null
+  if (targetKind === 'processId') {
+    app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(targetValue))
+  } else {
+    const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(targetValue)
+    if (apps.count > 0) app = apps.objectAtIndex(0)
+  }
+  if (!app) throw new Error(`No running macOS application found for ${targetKind}:${targetValue}`)
+  if (!app.activateWithOptions($.NSApplicationActivateIgnoringOtherApps)) {
+    throw new Error(`Unable to activate macOS application ${targetKind}:${targetValue}`)
+  }
+  const activationDeadline = Date.now() + 1000
+  while (!app.active && Date.now() < activationDeadline) delay(0.01)
+  if (!app.active) throw new Error(`macOS application did not become active: ${targetKind}:${targetValue}`)
+  delay(0.05)
+  function postKeyCode(keyCode) {
+    const down = $.CGEventCreateKeyboardEvent(null, keyCode, true)
+    $.CGEventSetFlags(down, 0)
+    $.CGEventPost(0, down)
+    const up = $.CGEventCreateKeyboardEvent(null, keyCode, false)
+    $.CGEventSetFlags(up, 0)
+    $.CGEventPost(0, up)
+  }
+  function postUnicode(ch) {
+    const ns = $(ch)
+    const len = Number(ns.length)
+    const data = ns.dataUsingEncoding($.NSUTF16LittleEndianStringEncoding)
+    const down = $.CGEventCreateKeyboardEvent(null, 0, true)
+    $.CGEventSetFlags(down, 0)
+    $.CGEventKeyboardSetUnicodeString(down, len, data.bytes)
+    $.CGEventPost(0, down)
+    const up = $.CGEventCreateKeyboardEvent(null, 0, false)
+    $.CGEventSetFlags(up, 0)
+    $.CGEventKeyboardSetUnicodeString(up, len, data.bytes)
+    $.CGEventPost(0, up)
+  }
+  for (const ch of textValue) {
+    if (ch === '\n' || ch === '\r') {
+      postKeyCode(36)
+    } else if (ch === '\t') {
+      postKeyCode(48)
+    } else {
+      postUnicode(ch)
+    }
+  }
+}
 ''';
 
   static const String _macosPressKeyScript = r'''
-on run argv
-  set targetKind to item 1 of argv
-  set targetValue to item 2 of argv
-  set keyValue to item 3 of argv
-  set repeatValue to (item 4 of argv) as integer
-  if targetKind is "appId" then
-    tell application id targetValue to activate
-  else
-    tell application "System Events"
-      set frontmost of first application process whose unix id is (targetValue as integer) to true
-    end tell
-  end if
-  set normalizedKey to do shell script "printf %s " & quoted form of keyValue & " | tr '[:upper:]' '[:lower:]'"
-  tell application "System Events"
-    repeat repeatValue times
-      if normalizedKey is "enter" or normalizedKey is "return" then
-        key code 36
-      else if normalizedKey is "escape" or normalizedKey is "esc" then
-        key code 53
-      else if normalizedKey is "tab" then
-        key code 48
-      else if normalizedKey is "backspace" or normalizedKey is "delete" then
-        key code 51
-      else if normalizedKey is "space" then
-        key code 49
-      else
-        keystroke keyValue
-      end if
-    end repeat
-  end tell
-end run
-''';
-
-  static const String _macosPressBackScript = r'''
-on run argv
-  set targetKind to item 1 of argv
-  set targetValue to item 2 of argv
-  if targetKind is "appId" then
-    tell application id targetValue to activate
-  else
-    tell application "System Events"
-      set frontmost of first application process whose unix id is (targetValue as integer) to true
-    end tell
-  end if
-  tell application "System Events" to key code 53
-end run
+function run(argv) {
+  const targetKind = argv[0]
+  const targetValue = argv[1]
+  const keyValue = String(argv[2] || '').trim()
+  const repeatValue = Number(argv[3] || '1')
+  ObjC.import('ApplicationServices')
+  ObjC.import('AppKit')
+  ObjC.import('Foundation')
+  ObjC.bindFunction('CGEventKeyboardSetUnicodeString', ['void', ['void*', 'unsigned long', 'void*']])
+  let app = null
+  if (targetKind === 'processId') {
+    app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(targetValue))
+  } else {
+    const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(targetValue)
+    if (apps.count > 0) app = apps.objectAtIndex(0)
+  }
+  if (!app) throw new Error(`No running macOS application found for ${targetKind}:${targetValue}`)
+  if (!app.activateWithOptions($.NSApplicationActivateIgnoringOtherApps)) {
+    throw new Error(`Unable to activate macOS application ${targetKind}:${targetValue}`)
+  }
+  const activationDeadline = Date.now() + 1000
+  while (!app.active && Date.now() < activationDeadline) delay(0.01)
+  if (!app.active) throw new Error(`macOS application did not become active: ${targetKind}:${targetValue}`)
+  delay(0.05)
+  const namedKeyCodes = {
+    enter: 36, return: 36,
+    tab: 48,
+    space: 49,
+    backspace: 51, delete: 51,
+    escape: 53, esc: 53,
+    forwarddelete: 117,
+    home: 115, pageup: 116, page_up: 116, end: 119, pagedown: 121, page_down: 121,
+    left: 123, arrowleft: 123, arrow_left: 123,
+    right: 124, arrowright: 124, arrow_right: 124,
+    down: 125, arrowdown: 125, arrow_down: 125,
+    up: 126, arrowup: 126, arrow_up: 126,
+  }
+  const ansiKeyCodes = {
+    a: 0, s: 1, d: 2, f: 3, h: 4, g: 5, z: 6, x: 7, c: 8, v: 9, b: 11,
+    q: 12, w: 13, e: 14, r: 15, y: 16, t: 17,
+    '1': 18, '2': 19, '3': 20, '4': 21, '6': 22, '5': 23, '9': 25, '7': 26, '8': 28, '0': 29,
+    o: 31, u: 32, i: 34, p: 35, l: 37, j: 38, k: 40, n: 45, m: 46,
+  }
+  const modifierMasks = {
+    shift: 0x00020000,
+    ctrl: 0x00040000, control: 0x00040000,
+    alt: 0x00080000, option: 0x00080000,
+    cmd: 0x00100000, command: 0x00100000, meta: 0x00100000, super: 0x00100000,
+  }
+  const parts = keyValue.split('+')
+  let flags = 0
+  let keyToken = keyValue.toLowerCase()
+  if (parts.length > 1) {
+    let validModifiers = true
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const mask = modifierMasks[parts[i].trim().toLowerCase()]
+      if (!mask) { validModifiers = false; break }
+      flags |= mask
+    }
+    if (validModifiers) {
+      keyToken = parts[parts.length - 1].trim().toLowerCase()
+    } else {
+      flags = 0
+    }
+  }
+  const keyCode = Object.prototype.hasOwnProperty.call(namedKeyCodes, keyToken)
+    ? namedKeyCodes[keyToken]
+    : (flags !== 0 && Object.prototype.hasOwnProperty.call(ansiKeyCodes, keyToken)
+      ? ansiKeyCodes[keyToken]
+      : null)
+  for (let i = 0; i < repeatValue; i += 1) {
+    if (keyCode !== null) {
+      const down = $.CGEventCreateKeyboardEvent(null, keyCode, true)
+      $.CGEventSetFlags(down, flags)
+      $.CGEventPost(0, down)
+      const up = $.CGEventCreateKeyboardEvent(null, keyCode, false)
+      $.CGEventSetFlags(up, flags)
+      $.CGEventPost(0, up)
+    } else {
+      for (const ch of keyValue) {
+        const ns = $(ch)
+        const len = Number(ns.length)
+        const data = ns.dataUsingEncoding($.NSUTF16LittleEndianStringEncoding)
+        const down = $.CGEventCreateKeyboardEvent(null, 0, true)
+        $.CGEventSetFlags(down, flags)
+        $.CGEventKeyboardSetUnicodeString(down, len, data.bytes)
+        $.CGEventPost(0, down)
+        const up = $.CGEventCreateKeyboardEvent(null, 0, false)
+        $.CGEventSetFlags(up, flags)
+        $.CGEventKeyboardSetUnicodeString(up, len, data.bytes)
+        $.CGEventPost(0, up)
+      }
+    }
+  }
+}
 ''';
 
   static const String _macosTerminateTargetScript = r'''
@@ -2431,9 +2616,46 @@ exec xdotool "$@"
 target_kind="$1"
 target_value="$2"
 if [ "$target_kind" = "processId" ]; then
+  case "$target_value" in
+    ''|*[!0-9]*) exit 64 ;;
+  esac
+  if [ "$target_value" = "$$" ] || [ "$target_value" = "$PPID" ]; then
+    exit 64
+  fi
   exec kill -TERM "$target_value"
 elif [ "$target_kind" = "appId" ]; then
-  exec pkill -TERM -f "$target_value"
+  if [ -z "$target_value" ]; then
+    exit 64
+  fi
+  pids="$(ps -axo pid=,ppid=,comm=,args= | awk -v target="$target_value" -v self="$$" '
+    {
+      pid[NR] = $1
+      ppid[$1] = $2
+      comm[NR] = $3
+      exe[NR] = $4
+    }
+    END {
+      cur = self
+      while (cur != "" && cur != "0" && !(cur in ancestor)) {
+        ancestor[cur] = 1
+        cur = ppid[cur]
+      }
+      for (i = 1; i <= NR; i++) {
+        p = pid[i]
+        if (p in ancestor) continue
+        base = exe[i]
+        sub(/^.*\//, "", base)
+        if (comm[i] == target || exe[i] == target || base == target) {
+          print p
+        }
+      }
+    }
+  ')"
+  if [ -z "$pids" ]; then
+    exit 1
+  fi
+  # shellcheck disable=SC2086
+  exec kill -TERM $pids
 fi
 exit 64
 ''';
@@ -2504,6 +2726,19 @@ $path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
 Set-ItemProperty -Path $path -Name AppsUseLightTheme -Value $value -Type DWord
 Set-ItemProperty -Path $path -Name SystemUsesLightTheme -Value $value -Type DWord
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class CockpitThemeBroadcast {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  public static extern IntPtr SendMessageTimeout(
+    IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam,
+    uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+}
+"@ -ErrorAction SilentlyContinue
+$result = [UIntPtr]::Zero
+[void][CockpitThemeBroadcast]::SendMessageTimeout(
+  [IntPtr]0xffff, 0x001a, [UIntPtr]::Zero, 'ImmersiveColorSet', 0x0002, 1000, [ref]$result)
 ''';
 
   static const String _linuxSystemLogsScript = r'''
@@ -2737,9 +2972,11 @@ final class CockpitWebSystemControlAdapter
           CockpitSystemControlCapability(
             action: CockpitSystemControlAction.grantPermission,
             plane: CockpitPlaneKind.hostPlane,
-            availability: CockpitSystemControlAvailability.blocked,
-            strategy: 'browser.context.permissions',
-            requires: <String>['browser permission control is unavailable'],
+            availability: cdpAvailability,
+            strategy: cdpAvailable
+                ? 'browser.cdp.grantPermissions'
+                : 'browser.context.permissions',
+            requires: cdpRequires,
             parameters:
                 CockpitSystemControlParameterSets.browserGrantPermission,
           ),
@@ -2763,9 +3000,11 @@ final class CockpitWebSystemControlAdapter
           CockpitSystemControlCapability(
             action: CockpitSystemControlAction.setAppearance,
             plane: CockpitPlaneKind.hostPlane,
-            availability: CockpitSystemControlAvailability.blocked,
-            strategy: 'browser.context.emulateMedia',
-            requires: <String>['browser media emulation is unavailable'],
+            availability: cdpAvailability,
+            strategy: cdpAvailable
+                ? 'browser.cdp.setEmulatedMedia'
+                : 'browser.context.emulateMedia',
+            requires: cdpRequires,
             parameters: CockpitSystemControlParameterSets.hostAppearance,
           ),
           CockpitSystemControlCapability(
@@ -2779,12 +3018,11 @@ final class CockpitWebSystemControlAdapter
           CockpitSystemControlCapability(
             action: CockpitSystemControlAction.setLocation,
             plane: CockpitPlaneKind.hostPlane,
-            availability: CockpitSystemControlAvailability.blocked,
-            strategy: 'browser.context.geolocation',
-            requires: <String>[
-              'browser driver or bridge',
-              'geolocation permission',
-            ],
+            availability: cdpAvailability,
+            strategy: cdpAvailable
+                ? 'browser.cdp.setGeolocationOverride'
+                : 'browser.context.geolocation',
+            requires: cdpRequires,
             parameters: CockpitSystemControlParameterSets.location,
           ),
           CockpitSystemControlCapability(
@@ -2900,15 +3138,19 @@ final class CockpitWebSystemControlAdapter
           CockpitSystemControlCapability(
             action: CockpitSystemControlAction.captureScreenshot,
             plane: CockpitPlaneKind.hostPlane,
-            availability: hasEvidenceTarget
+            availability: cdpAvailable || hasEvidenceTarget
                 ? CockpitSystemControlAvailability.available
                 : CockpitSystemControlAvailability.blocked,
-            strategy: 'browser.host-window-capture',
-            requires: <String>[
-              'host window capture tooling',
-              'browser app id or process id (macOS hosts require app id)',
-              if (!hasEvidenceTarget) 'app id or process id',
-            ],
+            strategy: cdpAvailable
+                ? 'browser.cdp.captureScreenshot'
+                : 'browser.host-window-capture',
+            requires: cdpAvailable
+                ? cdpRequires
+                : <String>[
+                    'host window capture tooling',
+                    'browser app id or process id (macOS hosts require app id)',
+                    if (!hasEvidenceTarget) 'app id or process id',
+                  ],
             parameters: CockpitSystemControlParameterSets.screenshot,
           ),
           CockpitSystemControlCapability(
@@ -3016,6 +3258,9 @@ final class CockpitWebSystemControlAdapter
       CockpitSystemControlAction.terminateApp ||
       CockpitSystemControlAction.dismissSystemDialog ||
       CockpitSystemControlAction.dismissKeyboard ||
+      CockpitSystemControlAction.grantPermission ||
+      CockpitSystemControlAction.setAppearance ||
+      CockpitSystemControlAction.setLocation ||
       CockpitSystemControlAction.openUrl ||
       CockpitSystemControlAction.readUiTree ||
       CockpitSystemControlAction.readWindows ||
@@ -3104,3 +3349,127 @@ const CockpitResolvedSystemControlCommand _invalidPressKeyRepeat =
       code: 'invalidSystemActionParameter',
       message: 'pressKey repeat must be between 1 and 500.',
     );
+
+List<String> cockpitLinuxDragXdotoolArgs({
+  required int startX,
+  required int startY,
+  required int endX,
+  required int endY,
+  required int durationMs,
+}) {
+  final steps = cockpitInterpolateDragSteps(
+    startX: startX,
+    startY: startY,
+    endX: endX,
+    endY: endY,
+    durationMs: durationMs,
+  );
+  return <String>[
+    'mousemove',
+    '$startX',
+    '$startY',
+    'mousedown',
+    '1',
+    for (final step in steps) ...<String>[
+      if (step.delayMs > 0) ...<String>['sleep', '${step.delayMs / 1000.0}'],
+      'mousemove',
+      '--sync',
+      '${step.x}',
+      '${step.y}',
+    ],
+    'mouseup',
+    '1',
+  ];
+}
+
+List<String> cockpitLinuxScrollXdotoolArgs({
+  required int startX,
+  required int startY,
+  required int endX,
+  required int endY,
+}) {
+  int clicksFor(int rawDelta) {
+    if (rawDelta == 0) {
+      return 0;
+    }
+    final clicks = (rawDelta.abs() / 100.0).round();
+    return (clicks == 0 ? 1 : clicks).clamp(1, 20);
+  }
+
+  final dy = endY - startY;
+  final dx = endX - startX;
+  final verticalClicks = clicksFor(dy);
+  final horizontalClicks = clicksFor(dx);
+  return <String>[
+    'mousemove',
+    '$startX',
+    '$startY',
+    // Dragging upward (dy < 0) scrolls down (button 5); downward scrolls up (4).
+    if (verticalClicks > 0) ...<String>[
+      'click',
+      '--repeat',
+      '$verticalClicks',
+      dy < 0 ? '5' : '4',
+    ],
+    // Dragging leftward (dx < 0) scrolls right (button 7); rightward scrolls left (6).
+    if (horizontalClicks > 0) ...<String>[
+      'click',
+      '--repeat',
+      '$horizontalClicks',
+      dx < 0 ? '7' : '6',
+    ],
+  ];
+}
+
+String cockpitNormalizeXdotoolKey(String key) {
+  final trimmed = key.trim();
+  if (trimmed.isEmpty) {
+    return trimmed;
+  }
+  final parts = trimmed.split('+');
+  if (parts.length > 1) {
+    final modifiers = <String>[];
+    var validModifiers = true;
+    for (final rawModifier in parts.sublist(0, parts.length - 1)) {
+      final mapped = switch (rawModifier.trim().toLowerCase()) {
+        'cmd' || 'command' || 'meta' || 'super' => 'Super',
+        'ctrl' || 'control' => 'ctrl',
+        'shift' => 'shift',
+        'alt' || 'option' => 'alt',
+        _ => null,
+      };
+      if (mapped == null) {
+        validModifiers = false;
+        break;
+      }
+      modifiers.add(mapped);
+    }
+    if (validModifiers) {
+      return <String>[
+        ...modifiers,
+        _normalizeSingleXdotoolKey(parts.last.trim()),
+      ].join('+');
+    }
+  }
+  return _normalizeSingleXdotoolKey(trimmed);
+}
+
+String _normalizeSingleXdotoolKey(String key) {
+  return switch (key.toLowerCase()) {
+    'enter' || 'return' => 'Return',
+    'escape' || 'esc' => 'Escape',
+    'tab' => 'Tab',
+    'backspace' => 'BackSpace',
+    'delete' => 'Delete',
+    'space' => 'space',
+    'left' || 'arrowleft' || 'arrow_left' => 'Left',
+    'up' || 'arrowup' || 'arrow_up' => 'Up',
+    'right' || 'arrowright' || 'arrow_right' => 'Right',
+    'down' || 'arrowdown' || 'arrow_down' => 'Down',
+    'home' => 'Home',
+    'end' => 'End',
+    'pageup' || 'page_up' => 'Prior',
+    'pagedown' || 'page_down' => 'Next',
+    _ => key,
+  };
+}

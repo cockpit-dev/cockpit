@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -422,4 +423,216 @@ void main() {
       ]);
     },
   );
+
+  test(
+    'resolveBlockers treats a CoreDevice UUID with isPhysical=true as physical',
+    () async {
+      final requests = <http.Request>[];
+      final commands = <List<String>>[];
+      final client = clientWithSession((request) async {
+        requests.add(request);
+        return http.Response(jsonEncode(<String, Object?>{'value': null}), 200);
+      });
+
+      await CockpitIosWebDriverAgentClient(
+        httpClient: client,
+        processRunner: (executable, arguments) async {
+          commands.add(<String>[executable, ...arguments]);
+          return ProcessResult(0, 0, '', '');
+        },
+      ).run(
+        CockpitIosWdaCommand(
+          baseUri: baseUri,
+          action: CockpitIosWdaAction.resolveBlockers,
+          parameters: const <String, Object?>{
+            'appId': 'dev.cockpit.example',
+            'deviceId': '6FD25DED-11E9-4AE9-B4B5-EDF4601981DC',
+            'isPhysical': true,
+          },
+        ),
+        timeout: const Duration(seconds: 2),
+      );
+
+      expect(commands, isEmpty);
+      expect(
+        requests.map((request) => request.url.path),
+        contains('/session/session-1/wda/apps/activate'),
+      );
+    },
+  );
+
+  test(
+    'reuses one http client per run and caches session across calls',
+    () async {
+      var createdClients = 0;
+      var statusCalls = 0;
+      final wdaClient = CockpitIosWebDriverAgentClient(
+        httpClientFactory: () {
+          createdClients += 1;
+          return MockClient((request) async {
+            if (request.url.path == '/status') {
+              statusCalls += 1;
+              return http.Response(
+                jsonEncode(<String, Object?>{
+                  'sessionId': 'cached-session',
+                  'value': <String, Object?>{'ready': true},
+                }),
+                200,
+              );
+            }
+            return http.Response(
+              jsonEncode(<String, Object?>{'value': null}),
+              200,
+            );
+          });
+        },
+      );
+
+      await wdaClient.run(
+        CockpitIosWdaCommand(
+          baseUri: baseUri,
+          action: CockpitIosWdaAction.tap,
+          parameters: const <String, Object?>{'x': 10, 'y': 20},
+        ),
+        timeout: const Duration(seconds: 2),
+      );
+      expect(createdClients, 1);
+      expect(statusCalls, 1);
+
+      await wdaClient.run(
+        CockpitIosWdaCommand(
+          baseUri: baseUri,
+          action: CockpitIosWdaAction.dismissKeyboard,
+        ),
+        timeout: const Duration(seconds: 2),
+      );
+      expect(createdClients, 2);
+      expect(statusCalls, 1);
+    },
+  );
+
+  test(
+    'clears cached session when WDA responds with invalid session id',
+    () async {
+      var statusCalls = 0;
+      var failFirstAction = true;
+      final client = MockClient((request) async {
+        if (request.url.path == '/status') {
+          statusCalls += 1;
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'sessionId': 'session-$statusCalls',
+              'value': <String, Object?>{'ready': true},
+            }),
+            200,
+          );
+        }
+        if (failFirstAction) {
+          failFirstAction = false;
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'value': <String, Object?>{'error': 'invalid session id'},
+            }),
+            404,
+          );
+        }
+        return http.Response(jsonEncode(<String, Object?>{'value': null}), 200);
+      });
+
+      final wdaClient = CockpitIosWebDriverAgentClient(httpClient: client);
+      await expectLater(
+        wdaClient.run(
+          CockpitIosWdaCommand(
+            baseUri: baseUri,
+            action: CockpitIosWdaAction.dismissKeyboard,
+          ),
+          timeout: const Duration(seconds: 2),
+        ),
+        throwsStateError,
+      );
+      await wdaClient.run(
+        CockpitIosWdaCommand(
+          baseUri: baseUri,
+          action: CockpitIosWdaAction.dismissKeyboard,
+        ),
+        timeout: const Duration(seconds: 2),
+      );
+      expect(statusCalls, 2);
+    },
+  );
+
+  test(
+    'tapNotification shares a single deadline across multi-step requests',
+    () async {
+      var step = 0;
+      final client = MockClient((request) async {
+        step += 1;
+        if (request.url.path == '/status') {
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'sessionId': 'session-1',
+              'value': <String, Object?>{'ready': true},
+            }),
+            200,
+          );
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 90));
+        if (request.url.path.endsWith('/window/size')) {
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'value': <String, Object?>{'width': 400, 'height': 800},
+            }),
+            200,
+          );
+        }
+        return http.Response(jsonEncode(<String, Object?>{'value': null}), 200);
+      });
+
+      await expectLater(
+        CockpitIosWebDriverAgentClient(httpClient: client).run(
+          CockpitIosWdaCommand(
+            baseUri: baseUri,
+            action: CockpitIosWdaAction.tapNotification,
+            parameters: const <String, Object?>{'text': 'Order ready'},
+          ),
+          timeout: const Duration(milliseconds: 140),
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(step, lessThanOrEqualTo(3));
+    },
+  );
+
+  test('decodes XML entities and prefers smallest-area leaf matching node', () {
+    expect(
+      cockpitDecodeXmlEntities(
+        'A &amp; B &lt;tag&gt; &quot;q&quot; &apos;s&apos; &#x26; &#38; &amp;lt;',
+      ),
+      'A & B <tag> "q" \'s\' & & &lt;',
+    );
+
+    const xml = '''
+<XCUIElementTypeApplication name="App &amp; More" x="0" y="0" width="400" height="800">
+  <XCUIElementTypeCell label="Order &amp; Pay" x="0" y="100" width="400" height="120">
+    <XCUIElementTypeStaticText label="Order &amp; Pay" x="20" y="120" width="120" height="40"/>
+  </XCUIElementTypeCell>
+</XCUIElementTypeApplication>
+''';
+    final center = CockpitIosWebDriverAgentClient.findXmlNodeCenterForText(
+      xml,
+      'Order & Pay',
+    );
+    expect(center, (x: 80, y: 140));
+  });
+
+  test('maps arrow keys, space, backspace, delete, and forwarddelete', () {
+    expect(CockpitIosWebDriverAgentClient.mapKey('up'), '\uE013');
+    expect(CockpitIosWebDriverAgentClient.mapKey('down'), '\uE015');
+    expect(CockpitIosWebDriverAgentClient.mapKey('left'), '\uE012');
+    expect(CockpitIosWebDriverAgentClient.mapKey('right'), '\uE014');
+    expect(CockpitIosWebDriverAgentClient.mapKey('space'), ' ');
+    expect(CockpitIosWebDriverAgentClient.mapKey('backspace'), '\uE003');
+    expect(CockpitIosWebDriverAgentClient.mapKey('delete'), '\uE003');
+    expect(CockpitIosWebDriverAgentClient.mapKey('forwarddelete'), '\uE017');
+  });
 }

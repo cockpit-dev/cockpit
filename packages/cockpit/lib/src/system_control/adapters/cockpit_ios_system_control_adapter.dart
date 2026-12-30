@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 
+import '../../platform/ios/cockpit_ios_device_connection.dart';
 import '../cockpit_system_control_action.dart';
 import '../cockpit_system_control_adapter.dart';
 import '../cockpit_ios_webdriver_agent_client.dart';
@@ -20,7 +21,9 @@ final class CockpitIosSystemControlAdapter
     CockpitSystemControlTargetContext target,
   ) {
     final deviceId = target.deviceId;
-    if (_looksLikeIosSimulatorDeviceId(deviceId)) {
+    if (deviceId != null &&
+        deviceId.isNotEmpty &&
+        cockpitIsIosSimulatorTarget(deviceId, metadata: target.metadata)) {
       final wdaBaseUri = _readWdaBaseUri(target.metadata);
       final wdaReachable = target.metadata['wdaReachable'] == true;
       final wdaAvailability = wdaBaseUri == null || !wdaReachable
@@ -174,7 +177,7 @@ final class CockpitIosSystemControlAdapter
               'installed app data container',
             ],
             limitations: <String>[
-              'Deletes the app data container contents while preserving the installed app bundle.',
+              'Terminates the app and clears Documents, Library/Caches, Library/Preferences, and tmp contents while preserving container metadata and required directories.',
             ],
             parameters: CockpitSystemControlParameterSets.iosApp,
           ),
@@ -510,7 +513,7 @@ final class CockpitIosSystemControlAdapter
               'app data container path',
             ],
             limitations: <String>[
-              'iOS simulator file transfer is app-container scoped; destinationPath is relative to the app data container unless absolute.',
+              'iOS simulator file transfer is app-container scoped; destinationPath must be relative to the app data container.',
             ],
             parameters: CockpitSystemControlParameterSets.fileTransfer,
           ),
@@ -527,7 +530,7 @@ final class CockpitIosSystemControlAdapter
               'host destination path',
             ],
             limitations: <String>[
-              'iOS simulator file transfer is app-container scoped; sourcePath is relative to the app data container unless absolute.',
+              'iOS simulator file transfer is app-container scoped; sourcePath must be relative to the app data container.',
             ],
             parameters: CockpitSystemControlParameterSets.fileTransfer,
           ),
@@ -622,13 +625,6 @@ final class CockpitIosSystemControlAdapter
             limitations: <String>[
               'simctl does not expose delivered notification state through a stable public command.',
             ],
-          ),
-          CockpitSystemControlCapability(
-            action: CockpitSystemControlAction.readDeviceInfo,
-            plane: CockpitPlaneKind.nativeUiPlane,
-            availability: wdaAvailability,
-            strategy: 'webdriveragent.device.info',
-            requires: wdaRequires,
           ),
           CockpitSystemControlCapability(
             action: CockpitSystemControlAction.readSystemLogs,
@@ -1091,6 +1087,13 @@ final class CockpitIosSystemControlAdapter
             ],
           ),
           CockpitSystemControlCapability(
+            action: CockpitSystemControlAction.readDeviceInfo,
+            plane: CockpitPlaneKind.nativeUiPlane,
+            availability: wdaAvailability,
+            strategy: 'webdriveragent.device.info',
+            requires: wdaRequires,
+          ),
+          CockpitSystemControlCapability(
             action: CockpitSystemControlAction.readFocusState,
             plane: CockpitPlaneKind.nativeUiPlane,
             availability: wdaAvailability,
@@ -1128,7 +1131,7 @@ final class CockpitIosSystemControlAdapter
         message: 'iOS system actions require --device-id.',
       );
     }
-    if (!_looksLikeIosSimulatorDeviceId(deviceId)) {
+    if (!cockpitIsIosSimulatorTarget(deviceId, metadata: request.metadata)) {
       return _resolvePhysicalCommand(request, deviceId);
     }
     return switch (request.action) {
@@ -1770,6 +1773,10 @@ final class CockpitIosSystemControlAdapter
           ...request.parameters,
           'appId': appId.value!,
           if (request.deviceId != null) 'deviceId': request.deviceId,
+          if (request.metadata['isSimulator'] is bool)
+            'isSimulator': request.metadata['isSimulator'],
+          if (request.metadata['isPhysical'] is bool)
+            'isPhysical': request.metadata['isPhysical'],
           if (decision.value != null) 'decision': decision.value,
           'dismissKeyboard': dismissKeyboard.value ?? false,
         },
@@ -1851,7 +1858,7 @@ final class CockpitIosSystemControlAdapter
     }
     return CockpitResolvedSystemControlCommand('sh', <String>[
       '-c',
-      r'container="$(xcrun simctl get_app_container "$1" "$2" data)" && find "$container" -mindepth 1 -maxdepth 1 -exec rm -rf {} + && xcrun simctl privacy "$1" reset all "$2"',
+      _iosClearAppDataScript,
       'flutter_cockpit_ios_clear_app_data',
       deviceId,
       appId.value!,
@@ -1914,9 +1921,19 @@ final class CockpitIosSystemControlAdapter
             'iOS file transfer requires --app-id or appId plus sourcePath and destinationPath.',
       );
     }
+    final remotePath = mode == _IosContainerFileMode.push
+        ? destinationPath.value!
+        : sourcePath.value!;
+    final validationError = cockpitValidateIosContainerRelativePath(remotePath);
+    if (validationError != null) {
+      return CockpitResolvedSystemControlCommand.error(
+        code: 'invalidSystemActionParameter',
+        message: validationError,
+      );
+    }
     final script = mode == _IosContainerFileMode.push
-        ? r'container="$(xcrun simctl get_app_container "$1" "$2" data)" && destination="$4"; case "$destination" in /*) target="$destination" ;; *) target="$container/$destination" ;; esac && mkdir -p "$(dirname "$target")" && cp -R "$3" "$target"'
-        : r'container="$(xcrun simctl get_app_container "$1" "$2" data)" && source="$3"; case "$source" in /*) input="$source" ;; *) input="$container/$source" ;; esac && mkdir -p "$(dirname "$4")" && cp -R "$input" "$4"';
+        ? _iosContainerPushScript
+        : _iosContainerPullScript;
     return CockpitResolvedSystemControlCommand('sh', <String>[
       '-c',
       script,
@@ -2339,20 +2356,6 @@ final class CockpitIosSystemControlAdapter
     });
   }
 
-  bool _looksLikeIosSimulatorDeviceId(String? deviceId) {
-    if (deviceId == null || deviceId.isEmpty) {
-      return false;
-    }
-    // Match the service's case-insensitive handling of the simctl
-    // "booted" alias.
-    if (deviceId.toLowerCase() == 'booted') {
-      return true;
-    }
-    return RegExp(
-      r'^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$',
-    ).hasMatch(deviceId);
-  }
-
   Uri? _readWdaBaseUri(Map<String, Object?> metadata) {
     final value = metadata['wdaUrl'];
     if (value is! String) {
@@ -2406,3 +2409,130 @@ String _shellSingleQuoted(String value) {
 }
 
 enum _IosContainerFileMode { push, pull }
+
+/// Returns an error message when [rawPath] is not a safe relative path inside
+/// an iOS simulator app data container, or `null` when valid.
+String? cockpitValidateIosContainerRelativePath(String rawPath) {
+  if (rawPath.isEmpty || rawPath.trim().isEmpty) {
+    return 'iOS container path must not be empty.';
+  }
+  if (rawPath.contains('\x00') ||
+      rawPath.contains('\n') ||
+      rawPath.contains('\r')) {
+    return 'iOS container path must not contain NUL or newline characters.';
+  }
+  if (rawPath.startsWith('/')) {
+    return 'iOS container path must be relative to the app data container.';
+  }
+  final segments = rawPath.split('/');
+  var hasMeaningfulSegment = false;
+  for (final segment in segments) {
+    if (segment == '..') {
+      return 'iOS container path must not contain ".." traversal segments.';
+    }
+    if (segment.isNotEmpty && segment != '.') {
+      hasMeaningfulSegment = true;
+    }
+  }
+  if (!hasMeaningfulSegment) {
+    return 'iOS container path must target a path inside the app data container.';
+  }
+  return null;
+}
+
+const String _iosClearAppDataScript = r'''
+set -eu
+xcrun simctl terminate "$1" "$2" >/dev/null 2>&1 || true
+container="$(xcrun simctl get_app_container "$1" "$2" data)"
+[ -n "$container" ] && [ -d "$container" ]
+for sub in Documents tmp; do
+  dir="$container/$sub"
+  if [ -d "$dir" ] && [ ! -L "$dir" ]; then
+    find "$dir" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  fi
+done
+if [ -d "$container/Library" ] && [ ! -L "$container/Library" ]; then
+  for sub in Caches Preferences; do
+    dir="$container/Library/$sub"
+    if [ -d "$dir" ] && [ ! -L "$dir" ]; then
+      find "$dir" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+    fi
+  done
+fi
+xcrun simctl privacy "$1" reset all "$2"
+''';
+
+const String _iosContainerPushScript = r'''
+set -euf
+container="$(xcrun simctl get_app_container "$1" "$2" data)"
+[ -n "$container" ] && [ -d "$container" ]
+container_real="$(cd "$container" && pwd -P)"
+case "$4" in
+  ''|/*) echo "Invalid iOS container destination path." >&2; exit 64 ;;
+esac
+case "/$4/" in
+  */../*) echo "Invalid iOS container destination path." >&2; exit 64 ;;
+esac
+walk="$container_real"
+rest="$(dirname "$4")"
+if [ "$rest" != "." ]; then
+  IFS=/
+  for part in $rest; do
+    [ -z "$part" ] || [ "$part" = "." ] && continue
+    walk="$walk/$part"
+    if [ -L "$walk" ]; then
+      echo "Refusing to traverse symlink inside app data container." >&2
+      exit 64
+    fi
+  done
+  unset IFS
+fi
+target="$container_real/$4"
+parent_dir="$(dirname "$target")"
+mkdir -p "$parent_dir"
+parent_real="$(cd "$parent_dir" && pwd -P)"
+case "$parent_real/" in
+  "$container_real/"*) ;;
+  *) echo "Resolved destination escapes app data container." >&2; exit 64 ;;
+esac
+target_real="$parent_real/$(basename "$target")"
+if [ -L "$target_real" ]; then
+  echo "Refusing to overwrite symlink inside app data container." >&2
+  exit 64
+fi
+cp -R "$3" "$target_real"
+''';
+
+const String _iosContainerPullScript = r'''
+set -euf
+container="$(xcrun simctl get_app_container "$1" "$2" data)"
+[ -n "$container" ] && [ -d "$container" ]
+container_real="$(cd "$container" && pwd -P)"
+case "$3" in
+  ''|/*) echo "Invalid iOS container source path." >&2; exit 64 ;;
+esac
+case "/$3/" in
+  */../*) echo "Invalid iOS container source path." >&2; exit 64 ;;
+esac
+input="$container_real/$3"
+[ -e "$input" ]
+input_parent_real="$(cd "$(dirname "$input")" && pwd -P)"
+case "$input_parent_real/" in
+  "$container_real/"*) ;;
+  *) echo "Resolved source escapes app data container." >&2; exit 64 ;;
+esac
+input_real="$input_parent_real/$(basename "$input")"
+if [ -L "$input_real" ]; then
+  echo "Refusing to follow symlink inside app data container." >&2
+  exit 64
+fi
+if [ -d "$input_real" ]; then
+  input_dir_real="$(cd "$input_real" && pwd -P)"
+  case "$input_dir_real/" in
+    "$container_real/"*) ;;
+    *) echo "Resolved source escapes app data container." >&2; exit 64 ;;
+  esac
+fi
+mkdir -p "$(dirname "$4")"
+cp -R "$input_real" "$4"
+''';

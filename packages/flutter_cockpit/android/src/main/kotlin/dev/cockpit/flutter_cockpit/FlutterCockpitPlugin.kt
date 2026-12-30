@@ -15,12 +15,15 @@ import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
 
 class FlutterCockpitPlugin : FlutterPlugin, ActivityAware {
     private lateinit var captureChannel: MethodChannel
     private lateinit var recordingChannel: MethodChannel
     private lateinit var viewportChannel: MethodChannel
     private lateinit var recordingCoordinator: FlutterCockpitRecordingCoordinator
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val captureExecutor = Executors.newSingleThreadExecutor()
     private var activity: Activity? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -85,8 +88,22 @@ class FlutterCockpitPlugin : FlutterPlugin, ActivityAware {
         }
 
         val decorView = currentActivity.window.decorView
-        val width = decorView.width
-        val height = decorView.height
+        val flutterSurface = findFlutterSurface(decorView)
+        val validSurface = flutterSurface?.holder?.surface?.takeIf { it.isValid }
+        val surfaceMode =
+            selectSurfaceMode(
+                flutterSurfaceValid = validSurface != null,
+                hybridCompositionActive = hasActiveFlutterImageView(decorView),
+            )
+        val width: Int
+        val height: Int
+        if (surfaceMode == CockpitCaptureSurfaceMode.Surface && flutterSurface != null && validSurface != null) {
+            width = flutterSurface.width
+            height = flutterSurface.height
+        } else {
+            width = decorView.width
+            height = decorView.height
+        }
         if (width <= 0 || height <= 0) {
             result.error("invalidDimensions", "Activity window is not ready for capture.", null)
             return
@@ -104,55 +121,67 @@ class FlutterCockpitPlugin : FlutterPlugin, ActivityAware {
                 return
             }
 
-        val flutterSurface = findFlutterSurface(decorView)
-        val validSurface = flutterSurface?.holder?.surface?.takeIf { it.isValid }
-        val surfaceMode =
-            selectSurfaceMode(
-                flutterSurfaceValid = validSurface != null,
-                hybridCompositionActive = hasActiveFlutterImageView(decorView),
-            )
         try {
             val callback = PixelCopy.OnPixelCopyFinishedListener { copyResult ->
-                try {
-                    if (copyResult != PixelCopy.SUCCESS) {
-                        result.error(
-                            "captureFailed",
-                            "PixelCopy failed with code $copyResult.",
-                            null,
-                        )
-                        return@OnPixelCopyFinishedListener
-                    }
-
-                    val stream = ByteArrayOutputStream()
-                    val encoded = bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
-                    if (!encoded) {
-                        result.error(
-                            "encodeFailed",
-                            "Failed to encode native screenshot as PNG.",
-                            null,
-                        )
-                        return@OnPixelCopyFinishedListener
-                    }
-
-                    result.success(
-                        mapOf<String, Any>(
-                            "bytes" to stream.toByteArray(),
-                        ),
-                    )
-                } catch (error: Exception) {
+                if (copyResult != PixelCopy.SUCCESS) {
+                    bitmap.recycle()
                     result.error(
                         "captureFailed",
-                        error.message ?: "Native screenshot capture failed.",
+                        "PixelCopy failed with code $copyResult.",
                         null,
                     )
-                } finally {
+                    return@OnPixelCopyFinishedListener
+                }
+
+                try {
+                    captureExecutor.execute {
+                        try {
+                            val stream = ByteArrayOutputStream()
+                            val encoded = bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                            if (!encoded) {
+                                mainHandler.post {
+                                    result.error(
+                                        "encodeFailed",
+                                        "Failed to encode native screenshot as PNG.",
+                                        null,
+                                    )
+                                }
+                                return@execute
+                            }
+
+                            val bytes = stream.toByteArray()
+                            mainHandler.post {
+                                result.success(
+                                    mapOf<String, Any>(
+                                        "bytes" to bytes,
+                                    ),
+                                )
+                            }
+                        } catch (error: Exception) {
+                            mainHandler.post {
+                                result.error(
+                                    "captureFailed",
+                                    error.message ?: "Native screenshot capture failed.",
+                                    null,
+                                )
+                            }
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                } catch (error: Exception) {
                     bitmap.recycle()
+                    result.error(
+                        "captureFailed",
+                        error.message ?: "Unable to encode native screenshot.",
+                        null,
+                    )
                 }
             }
             if (surfaceMode == CockpitCaptureSurfaceMode.Surface && validSurface != null) {
-                PixelCopy.request(validSurface, bitmap, callback, Handler(Looper.getMainLooper()))
+                PixelCopy.request(validSurface, bitmap, callback, mainHandler)
             } else {
-                PixelCopy.request(currentActivity.window, bitmap, callback, Handler(Looper.getMainLooper()))
+                PixelCopy.request(currentActivity.window, bitmap, callback, mainHandler)
             }
         } catch (error: Exception) {
             bitmap.recycle()
@@ -204,6 +233,7 @@ class FlutterCockpitPlugin : FlutterPlugin, ActivityAware {
         recordingChannel.setMethodCallHandler(null)
         viewportChannel.setMethodCallHandler(null)
         recordingCoordinator.detachFromEngine()
+        captureExecutor.shutdown()
     }
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {

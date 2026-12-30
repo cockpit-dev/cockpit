@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:ffi/ffi.dart';
 
@@ -11,6 +12,152 @@ const String cockpitWindowsNativeInputCommandExecutable =
 
 typedef CockpitWindowsNativeInputExecutor =
     Future<void> Function(List<String> arguments, {required Duration timeout});
+
+final class CockpitPointerStep {
+  const CockpitPointerStep({
+    required this.x,
+    required this.y,
+    required this.delayMs,
+  });
+
+  final int x;
+  final int y;
+  final int delayMs;
+}
+
+final class CockpitWindowsKeySpec {
+  const CockpitWindowsKeySpec({
+    required this.virtualKey,
+    this.modifiers = const <int>[],
+    this.extended = false,
+  });
+
+  final int virtualKey;
+  final List<int> modifiers;
+  final bool extended;
+}
+
+List<CockpitPointerStep> cockpitInterpolateDragSteps({
+  required int startX,
+  required int startY,
+  required int endX,
+  required int endY,
+  required int durationMs,
+}) {
+  if (durationMs <= 0) {
+    return <CockpitPointerStep>[
+      CockpitPointerStep(x: endX, y: endY, delayMs: 0),
+    ];
+  }
+  final steps = math.max(1, math.min(60, (durationMs / 16).ceil()));
+  final result = <CockpitPointerStep>[];
+  var elapsedMs = 0;
+  for (var index = 1; index <= steps; index += 1) {
+    final targetMs = (durationMs * index / steps).round();
+    final delayMs = targetMs - elapsedMs;
+    elapsedMs = targetMs;
+    final t = index / steps;
+    result.add(
+      CockpitPointerStep(
+        x: (startX + (endX - startX) * t).round(),
+        y: (startY + (endY - startY) * t).round(),
+        delayMs: delayMs,
+      ),
+    );
+  }
+  return result;
+}
+
+({int verticalDelta, int horizontalDelta}) cockpitScrollWheelDeltas({
+  required int startX,
+  required int startY,
+  required int endX,
+  required int endY,
+}) {
+  const pixelsPerNotch = 100.0;
+  const wheelDelta = 120;
+  int toDelta(int rawDelta) {
+    if (rawDelta == 0) {
+      return 0;
+    }
+    final notches = (rawDelta / pixelsPerNotch).round();
+    final resolvedNotches = notches == 0 ? (rawDelta > 0 ? 1 : -1) : notches;
+    return resolvedNotches.clamp(-20, 20) * wheelDelta;
+  }
+
+  final dy = endY - startY;
+  final dx = endX - startX;
+  // Dragging upward (dy < 0) scrolls content down (negative WHEEL_DELTA).
+  // Dragging leftward (dx < 0) scrolls content right (positive HWHEEL delta).
+  return (verticalDelta: toDelta(dy), horizontalDelta: toDelta(-dx));
+}
+
+CockpitWindowsKeySpec? cockpitParseWindowsKeySpec(String value) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) {
+    return null;
+  }
+  final tokens = trimmed.split('+');
+  final modifiers = <int>[];
+  if (tokens.length > 1) {
+    for (final rawModifier in tokens.sublist(0, tokens.length - 1)) {
+      final modifier = switch (rawModifier.trim().toLowerCase()) {
+        'cmd' || 'command' || 'meta' || 'super' || 'win' => _virtualKeyLWin,
+        'ctrl' || 'control' => _virtualKeyControl,
+        'shift' => _virtualKeyShift,
+        'alt' || 'option' => _virtualKeyMenu,
+        _ => null,
+      };
+      if (modifier == null) {
+        return null;
+      }
+      if (!modifiers.contains(modifier)) {
+        modifiers.add(modifier);
+      }
+    }
+  }
+  final keyToken = tokens.last.trim().toLowerCase();
+  final resolved = switch (keyToken) {
+    'enter' || 'return' => (vk: _virtualKeyReturn, extended: false),
+    'escape' || 'esc' => (vk: _virtualKeyEscape, extended: false),
+    'tab' => (vk: _virtualKeyTab, extended: false),
+    'backspace' => (vk: _virtualKeyBackspace, extended: false),
+    'delete' => (vk: _virtualKeyDelete, extended: true),
+    'space' => (vk: _virtualKeySpace, extended: false),
+    'left' ||
+    'arrowleft' ||
+    'arrow_left' => (vk: _virtualKeyLeft, extended: true),
+    'up' || 'arrowup' || 'arrow_up' => (vk: _virtualKeyUp, extended: true),
+    'right' ||
+    'arrowright' ||
+    'arrow_right' => (vk: _virtualKeyRight, extended: true),
+    'down' ||
+    'arrowdown' ||
+    'arrow_down' => (vk: _virtualKeyDown, extended: true),
+    'home' => (vk: _virtualKeyHome, extended: true),
+    'end' => (vk: _virtualKeyEnd, extended: true),
+    'pageup' || 'page_up' => (vk: _virtualKeyPageUp, extended: true),
+    'pagedown' || 'page_down' => (vk: _virtualKeyPageDown, extended: true),
+    _ => null,
+  };
+  if (resolved != null) {
+    return CockpitWindowsKeySpec(
+      virtualKey: resolved.vk,
+      modifiers: modifiers,
+      extended: resolved.extended,
+    );
+  }
+  if (modifiers.isNotEmpty && keyToken.length == 1) {
+    final code = keyToken.codeUnitAt(0);
+    if ((code >= 0x61 && code <= 0x7A) || (code >= 0x30 && code <= 0x39)) {
+      return CockpitWindowsKeySpec(
+        virtualKey: keyToken.toUpperCase().codeUnitAt(0),
+        modifiers: modifiers,
+      );
+    }
+  }
+  return null;
+}
 
 Future<void> cockpitExecuteWindowsNativeInput(
   List<String> arguments, {
@@ -44,12 +191,14 @@ Future<void> cockpitExecuteWindowsNativeInput(
       await activate();
     case 'tap':
       _requireArgumentCount(arguments, 5);
+      cockpitEnsureWindowsDpiAwareness();
       input.movePointer(_coordinate(arguments[3]), _coordinate(arguments[4]));
       input.sendMouse(buttonDown: true);
       await deadline.delay(const Duration(milliseconds: 50));
       input.sendMouse(buttonDown: false);
     case 'longPress':
       _requireArgumentCount(arguments, 6);
+      cockpitEnsureWindowsDpiAwareness();
       input.movePointer(_coordinate(arguments[3]), _coordinate(arguments[4]));
       input.sendMouse(buttonDown: true);
       try {
@@ -61,15 +210,69 @@ Future<void> cockpitExecuteWindowsNativeInput(
       }
     case 'drag':
       _requireArgumentCount(arguments, 8);
-      input.movePointer(_coordinate(arguments[3]), _coordinate(arguments[4]));
+      cockpitEnsureWindowsDpiAwareness();
+      final startX = _coordinate(arguments[3]);
+      final startY = _coordinate(arguments[4]);
+      final endX = _coordinate(arguments[5]);
+      final endY = _coordinate(arguments[6]);
+      final durationMs = _nonNegativeInt(arguments[7], 'durationMs');
+      input.movePointer(startX, startY);
       input.sendMouse(buttonDown: true);
       try {
-        await deadline.delay(
-          Duration(milliseconds: _nonNegativeInt(arguments[7], 'durationMs')),
+        final steps = cockpitInterpolateDragSteps(
+          startX: startX,
+          startY: startY,
+          endX: endX,
+          endY: endY,
+          durationMs: durationMs,
         );
-        input.movePointer(_coordinate(arguments[5]), _coordinate(arguments[6]));
+        for (final step in steps) {
+          await deadline.delay(Duration(milliseconds: step.delayMs));
+          input.movePointer(step.x, step.y);
+        }
       } finally {
         input.sendMouse(buttonDown: false);
+      }
+    case 'scroll':
+      _requireArgumentCount(arguments, 8);
+      cockpitEnsureWindowsDpiAwareness();
+      final startX = _coordinate(arguments[3]);
+      final startY = _coordinate(arguments[4]);
+      final endX = _coordinate(arguments[5]);
+      final endY = _coordinate(arguments[6]);
+      final durationMs = _nonNegativeInt(arguments[7], 'durationMs');
+      input.movePointer(startX, startY);
+      final deltas = cockpitScrollWheelDeltas(
+        startX: startX,
+        startY: startY,
+        endX: endX,
+        endY: endY,
+      );
+      if (deltas.verticalDelta != 0 || deltas.horizontalDelta != 0) {
+        final ticks = math.max(1, math.min(20, (durationMs / 25).ceil()));
+        var sentY = 0;
+        var sentX = 0;
+        var elapsedMs = 0;
+        for (var index = 1; index <= ticks; index += 1) {
+          final targetY = (deltas.verticalDelta * index / ticks).round();
+          final targetX = (deltas.horizontalDelta * index / ticks).round();
+          final stepY = targetY - sentY;
+          final stepX = targetX - sentX;
+          sentY = targetY;
+          sentX = targetX;
+          if (stepY != 0) {
+            input.sendWheel(delta: stepY, horizontal: false);
+          }
+          if (stepX != 0) {
+            input.sendWheel(delta: stepX, horizontal: true);
+          }
+          if (index < ticks && durationMs > 0) {
+            final targetMs = (durationMs * index / ticks).round();
+            final delayMs = targetMs - elapsedMs;
+            elapsedMs = targetMs;
+            await deadline.delay(Duration(milliseconds: delayMs));
+          }
+        }
       }
     case 'typeText':
       _requireArgumentCount(arguments, 4);
@@ -196,15 +399,62 @@ final class _CockpitWindowsInputApi {
     }
   }
 
-  void sendVirtualKey(int virtualKey) {
+  void sendWheel({required int delta, required bool horizontal}) {
+    final inputs = calloc<_WindowsInput>();
+    try {
+      inputs.ref.type = _inputMouse;
+      inputs.ref.data.mouse.mouseData = delta & 0xFFFFFFFF;
+      inputs.ref.data.mouse.dwFlags = horizontal
+          ? _mouseEventHWheel
+          : _mouseEventWheel;
+      _submit(inputs, 1);
+    } finally {
+      calloc.free(inputs);
+    }
+  }
+
+  void sendVirtualKey(int virtualKey, {bool extended = false}) {
+    final flags = extended ? _keyEventExtendedKey : 0;
     final inputs = calloc<_WindowsInput>(2);
     try {
       inputs[0].type = _inputKeyboard;
       inputs[0].data.keyboard.wVk = virtualKey;
+      inputs[0].data.keyboard.dwFlags = flags;
       inputs[1].type = _inputKeyboard;
       inputs[1].data.keyboard.wVk = virtualKey;
-      inputs[1].data.keyboard.dwFlags = _keyEventKeyUp;
+      inputs[1].data.keyboard.dwFlags = flags | _keyEventKeyUp;
       _submit(inputs, 2);
+    } finally {
+      calloc.free(inputs);
+    }
+  }
+
+  void sendKeySpec(CockpitWindowsKeySpec spec) {
+    final count = (spec.modifiers.length + 1) * 2;
+    final inputs = calloc<_WindowsInput>(count);
+    try {
+      var cursor = 0;
+      for (final modifier in spec.modifiers) {
+        inputs[cursor].type = _inputKeyboard;
+        inputs[cursor].data.keyboard.wVk = modifier;
+        cursor += 1;
+      }
+      final mainFlags = spec.extended ? _keyEventExtendedKey : 0;
+      inputs[cursor].type = _inputKeyboard;
+      inputs[cursor].data.keyboard.wVk = spec.virtualKey;
+      inputs[cursor].data.keyboard.dwFlags = mainFlags;
+      cursor += 1;
+      inputs[cursor].type = _inputKeyboard;
+      inputs[cursor].data.keyboard.wVk = spec.virtualKey;
+      inputs[cursor].data.keyboard.dwFlags = mainFlags | _keyEventKeyUp;
+      cursor += 1;
+      for (final modifier in spec.modifiers.reversed) {
+        inputs[cursor].type = _inputKeyboard;
+        inputs[cursor].data.keyboard.wVk = modifier;
+        inputs[cursor].data.keyboard.dwFlags = _keyEventKeyUp;
+        cursor += 1;
+      }
+      _submit(inputs, count);
     } finally {
       calloc.free(inputs);
     }
@@ -232,17 +482,9 @@ final class _CockpitWindowsInputApi {
   }
 
   void sendKey(String value) {
-    final virtualKey = switch (value.trim().toLowerCase()) {
-      'enter' || 'return' => _virtualKeyReturn,
-      'escape' || 'esc' => _virtualKeyEscape,
-      'tab' => _virtualKeyTab,
-      'backspace' => _virtualKeyBackspace,
-      'delete' => _virtualKeyDelete,
-      'space' => _virtualKeySpace,
-      _ => null,
-    };
-    if (virtualKey != null) {
-      sendVirtualKey(virtualKey);
+    final spec = cockpitParseWindowsKeySpec(value);
+    if (spec != null) {
+      sendKeySpec(spec);
     } else {
       sendText(value);
     }
@@ -263,14 +505,29 @@ const int _inputMouse = 0;
 const int _inputKeyboard = 1;
 const int _mouseEventLeftDown = 0x0002;
 const int _mouseEventLeftUp = 0x0004;
+const int _mouseEventWheel = 0x0800;
+const int _mouseEventHWheel = 0x1000;
+const int _keyEventExtendedKey = 0x0001;
 const int _keyEventKeyUp = 0x0002;
 const int _keyEventUnicode = 0x0004;
 const int _virtualKeyBackspace = 0x08;
 const int _virtualKeyTab = 0x09;
 const int _virtualKeyReturn = 0x0D;
+const int _virtualKeyShift = 0x10;
+const int _virtualKeyControl = 0x11;
+const int _virtualKeyMenu = 0x12;
 const int _virtualKeyEscape = 0x1B;
 const int _virtualKeySpace = 0x20;
+const int _virtualKeyPageUp = 0x21;
+const int _virtualKeyPageDown = 0x22;
+const int _virtualKeyEnd = 0x23;
+const int _virtualKeyHome = 0x24;
+const int _virtualKeyLeft = 0x25;
+const int _virtualKeyUp = 0x26;
+const int _virtualKeyRight = 0x27;
+const int _virtualKeyDown = 0x28;
 const int _virtualKeyDelete = 0x2E;
+const int _virtualKeyLWin = 0x5B;
 
 final class _WindowsMouseInput extends Struct {
   @Int32()

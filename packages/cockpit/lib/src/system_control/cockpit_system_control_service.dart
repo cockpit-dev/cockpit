@@ -153,8 +153,13 @@ final class CockpitSystemControlService {
   final bool _linuxHost;
   final Map<String, String> _environment;
   final DateTime Function() _clock;
+  static const int _maxProbeCacheEntries = 64;
+
   CockpitLinuxAtSpiProbeResult? _linuxAtSpiProbeCache;
   DateTime? _linuxAtSpiProbeCachedAt;
+  final Map<String, ({CockpitAndroidDeviceProbeResult result, DateTime at})>
+  _androidDeviceProbeCache =
+      <String, ({CockpitAndroidDeviceProbeResult result, DateTime at})>{};
   final Map<String, ({CockpitWebCdpProbeResult result, DateTime at})>
   _webCdpProbeCache =
       <String, ({CockpitWebCdpProbeResult result, DateTime at})>{};
@@ -223,7 +228,7 @@ final class CockpitSystemControlService {
       metadata['linuxAtSpiFailureReason'] = 'linuxHostRequired';
       return metadata;
     }
-    final now = DateTime.now();
+    final now = _clock();
     final cached = _linuxAtSpiProbeCache;
     final cachedAt = _linuxAtSpiProbeCachedAt;
     final cacheValid =
@@ -236,8 +241,10 @@ final class CockpitSystemControlService {
     final result = cacheValid
         ? cached
         : await _linuxAtSpiProbe(timeout: const Duration(milliseconds: 750));
-    _linuxAtSpiProbeCache = result;
-    _linuxAtSpiProbeCachedAt = now;
+    if (!cacheValid) {
+      _linuxAtSpiProbeCache = result;
+      _linuxAtSpiProbeCachedAt = _clock();
+    }
     metadata['linuxAtSpiAvailable'] = result.available;
     if (result.failureReason case final reason?) {
       metadata['linuxAtSpiFailureReason'] = reason;
@@ -255,21 +262,24 @@ final class CockpitSystemControlService {
       return metadata;
     }
     final key = rawUrl.trim();
-    final now = DateTime.now();
+    final now = _clock();
     final cached = _webCdpProbeCache[key];
     final valid =
         cached != null &&
-        now.difference(cached.at) <
-            (cached.result.available
-                ? const Duration(seconds: 5)
-                : const Duration(seconds: 2));
+        now.difference(cached.at) < _webCdpProbeTtl(cached.result);
     final result = valid
         ? cached.result
-        : await _webCdpProbe(
-            cdpUrl: rawUrl.trim(),
-            timeout: const Duration(seconds: 1),
-          );
-    _webCdpProbeCache[key] = (result: result, at: now);
+        : await _webCdpProbe(cdpUrl: key, timeout: const Duration(seconds: 1));
+    if (!valid) {
+      final recordedAt = _clock();
+      _webCdpProbeCache.remove(key);
+      _pruneProbeCache(
+        _webCdpProbeCache,
+        isExpired: (entry) =>
+            recordedAt.difference(entry.at) >= _webCdpProbeTtl(entry.result),
+      );
+      _webCdpProbeCache[key] = (result: result, at: recordedAt);
+    }
     metadata['webCdpAvailable'] = result.available;
     if (result.webSocketUrl case final value?) {
       metadata['cdpWebSocketUrl'] = value;
@@ -293,18 +303,40 @@ final class CockpitSystemControlService {
     if (normalizedDeviceId == null || normalizedDeviceId.isEmpty) {
       return metadata;
     }
-    final probe =
-        _androidDeviceStateProbe ??
-        (String id, {required Duration timeout}) =>
-            cockpitProbeAndroidDeviceState(
-              _processManager,
-              id,
-              timeout: timeout,
+    final now = _clock();
+    final cached = _androidDeviceProbeCache[normalizedDeviceId];
+    final cacheValid =
+        cached != null &&
+        now.difference(cached.at) < _androidProbeTtl(cached.result);
+    final result = cacheValid
+        ? cached.result
+        : await () {
+            final probe =
+                _androidDeviceStateProbe ??
+                (String id, {required Duration timeout}) =>
+                    cockpitProbeAndroidDeviceState(
+                      _processManager,
+                      id,
+                      timeout: timeout,
+                    );
+            return probe(
+              normalizedDeviceId,
+              timeout: const Duration(seconds: 2),
             );
-    final result = await probe(
-      normalizedDeviceId,
-      timeout: const Duration(seconds: 2),
-    );
+          }();
+    if (!cacheValid) {
+      final recordedAt = _clock();
+      _androidDeviceProbeCache.remove(normalizedDeviceId);
+      _pruneProbeCache(
+        _androidDeviceProbeCache,
+        isExpired: (entry) =>
+            recordedAt.difference(entry.at) >= _androidProbeTtl(entry.result),
+      );
+      _androidDeviceProbeCache[normalizedDeviceId] = (
+        result: result,
+        at: recordedAt,
+      );
+    }
     metadata['androidDeviceReachable'] = result.reachable;
     if (result.state != null && result.state!.trim().isNotEmpty) {
       metadata['androidDeviceState'] = result.state!.trim();
@@ -407,10 +439,40 @@ final class CockpitSystemControlService {
   }) async {
     try {
       final reachable = await _iosWdaEndpointProbe(uri, timeout: timeout);
-      _iosWdaProbeCache[key] = (reachable: reachable, at: _clock());
+      final now = _clock();
+      _iosWdaProbeCache.remove(key);
+      _pruneProbeCache(
+        _iosWdaProbeCache,
+        isExpired: (entry) =>
+            now.difference(entry.at) >= _iosWdaProbeTtl(entry.reachable),
+      );
+      _iosWdaProbeCache[key] = (reachable: reachable, at: now);
       return reachable;
     } finally {
       _iosWdaProbeInFlight.remove(key);
+    }
+  }
+
+  static Duration _androidProbeTtl(CockpitAndroidDeviceProbeResult result) =>
+      result.reachable
+      ? const Duration(seconds: 5)
+      : const Duration(seconds: 2);
+
+  static Duration _webCdpProbeTtl(CockpitWebCdpProbeResult result) =>
+      result.available
+      ? const Duration(seconds: 5)
+      : const Duration(seconds: 2);
+
+  static Duration _iosWdaProbeTtl(bool reachable) =>
+      reachable ? const Duration(seconds: 5) : const Duration(seconds: 1);
+
+  static void _pruneProbeCache<T>(
+    Map<String, T> cache, {
+    required bool Function(T entry) isExpired,
+  }) {
+    cache.removeWhere((_, entry) => isExpired(entry));
+    while (cache.length >= _maxProbeCacheEntries) {
+      cache.remove(cache.keys.first);
     }
   }
 }
