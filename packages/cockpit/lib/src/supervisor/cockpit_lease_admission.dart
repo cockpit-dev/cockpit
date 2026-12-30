@@ -197,13 +197,21 @@ extension CockpitLeaseAdmissionOperations on CockpitLeaseRegistry {
             Duration(milliseconds: request.waitTimeoutMs),
           );
     while (true) {
-      final current = await get(leaseId);
+      final snapshot = await _pollAdmissionState(
+        leaseId,
+        request.resourceKind,
+        request.resourceId,
+      );
       if (cancellation?.isCancelled ?? false) {
         return _cancelWaitingLease(leaseId, request.holderId);
       }
+      final current = snapshot.lease;
       switch (current.state) {
         case CockpitLeaseState.active:
-          return current;
+          if (snapshot.persistedActive) return current;
+          final confirmed = await _ensureActivePersisted(leaseId);
+          if (confirmed.state == CockpitLeaseState.active) return confirmed;
+          continue;
         case CockpitLeaseState.queued:
           break;
         case CockpitLeaseState.quarantined:
@@ -215,27 +223,84 @@ extension CockpitLeaseAdmissionOperations on CockpitLeaseRegistry {
         case CockpitLeaseState.releasing || CockpitLeaseState.expired:
           break;
         case CockpitLeaseState.released:
-          throw CockpitLeaseException(
-            code: 'resourceBusy',
-            message: 'Lease wait ended before the resource became available.',
-            lease: current,
-          );
+          if (snapshot.persistedReleased) {
+            throw CockpitLeaseException(
+              code: 'resourceBusy',
+              message: 'Lease wait ended before the resource became available.',
+              lease: current,
+            );
+          }
+          return _timeoutWaitingLease(leaseId, request.holderId);
       }
       if (deadline == null || deadline.isExpired) {
         return _timeoutWaitingLease(leaseId, request.holderId);
       }
       final delay = deadline.clamp(_pollInterval);
-      final recovery = await _beginResourceRecovery(
-        request.resourceKind,
-        request.resourceId,
-        includeQuarantined: false,
-      );
+      final recovery = snapshot.needsRecovery
+          ? await _beginResourceRecovery(
+              request.resourceKind,
+              request.resourceId,
+              includeQuarantined: false,
+            )
+          : null;
       final waits = <Future<void>>[_clock.delay(delay)];
       if (recovery != null) waits.add(recovery);
       if (cancellation != null) waits.add(cancellation.whenCancelled);
       await Future.any<void>(waits);
     }
   }
+
+  Future<
+    ({
+      CockpitLeaseResource lease,
+      bool persistedActive,
+      bool persistedReleased,
+      bool needsRecovery,
+    })
+  >
+  _pollAdmissionState(
+    String leaseId,
+    CockpitLeaseResourceKind resourceKind,
+    String resourceId,
+  ) => _database.readOnly((state) {
+    final now = _now;
+    final storedState = state.byId(leaseId).state;
+    _pruneReleased(state, now);
+    _expireDue(state, now);
+    final needsRecovery = state.leases.any(
+      (record) =>
+          record.resourceKind == resourceKind &&
+          record.resourceId == resourceId &&
+          record.needsCleanup &&
+          record.state != CockpitLeaseState.quarantined &&
+          record.cleanupClaimExpiresAt?.isAfter(now) != true,
+    );
+    _grantAvailable(state, now);
+    return (
+      lease: _resource(state, state.byId(leaseId)),
+      persistedActive: storedState == CockpitLeaseState.active,
+      persistedReleased: storedState == CockpitLeaseState.released,
+      needsRecovery: needsRecovery,
+    );
+  });
+
+  Future<CockpitLeaseResource> _ensureActivePersisted(String leaseId) =>
+      _database.transact<CockpitLeaseResource>((state) async {
+        final now = _now;
+        final before = state.byId(leaseId);
+        if (before.state == CockpitLeaseState.active &&
+            before.expiresAt!.isAfter(now)) {
+          return CockpitLockedJsonUpdate.readOnly(
+            state,
+            _resource(state, before),
+          );
+        }
+        _pruneReleased(state, now);
+        _expireDue(state, now);
+        _grantAvailable(state, now);
+        final after = state.byId(leaseId);
+        return CockpitLockedJsonUpdate.write(state, _resource(state, after));
+      });
 
   Future<CockpitLeaseResource> _timeoutWaitingLease(
     String leaseId,

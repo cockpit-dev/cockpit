@@ -104,6 +104,8 @@ final class CockpitSupervisorApiClient {
     this.maximumResponseBytes = cockpitSupervisorMaximumResponseBytes,
     this.maximumPageItems = cockpitSupervisorMaximumPageItems,
     Duration requestTimeout = const Duration(seconds: 30),
+    this.downloadIdleTimeout = const Duration(seconds: 30),
+    this.downloadVerificationTimeout = const Duration(minutes: 5),
   }) : apiVersion = apiVersion ?? CockpitApiVersion(major: 2, minor: 0),
        _httpClientFactory = httpClientFactory ?? HttpClient.new,
        _requestTimeout = requestTimeout,
@@ -115,6 +117,11 @@ final class CockpitSupervisorApiClient {
       throw ArgumentError.value(maximumPageItems, 'maximumPageItems');
     }
     _validateRequestTimeout(requestTimeout);
+    _validateDuration(downloadIdleTimeout, 'downloadIdleTimeout');
+    _validateDuration(
+      downloadVerificationTimeout,
+      'downloadVerificationTimeout',
+    );
     CockpitNegotiationRequest(
       apiVersion: this.apiVersion,
       requiredFeatures: this.requiredFeatures,
@@ -126,6 +133,8 @@ final class CockpitSupervisorApiClient {
   final List<String> requiredFeatures;
   final int maximumResponseBytes;
   final int maximumPageItems;
+  final Duration downloadIdleTimeout;
+  final Duration downloadVerificationTimeout;
   final CockpitHttpClientFactory _httpClientFactory;
   Duration _requestTimeout;
 
@@ -680,17 +689,17 @@ final class CockpitSupervisorApiClient {
     IOSink? sink;
     final session = await _ensureSession();
     final client = _httpClientFactory()..connectionTimeout = _requestTimeout;
-    final deadline = DateTime.now().toUtc().add(_requestTimeout);
+    final headerDeadline = DateTime.now().toUtc().add(_requestTimeout);
     try {
       final request = await client
           .getUrl(session.discovery.endpoint.resolve(path))
           .timeout(
-            _remainingRequestTime(deadline, 'GET', path),
+            _remainingRequestTime(headerDeadline, 'GET', path),
             onTimeout: () => throw _requestTimedOut('GET', path),
           );
       _authorize(request, session);
       final response = await request.close().timeout(
-        _remainingRequestTime(deadline, 'GET', path),
+        _remainingRequestTime(headerDeadline, 'GET', path),
         onTimeout: () => throw _requestTimedOut('GET', path),
       );
       if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -699,7 +708,7 @@ final class CockpitSupervisorApiClient {
             response,
             cockpitSupervisorMaximumResponseBytes,
           ).timeout(
-            _remainingRequestTime(deadline, 'GET', path),
+            _remainingRequestTime(headerDeadline, 'GET', path),
             onTimeout: () => throw _requestTimedOut('GET', path),
           ),
         );
@@ -730,8 +739,8 @@ final class CockpitSupervisorApiClient {
       final chunks = StreamIterator<List<int>>(response);
       try {
         while (await chunks.moveNext().timeout(
-          _remainingRequestTime(deadline, 'GET', path),
-          onTimeout: () => throw _requestTimedOut('GET', path),
+          downloadIdleTimeout,
+          onTimeout: () => throw _downloadIdleTimedOut(path),
         )) {
           final chunk = chunks.current;
           received += chunk.length;
@@ -754,8 +763,8 @@ final class CockpitSupervisorApiClient {
                   .bind(temporary.openRead())
                   .first
                   .timeout(
-                    _remainingRequestTime(deadline, 'GET', path),
-                    onTimeout: () => throw _requestTimedOut('GET', path),
+                    downloadVerificationTimeout,
+                    onTimeout: () => throw _verificationTimedOut(path),
                   ))
               .toString();
       if (received != declaredSize || digest != declaredDigest) {
@@ -1016,11 +1025,30 @@ final class CockpitSupervisorApiClient {
         'Supervisor $method $path exceeded '
         '${_requestTimeout.inMilliseconds}ms.',
   );
+
+  CockpitSupervisorClientException _downloadIdleTimedOut(String path) =>
+      CockpitSupervisorClientException(
+        code: 'requestTimeout',
+        message:
+            'Supervisor GET $path stalled for '
+            '${downloadIdleTimeout.inMilliseconds}ms without data.',
+      );
+
+  CockpitSupervisorClientException _verificationTimedOut(String path) =>
+      CockpitSupervisorClientException(
+        code: 'requestTimeout',
+        message:
+            'Artifact integrity verification for GET $path exceeded '
+            '${downloadVerificationTimeout.inMilliseconds}ms.',
+      );
 }
 
-void _validateRequestTimeout(Duration value) {
+void _validateRequestTimeout(Duration value) =>
+    _validateDuration(value, 'requestTimeout');
+
+void _validateDuration(Duration value, String name) {
   if (value <= Duration.zero || value > const Duration(hours: 24)) {
-    throw ArgumentError.value(value, 'requestTimeout');
+    throw ArgumentError.value(value, name);
   }
 }
 

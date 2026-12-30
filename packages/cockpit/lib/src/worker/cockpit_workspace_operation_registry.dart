@@ -4,6 +4,8 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 
 import '../application/cockpit_application_service_exception.dart';
 import '../foundation/cockpit_ids.dart';
+import '../operations/cockpit_operation_contract.dart';
+import '../supervisor/cockpit_supervisor_operation_catalog.dart';
 import 'cockpit_json_rpc_peer.dart';
 import 'cockpit_worker_logger.dart';
 import 'cockpit_worker_operation_journal.dart';
@@ -147,7 +149,11 @@ final class CockpitWorkspaceOperationRegistry
       throw ArgumentError('Worker operation cancellation grace is invalid.');
     }
     for (final adapter in adapters) {
-      if (_forbiddenKinds.contains(adapter.kind)) {
+      final contract = CockpitSupervisorOperationCatalog.registry.lookup(
+        adapter.kind,
+      );
+      if (contract != null &&
+          contract.scope != CockpitOperationScope.workspace) {
         throw FormatException(
           'Operation ${adapter.kind} cannot be registered in a worker.',
         );
@@ -157,14 +163,6 @@ final class CockpitWorkspaceOperationRegistry
       }
     }
   }
-
-  static const Set<String> _forbiddenKinds = <String>{
-    'target.discover',
-    'system.capabilities',
-    'system.diagnostics',
-    'project.create',
-    'package.search',
-  };
 
   final String workspaceId;
   final String workspaceRoot;
@@ -289,7 +287,12 @@ final class CockpitWorkspaceOperationRegistry
     var executionFinished = true;
     var operationCancellationGrace = _cancellationGrace;
     try {
-      _assertNoPlaintextSecrets(invocation.input);
+      _assertNoPlaintextSecrets(
+        invocation.input,
+        policy: CockpitSupervisorOperationCatalog.inputPolicyFor(
+          invocation.kind,
+        ),
+      );
       cancellation.throwIfCancelled();
       final prepared = await adapter.prepare(context, invocation.input);
       operationCancellationGrace =
@@ -815,7 +818,28 @@ final RegExp _plaintextSecretKey = RegExp(
   caseSensitive: false,
 );
 
-void _assertNoPlaintextSecrets(Object? value, {String? key}) {
+void _assertNoPlaintextSecrets(
+  Object? value, {
+  String? key,
+  CockpitOperationInputPolicy policy = CockpitOperationInputPolicy.strict,
+  bool isRoot = true,
+}) {
+  if (isRoot &&
+      policy.secretCheckScope == CockpitSecretCheckScope.controlPlaneOnly) {
+    if (value is Map<Object?, Object?>) {
+      for (final entry in value.entries) {
+        final entryKey = '${entry.key}';
+        if (policy.syntheticPayloadKeys.contains(entryKey)) continue;
+        _assertNoPlaintextSecrets(
+          entry.value,
+          key: entryKey,
+          policy: policy,
+          isRoot: false,
+        );
+      }
+    }
+    return;
+  }
   if (key != null &&
       _plaintextSecretKey.hasMatch(key) &&
       key != 'idempotencyKey' &&
@@ -830,11 +854,16 @@ void _assertNoPlaintextSecrets(Object? value, {String? key}) {
   }
   if (value is Map<Object?, Object?>) {
     for (final entry in value.entries) {
-      _assertNoPlaintextSecrets(entry.value, key: '${entry.key}');
+      _assertNoPlaintextSecrets(
+        entry.value,
+        key: '${entry.key}',
+        policy: policy,
+        isRoot: false,
+      );
     }
   } else if (value is Iterable<Object?>) {
     for (final item in value) {
-      _assertNoPlaintextSecrets(item);
+      _assertNoPlaintextSecrets(item, policy: policy, isRoot: false);
     }
   }
 }

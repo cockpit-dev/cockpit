@@ -131,9 +131,13 @@ final class CockpitWorkspaceWorkerCall {
   final Future<Object?> result;
 }
 
+typedef CockpitWorkerExitCallback =
+    void Function(CockpitWorkspaceWorkerKey key, int exitCode);
+
 final class CockpitWorkerPool {
   CockpitWorkerPool({
     required CockpitWorkspaceWorkerLauncher launcher,
+    CockpitWorkerExitCallback? onWorkerExit,
     DateTime Function()? utcNow,
     Duration initializationTimeout = const Duration(minutes: 2),
     Duration heartbeatInterval = const Duration(seconds: 5),
@@ -142,6 +146,7 @@ final class CockpitWorkerPool {
     Duration maximumRestartBackoff = const Duration(seconds: 10),
     int heartbeatFailureThreshold = 3,
   }) : _launcher = launcher,
+       _onWorkerExit = onWorkerExit,
        _utcNow = utcNow ?? (() => DateTime.now().toUtc()),
        _initializationTimeout = initializationTimeout,
        _heartbeatTimeout = heartbeatTimeout,
@@ -165,6 +170,7 @@ final class CockpitWorkerPool {
   }
 
   final CockpitWorkspaceWorkerLauncher _launcher;
+  final CockpitWorkerExitCallback? _onWorkerExit;
   final DateTime Function() _utcNow;
   final Duration _initializationTimeout;
   final Duration _heartbeatTimeout;
@@ -421,13 +427,17 @@ final class CockpitWorkerPool {
     }
   }
 
-  void _connectionExited(_WorkerSlot slot, int generation, int _) {
+  void _connectionExited(_WorkerSlot slot, int generation, int exitCode) {
     if (generation != slot.generation) return;
     slot.connection = null;
     if (slot.readyCompleter.isCompleted) {
       slot.readyCompleter = _workerReadyCompleter();
     }
-    _scheduleRestart(slot, generation);
+    try {
+      _onWorkerExit?.call(slot.spec.key, exitCode);
+    } finally {
+      _scheduleRestart(slot, generation);
+    }
   }
 
   void _scheduleRestart(_WorkerSlot slot, int generation) {

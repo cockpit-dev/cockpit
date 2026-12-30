@@ -20,6 +20,7 @@ Future<bool> cockpitHasLiveSimctlRecordingSession(
   String deviceId, {
   CockpitPidLivenessChecker pidLivenessChecker =
       cockpitDefaultPidLivenessChecker,
+  CockpitRecordingProcessRunner? processRunner,
 }) async {
   final file = _simctlSessionFile(deviceId);
   if (!file.existsSync()) {
@@ -35,7 +36,24 @@ Future<bool> cockpitHasLiveSimctlRecordingSession(
       Map<String, Object?>.from(decoded),
     );
     if (await pidLivenessChecker(persisted.pid)) {
-      return true;
+      final verifiedPids = await _discoverSimctlRecordingPids(
+        outputFilePath: persisted.outputFilePath,
+        timeout: const Duration(seconds: 3),
+        runProcess: (executable, arguments, {required timeout}) {
+          if (processRunner != null) {
+            return processRunner(executable, arguments).timeout(timeout);
+          }
+          return cockpitRunRecordingProcessWithTimeout(
+            executable,
+            arguments,
+            timeout: timeout,
+          );
+        },
+        isProcessRunning: pidLivenessChecker,
+      );
+      if (verifiedPids.contains(persisted.pid)) {
+        return true;
+      }
     }
     await _deleteSimctlSessionFile(file);
     return false;
@@ -134,28 +152,38 @@ final class CockpitSimctlRecordingAdapter
         startupCompleter: startupCompleter,
         stderrBuffer: stderrBuffer,
       );
+      final startedAt = DateTime.now();
+      await _writePersistedSession(
+        _PersistedSimctlRecordingSession(
+          pid: process.pid,
+          request: request,
+          outputFilePath: outputFile.path,
+          startedAt: startedAt,
+        ),
+      );
     } on Object {
-      await stdoutSubscription.cancel();
-      await stderrSubscription.cancel();
-      _pidSignalSender(process.pid, ProcessSignal.sigkill);
+      await cockpitReleaseRecordingProcessStreams(
+        stdoutSubscription: stdoutSubscription,
+        stderrSubscription: stderrSubscription,
+      );
+      try {
+        _pidSignalSender(process.pid, ProcessSignal.sigkill);
+      } on Object {
+        // Best-effort kill before surfacing the original startup error.
+      }
       await _waitForProcessExit(
         process.pid,
         timeout: _stopStageTimeout(const Duration(seconds: 2)),
       );
+      await _clearPersistedSession();
+      await cockpitDeleteRecordingTempFile(outputFile);
       rethrow;
     }
 
-    final startedAt = DateTime.now();
-    await _writePersistedSession(
-      _PersistedSimctlRecordingSession(
-        pid: process.pid,
-        request: request,
-        outputFilePath: outputFile.path,
-        startedAt: startedAt,
-      ),
+    await cockpitReleaseRecordingProcessStreams(
+      stdoutSubscription: stdoutSubscription,
+      stderrSubscription: stderrSubscription,
     );
-    await stdoutSubscription.cancel();
-    await stderrSubscription.cancel();
 
     return CockpitRecordingSession(
       request: request,
@@ -189,7 +217,10 @@ final class CockpitSimctlRecordingAdapter
       }
       return result;
     } on TimeoutException {
-      _pidSignalSender(persistedSession.pid, ProcessSignal.sigkill);
+      final verifiedPids = await _discoverLiveRecordingPids(
+        persistedSession.outputFilePath,
+      );
+      _sendSignalToPids(verifiedPids, ProcessSignal.sigkill);
       return CockpitRecordingResult(
         state: CockpitRecordingState.failed,
         purpose: persistedSession.request.purpose,
@@ -286,7 +317,10 @@ final class CockpitSimctlRecordingAdapter
     if (persisted == null) {
       return false;
     }
-    if (await _isProcessRunning(persisted.pid)) {
+    if (await _isProcessRunning(persisted.pid) &&
+        (await _discoverLiveRecordingPids(
+          persisted.outputFilePath,
+        )).contains(persisted.pid)) {
       return true;
     }
     await _clearPersistedSession();
@@ -346,10 +380,7 @@ final class CockpitSimctlRecordingAdapter
   Future<bool> _requestGracefulStop(
     _PersistedSimctlRecordingSession session,
   ) async {
-    final pids = <int>{
-      session.pid,
-      ...await _discoverLiveRecordingPids(session.outputFilePath),
-    };
+    final pids = await _discoverLiveRecordingPids(session.outputFilePath);
     return _requestGracefulStopForPids(
       pids,
       outputFilePath: session.outputFilePath,
@@ -485,49 +516,13 @@ final class CockpitSimctlRecordingAdapter
     return result;
   }
 
-  Future<Set<int>> _discoverLiveRecordingPids(String outputFilePath) async {
-    if (outputFilePath.isEmpty || Platform.isWindows) {
-      return const <int>{};
-    }
-    try {
-      final result = await _runProcess('/bin/ps', <String>[
-        '-axo',
-        'pid=,ppid=,command=',
-        '-ww',
-      ], timeout: _stopStageTimeout(const Duration(seconds: 3)));
-      if (result.exitCode != 0) {
-        return const <int>{};
-      }
-      final processes = _parseProcessList('${result.stdout}');
-      final matchedPids = <int>{};
-      for (final process in processes) {
-        if (_isSimctlRecordingCommand(
-          process.command,
-          outputFilePath: outputFilePath,
-        )) {
-          matchedPids.add(process.pid);
-        }
-      }
-
-      var changed = true;
-      while (changed) {
-        changed = false;
-        for (final process in processes) {
-          if (matchedPids.contains(process.ppid) &&
-              _isSimctlRelatedCommand(process.command) &&
-              matchedPids.add(process.pid)) {
-            changed = true;
-          }
-        }
-      }
-      return await _livePids(matchedPids);
-    } on TimeoutException {
-      return const <int>{};
-    } on ProcessException {
-      return const <int>{};
-    } on Object {
-      return const <int>{};
-    }
+  Future<Set<int>> _discoverLiveRecordingPids(String outputFilePath) {
+    return _discoverSimctlRecordingPids(
+      outputFilePath: outputFilePath,
+      timeout: _stopStageTimeout(const Duration(seconds: 3)),
+      runProcess: _runProcess,
+      isProcessRunning: _isProcessRunning,
+    );
   }
 
   Future<bool> _isProcessRunning(int pid) async {
@@ -771,6 +766,58 @@ List<_CockpitProcessListingEntry> _parseProcessList(String output) {
     );
   }
   return entries;
+}
+
+Future<Set<int>> _discoverSimctlRecordingPids({
+  required String outputFilePath,
+  required Duration timeout,
+  required CockpitRecordingTimedProcessRunner runProcess,
+  required CockpitPidLivenessChecker isProcessRunning,
+}) async {
+  if (outputFilePath.isEmpty || Platform.isWindows) {
+    return const <int>{};
+  }
+  try {
+    final result = await runProcess('/bin/ps', <String>[
+      '-axo',
+      'pid=,ppid=,command=',
+      '-ww',
+    ], timeout: timeout);
+    if (result.exitCode != 0) {
+      return const <int>{};
+    }
+    final processes = _parseProcessList('${result.stdout}');
+    final matchedPids = <int>{};
+    for (final process in processes) {
+      if (_isSimctlRecordingCommand(
+        process.command,
+        outputFilePath: outputFilePath,
+      )) {
+        matchedPids.add(process.pid);
+      }
+    }
+
+    var changed = true;
+    while (changed) {
+      changed = false;
+      for (final process in processes) {
+        if (matchedPids.contains(process.ppid) &&
+            _isSimctlRelatedCommand(process.command) &&
+            matchedPids.add(process.pid)) {
+          changed = true;
+        }
+      }
+    }
+    final livePids = <int>{};
+    for (final pid in matchedPids) {
+      if (pid > 0 && await isProcessRunning(pid)) {
+        livePids.add(pid);
+      }
+    }
+    return livePids;
+  } on Object {
+    return const <int>{};
+  }
 }
 
 bool _isSimctlRecordingCommand(

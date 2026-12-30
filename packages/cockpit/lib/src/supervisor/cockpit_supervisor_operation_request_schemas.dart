@@ -1,4 +1,4 @@
-part of 'cockpit_supervisor_operation_schema.dart';
+part of 'cockpit_supervisor_operation_catalog.dart';
 
 final Map<String, Object?> _networkQuery = _object(
   properties: <String, Object?>{

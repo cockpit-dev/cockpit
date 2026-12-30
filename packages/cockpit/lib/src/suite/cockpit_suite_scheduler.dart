@@ -385,7 +385,19 @@ final class CockpitSuiteScheduler {
       for (final node in plan.nodes)
         if (!completed.containsKey(node.nodeId)) node.nodeId: node,
     };
-    final running = <String, Future<CockpitSuiteNodeExecution>>{};
+    final running =
+        <
+          String,
+          Future<
+            ({
+              String nodeId,
+              CockpitSuiteNodeExecution? execution,
+              Object? error,
+              StackTrace? stackTrace,
+            })
+          >
+        >{};
+    final runCancellation = _RunCancellation(cancellation);
     var failFast =
         plan.suite.execution.failFast &&
         completed.values.any(
@@ -394,77 +406,103 @@ final class CockpitSuiteScheduler {
               _triggersFailFast(execution.outcome),
         );
 
-    while (pending.isNotEmpty || running.isNotEmpty) {
-      final ready =
-          pending.values
-              .where((node) => node.dependencies.every(completed.containsKey))
-              .toList()
-            ..sort((left, right) => left.nodeId.compareTo(right.nodeId));
-      var completedWithoutRunning = false;
-      for (final node in ready) {
-        if (running.length >= plan.suite.execution.maxConcurrency) break;
-        pending.remove(node.nodeId);
-        final dependencyFailed = node.dependencies.any(
-          (id) => completed[id]!.outcome != CockpitRunOutcome.passed,
-        );
-        final skipOutcome = !node.selected
-            ? CockpitRunOutcome.skipped
-            : cancellation.isCancelled && !node.alwaysRun
-            ? CockpitRunOutcome.cancelled
-            : failFast && !node.alwaysRun
-            ? CockpitRunOutcome.skipped
-            : dependencyFailed && !node.alwaysRun
-            ? CockpitRunOutcome.blocked
-            : node.cleanupGuardNodeId != null &&
-                  completed[node.cleanupGuardNodeId]!.attempts.isEmpty
-            ? CockpitRunOutcome.skipped
-            : null;
-        if (skipOutcome != null) {
-          final inheritedAttempt =
-              skipOutcome == CockpitRunOutcome.blocked &&
-                  node.kind == CockpitSuitePlanNodeKind.testCase
-              ? _blockedAttempt(node, nodes, completed)
+    try {
+      while (pending.isNotEmpty || running.isNotEmpty) {
+        final ready =
+            pending.values
+                .where((node) => node.dependencies.every(completed.containsKey))
+                .toList()
+              ..sort((left, right) => left.nodeId.compareTo(right.nodeId));
+        var completedWithoutRunning = false;
+        for (final node in ready) {
+          if (running.length >= plan.suite.execution.maxConcurrency) break;
+          pending.remove(node.nodeId);
+          final dependencyFailed = node.dependencies.any(
+            (id) => completed[id]!.outcome != CockpitRunOutcome.passed,
+          );
+          final skipOutcome = !node.selected
+              ? CockpitRunOutcome.skipped
+              : runCancellation.isCancelled && !node.alwaysRun
+              ? CockpitRunOutcome.cancelled
+              : failFast && !node.alwaysRun
+              ? CockpitRunOutcome.skipped
+              : dependencyFailed && !node.alwaysRun
+              ? CockpitRunOutcome.blocked
+              : node.cleanupGuardNodeId != null &&
+                    completed[node.cleanupGuardNodeId]!.attempts.isEmpty
+              ? CockpitRunOutcome.skipped
               : null;
-          final skipped = _withoutAttempt(
-            node,
-            skipOutcome,
-            attempt: inheritedAttempt,
-          );
-          await _observer?.nodeCompleted(node, skipped);
-          completed[node.nodeId] = skipped;
-          if (plan.suite.execution.failFast &&
-              node.kind == CockpitSuitePlanNodeKind.testCase &&
-              _triggersFailFast(skipped.outcome)) {
-            failFast = true;
+          if (skipOutcome != null) {
+            final inheritedAttempt =
+                skipOutcome == CockpitRunOutcome.blocked &&
+                    node.kind == CockpitSuitePlanNodeKind.testCase
+                ? _blockedAttempt(node, nodes, completed)
+                : null;
+            final skipped = _withoutAttempt(
+              node,
+              skipOutcome,
+              attempt: inheritedAttempt,
+            );
+            await _observer?.nodeCompleted(node, skipped);
+            completed[node.nodeId] = skipped;
+            if (plan.suite.execution.failFast &&
+                node.kind == CockpitSuitePlanNodeKind.testCase &&
+                _triggersFailFast(skipped.outcome)) {
+              failFast = true;
+            }
+            completedWithoutRunning = true;
+            continue;
           }
-          completedWithoutRunning = true;
-          continue;
+          running[node.nodeId] =
+              _executeNode(
+                runId: runId,
+                node: node,
+                cancellation: runCancellation,
+                progress: progress.remove(node.nodeId),
+              ).then(
+                (execution) => (
+                  nodeId: node.nodeId,
+                  execution: execution,
+                  error: null,
+                  stackTrace: null,
+                ),
+                onError: (Object error, StackTrace stackTrace) => (
+                  nodeId: node.nodeId,
+                  execution: null,
+                  error: error,
+                  stackTrace: stackTrace,
+                ),
+              );
         }
-        running[node.nodeId] = _executeNode(
-          runId: runId,
-          node: node,
-          cancellation: cancellation,
-          progress: progress.remove(node.nodeId),
-        );
-      }
 
-      if (running.isEmpty) {
-        if (pending.isNotEmpty) {
-          if (completedWithoutRunning) continue;
-          throw StateError(
-            'Suite scheduler made no progress on an acyclic DAG.',
-          );
+        if (running.isEmpty) {
+          if (pending.isNotEmpty) {
+            if (completedWithoutRunning) continue;
+            throw StateError(
+              'Suite scheduler made no progress on an acyclic DAG.',
+            );
+          }
+          break;
         }
-        break;
+        final outcome = await Future.any(running.values);
+        running.remove(outcome.nodeId);
+        if (outcome.error case final error?) {
+          Error.throwWithStackTrace(error, outcome.stackTrace!);
+        }
+        final execution = outcome.execution!;
+        completed[execution.nodeId] = execution;
+        if (plan.suite.execution.failFast &&
+            execution.kind == CockpitSuitePlanNodeKind.testCase &&
+            _triggersFailFast(execution.outcome)) {
+          failFast = true;
+        }
       }
-      final execution = await Future.any(running.values);
-      running.remove(execution.nodeId);
-      completed[execution.nodeId] = execution;
-      if (plan.suite.execution.failFast &&
-          execution.kind == CockpitSuitePlanNodeKind.testCase &&
-          _triggersFailFast(execution.outcome)) {
-        failFast = true;
+    } on Object catch (error, stackTrace) {
+      runCancellation.cancel();
+      if (running.isNotEmpty) {
+        await Future.wait(running.values);
       }
+      Error.throwWithStackTrace(error, stackTrace);
     }
     return CockpitSuiteScheduleResult(
       runId: runId,
@@ -734,6 +772,27 @@ bool _triggersFailFast(CockpitRunOutcome outcome) => switch (outcome) {
   CockpitRunOutcome.passed || CockpitRunOutcome.skipped => false,
   _ => true,
 };
+
+final class _RunCancellation implements CockpitSuiteCancellation {
+  _RunCancellation(this._parent) {
+    _parent.whenCancelled.then<void>((_) => cancel());
+  }
+
+  final CockpitSuiteCancellation _parent;
+  final Completer<void> _cancelled = Completer<void>();
+
+  @override
+  bool get isCancelled => _cancelled.isCompleted || _parent.isCancelled;
+
+  @override
+  Future<void> get whenCancelled => _cancelled.future;
+
+  void cancel() {
+    if (!_cancelled.isCompleted) {
+      _cancelled.complete();
+    }
+  }
+}
 
 final class _NeverCancelled implements CockpitSuiteCancellation {
   const _NeverCancelled();

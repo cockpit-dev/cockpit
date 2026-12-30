@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -118,6 +119,8 @@ final class CockpitSupervisorRunProjection
     this.maximumArtifacts = 100000,
     this.retentionRecoveryTimeout = const Duration(seconds: 30),
     DateTime Function()? utcNow,
+    Future<String> Function(File file)? computeFileSha256,
+    CockpitTestSuiteReport Function(String source)? decodeSuiteReport,
   }) : stateRoot = p.normalize(stateRoot),
        _store = CockpitLockedJsonStore<Map<String, Object?>>(
          path: p.join(stateRoot, 'supervisor_projection', 'projection.json'),
@@ -130,7 +133,9 @@ final class CockpitSupervisorRunProjection
        _retentionIndex = retentionIndex,
        _redactor = redactor ?? ((value) => value),
        _admissionValidator = admissionValidator,
-       _utcNow = utcNow ?? (() => DateTime.now().toUtc()) {
+       _utcNow = utcNow ?? (() => DateTime.now().toUtc()),
+       _computeFileSha256 = computeFileSha256 ?? _defaultFileSha256,
+       _decodeSuiteReport = decodeSuiteReport ?? _defaultDecodeSuiteReport {
     workerId(workspaceId, r'$.workspaceId');
     if (!p.isAbsolute(stateRoot) || p.normalize(stateRoot) != stateRoot) {
       throw const FormatException(
@@ -163,6 +168,18 @@ final class CockpitSupervisorRunProjection
   final CockpitSupervisorMetadataRedactor _redactor;
   final CockpitSupervisorRunAdmissionValidator? _admissionValidator;
   final DateTime Function() _utcNow;
+  final Future<String> Function(File file) _computeFileSha256;
+  final CockpitTestSuiteReport Function(String source) _decodeSuiteReport;
+  final StreamController<String> _changes =
+      StreamController<String>.broadcast();
+  final _BoundedLruCache<_FileCacheKey, String> _artifactDigestCache =
+      _BoundedLruCache<_FileCacheKey, String>(256);
+  final _BoundedLruCache<_FileCacheKey, CockpitTestSuiteReport> _reportCache =
+      _BoundedLruCache<_FileCacheKey, CockpitTestSuiteReport>(32);
+  _CachedProjection? _cachedProjection;
+  var _writeVersion = 0;
+
+  Stream<String> get changes => _changes.stream;
 
   @override
   Future<CockpitWorkerPublishEventBatchResult> publish(
@@ -174,126 +191,151 @@ final class CockpitSupervisorRunProjection
       projectId: request.events.first.projectId,
       caseIds: request.events.map((event) => event.caseId),
     );
-    final result = await _store.transact<CockpitWorkerPublishEventBatchResult>((
-      raw,
-    ) {
-      final projection = _decodeProjection(
-        raw,
-        expectedWorkspaceId: workspaceId,
-        maximumRuns: maximumRuns,
-        maximumEventOwners: maximumEventOwners,
-        maximumArtifacts: maximumArtifacts,
-      );
-      final current = projection.runs[request.runId];
-      final highest = current?.highestSequence ?? 0;
-      if (current != null && _isTerminalRun(current)) {
-        return CockpitLockedJsonUpdate.readOnly(
-          raw,
-          CockpitWorkerPublishEventBatchResult(
-            runId: request.runId,
-            highestContiguousSequence: highest,
-            terminal: true,
-          ),
-        );
-      }
-      if (current?.phase == _ProjectedRunPhase.releasing) {
-        throw const FormatException(
-          'Published events cannot mutate a releasing run.',
-        );
-      }
-      if (request.afterSequence > highest) {
-        return CockpitLockedJsonUpdate.readOnly(
-          raw,
-          CockpitWorkerPublishEventBatchResult(
-            runId: request.runId,
-            highestContiguousSequence: highest,
-            terminal: false,
-            replayAfterSequence: highest,
-          ),
-        );
-      }
-      if (current == null && projection.runs.length >= maximumRuns) {
-        throw const FormatException('Supervisor run bound was exceeded.');
-      }
-      final run = current ?? _ProjectedRun.fromFirst(request.events.first);
-      var nextHighest = highest;
-      final pending =
-          <
-            ({CockpitRunEvent event, CockpitRunEvent redacted, String digest})
-          >[];
-      final pendingOwners = <String, String>{};
-      for (final event in request.events) {
-        _validateProjectedEvent(event, run);
-        if (event.sequence <= nextHighest) {
-          final indexed = run.eventIndex[event.sequence];
-          if (indexed == null ||
-              indexed.eventId != event.eventId ||
-              indexed.sha256 != _eventDigest(event)) {
+    final outcome = await _store
+        .transact<
+          ({
+            CockpitWorkerPublishEventBatchResult result,
+            _RetentionUpdate? retention,
+            bool wrote,
+          })
+        >((raw) {
+          final projection = _decodeProjection(
+            raw,
+            expectedWorkspaceId: workspaceId,
+            maximumRuns: maximumRuns,
+            maximumEventOwners: maximumEventOwners,
+            maximumArtifacts: maximumArtifacts,
+          );
+          final current = projection.runs[request.runId];
+          final highest = current?.highestSequence ?? 0;
+          if (current != null && _isTerminalRun(current)) {
+            return CockpitLockedJsonUpdate.readOnly(raw, (
+              result: CockpitWorkerPublishEventBatchResult(
+                runId: request.runId,
+                highestContiguousSequence: highest,
+                terminal: true,
+              ),
+              retention: _retentionFor(current),
+              wrote: false,
+            ));
+          }
+          if (current?.phase == _ProjectedRunPhase.releasing) {
             throw const FormatException(
-              'Published event conflicts with its durable sequence index.',
+              'Published events cannot mutate a releasing run.',
             );
           }
-          continue;
-        }
-        if (event.sequence != nextHighest + 1) {
-          return CockpitLockedJsonUpdate.readOnly(
-            raw,
-            CockpitWorkerPublishEventBatchResult(
-              runId: request.runId,
-              highestContiguousSequence: nextHighest,
-              terminal: false,
-              replayAfterSequence: nextHighest,
-            ),
+          if (request.afterSequence > highest) {
+            return CockpitLockedJsonUpdate.readOnly(raw, (
+              result: CockpitWorkerPublishEventBatchResult(
+                runId: request.runId,
+                highestContiguousSequence: highest,
+                terminal: false,
+                replayAfterSequence: highest,
+              ),
+              retention: current == null ? null : _retentionFor(current),
+              wrote: false,
+            ));
+          }
+          if (current == null && projection.runs.length >= maximumRuns) {
+            throw const FormatException('Supervisor run bound was exceeded.');
+          }
+          final run = current ?? _ProjectedRun.fromFirst(request.events.first);
+          var nextHighest = highest;
+          final pending =
+              <
+                ({
+                  CockpitRunEvent event,
+                  CockpitRunEvent redacted,
+                  String digest,
+                })
+              >[];
+          final pendingOwners = <String, String>{};
+          for (final event in request.events) {
+            _validateProjectedEvent(event, run);
+            if (event.sequence <= nextHighest) {
+              final indexed = run.eventIndex[event.sequence];
+              if (indexed == null ||
+                  indexed.eventId != event.eventId ||
+                  indexed.sha256 != _eventDigest(event)) {
+                throw const FormatException(
+                  'Published event conflicts with its durable sequence index.',
+                );
+              }
+              continue;
+            }
+            if (event.sequence != nextHighest + 1) {
+              return CockpitLockedJsonUpdate.readOnly(raw, (
+                result: CockpitWorkerPublishEventBatchResult(
+                  runId: request.runId,
+                  highestContiguousSequence: nextHighest,
+                  terminal: false,
+                  replayAfterSequence: nextHighest,
+                ),
+                retention: current == null ? null : _retentionFor(current),
+                wrote: false,
+              ));
+            }
+            final duplicateId = projection.eventOwners[event.eventId];
+            final expectedOwner = '${event.runId}:${event.sequence}';
+            final pendingDuplicate = pendingOwners[event.eventId];
+            if ((duplicateId != null && duplicateId != expectedOwner) ||
+                (pendingDuplicate != null &&
+                    pendingDuplicate != expectedOwner)) {
+              throw const FormatException('Global event id is not unique.');
+            }
+            if (duplicateId == null && pendingDuplicate == null) {
+              pendingOwners[event.eventId] = expectedOwner;
+            }
+            pending.add((
+              event: event,
+              redacted: _redactedEvent(event),
+              digest: _eventDigest(event),
+            ));
+            nextHighest = event.sequence;
+          }
+          if (projection.eventOwners.length + pendingOwners.length >
+              maximumEventOwners) {
+            throw const FormatException(
+              'Supervisor event owner bound was exceeded.',
+            );
+          }
+          for (final entry in pending) {
+            run.events.add(entry.redacted);
+            run.eventIndex[entry.event.sequence] = _ProjectedEventIndexRecord(
+              eventId: entry.event.eventId,
+              sha256: entry.digest,
+            );
+            projection.eventOwners[entry.event.eventId] =
+                '${entry.event.runId}:${entry.event.sequence}';
+          }
+          run.highestSequence = nextHighest;
+          while (run.events.length > maximumRetainedEventsPerRun) {
+            run.events.removeAt(0);
+          }
+          projection.runs[request.runId] = run;
+          final response = CockpitWorkerPublishEventBatchResult(
+            runId: request.runId,
+            highestContiguousSequence: nextHighest,
+            terminal: false,
           );
-        }
-        final duplicateId = projection.eventOwners[event.eventId];
-        final expectedOwner = '${event.runId}:${event.sequence}';
-        final pendingDuplicate = pendingOwners[event.eventId];
-        if ((duplicateId != null && duplicateId != expectedOwner) ||
-            (pendingDuplicate != null && pendingDuplicate != expectedOwner)) {
-          throw const FormatException('Global event id is not unique.');
-        }
-        if (duplicateId == null && pendingDuplicate == null) {
-          pendingOwners[event.eventId] = expectedOwner;
-        }
-        pending.add((
-          event: event,
-          redacted: _redactedEvent(event),
-          digest: _eventDigest(event),
-        ));
-        nextHighest = event.sequence;
-      }
-      if (projection.eventOwners.length + pendingOwners.length >
-          maximumEventOwners) {
-        throw const FormatException(
-          'Supervisor event owner bound was exceeded.',
-        );
-      }
-      for (final entry in pending) {
-        run.events.add(entry.redacted);
-        run.eventIndex[entry.event.sequence] = _ProjectedEventIndexRecord(
-          eventId: entry.event.eventId,
-          sha256: entry.digest,
-        );
-        projection.eventOwners[entry.event.eventId] =
-            '${entry.event.runId}:${entry.event.sequence}';
-      }
-      run.highestSequence = nextHighest;
-      while (run.events.length > maximumRetainedEventsPerRun) {
-        run.events.removeAt(0);
-      }
-      projection.runs[request.runId] = run;
-      final response = CockpitWorkerPublishEventBatchResult(
-        runId: request.runId,
-        highestContiguousSequence: nextHighest,
-        terminal: false,
-      );
-      return pending.isNotEmpty
-          ? CockpitLockedJsonUpdate.write(projection.toJson(), response)
-          : CockpitLockedJsonUpdate.readOnly(raw, response);
-    });
-    await _updateRetention(request.runId);
-    return result;
+          final wrote = pending.isNotEmpty;
+          final payload = (
+            result: response,
+            retention: _retentionFor(run),
+            wrote: wrote,
+          );
+          return wrote
+              ? CockpitLockedJsonUpdate.write(projection.toJson(), payload)
+              : CockpitLockedJsonUpdate.readOnly(raw, payload);
+        });
+    if (outcome.wrote) {
+      _invalidateCache();
+      _notifyChanged(request.runId);
+    }
+    if (outcome.retention case final retention?) {
+      await _applyRetention(request.runId, retention);
+    }
+    return outcome.result;
   }
 
   @override
@@ -323,13 +365,7 @@ final class CockpitSupervisorRunProjection
     _validateRequestIdentity(workspaceId, runId);
     workerInteger(afterSequence, r'$.afterSequence', minimum: 0);
     _validateReplayBound(maximumEvents);
-    final projection = _decodeProjection(
-      await _store.read(),
-      expectedWorkspaceId: workspaceId,
-      maximumRuns: maximumRuns,
-      maximumEventOwners: maximumEventOwners,
-      maximumArtifacts: maximumArtifacts,
-    );
+    final projection = await _loadProjection();
     return _eventReplay(
       projection.runs[runId],
       afterSequence: afterSequence,
@@ -349,13 +385,7 @@ final class CockpitSupervisorRunProjection
       _validateRequestIdentity(workspaceId, runId);
     }
     if (ids.isEmpty) return const <String, CockpitSupervisorEventReplay>{};
-    final projection = _decodeProjection(
-      await _store.read(),
-      expectedWorkspaceId: workspaceId,
-      maximumRuns: maximumRuns,
-      maximumEventOwners: maximumEventOwners,
-      maximumArtifacts: maximumArtifacts,
-    );
+    final projection = await _loadProjection();
     return Map<String, CockpitSupervisorEventReplay>.unmodifiable({
       for (final runId in ids)
         runId: _eventReplay(
@@ -419,13 +449,7 @@ final class CockpitSupervisorRunProjection
       projectId: request.projectId,
       caseIds: <String?>[request.caseId],
     );
-    final initial = _decodeProjection(
-      await _store.read(),
-      expectedWorkspaceId: workspaceId,
-      maximumRuns: maximumRuns,
-      maximumEventOwners: maximumEventOwners,
-      maximumArtifacts: maximumArtifacts,
-    );
+    final initial = await _loadProjection();
     final initialRun = initial.runs[request.runId];
     if (initialRun?.phase == _ProjectedRunPhase.releasing) {
       throw const FormatException(
@@ -451,8 +475,14 @@ final class CockpitSupervisorRunProjection
         ),
       );
     }
-    final result = await _store
-        .transact<CockpitWorkerPublishArtifactBatchResult>((raw) {
+    final outcome = await _store
+        .transact<
+          ({
+            CockpitWorkerPublishArtifactBatchResult result,
+            _RetentionUpdate retention,
+            bool wrote,
+          })
+        >((raw) {
           final projection = _decodeProjection(
             raw,
             expectedWorkspaceId: workspaceId,
@@ -507,12 +537,21 @@ final class CockpitSupervisorRunProjection
             runId: request.runId,
             artifactIds: verified.map((artifact) => artifact.artifactId),
           );
+          final payload = (
+            result: response,
+            retention: _retentionFor(run),
+            wrote: changed,
+          );
           return changed
-              ? CockpitLockedJsonUpdate.write(projection.toJson(), response)
-              : CockpitLockedJsonUpdate.readOnly(raw, response);
+              ? CockpitLockedJsonUpdate.write(projection.toJson(), payload)
+              : CockpitLockedJsonUpdate.readOnly(raw, payload);
         });
-    await _updateRetention(request.runId);
-    return result;
+    if (outcome.wrote) {
+      _invalidateCache();
+      _notifyChanged(request.runId);
+    }
+    await _applyRetention(request.runId, outcome.retention);
+    return outcome.result;
   }
 
   Future<CockpitArtifactResource> requireArtifact(
@@ -521,13 +560,7 @@ final class CockpitSupervisorRunProjection
   ) async {
     _validateRequestIdentity(workspaceId, runId);
     workerId(artifactId, r'$.artifactId');
-    final projection = _decodeProjection(
-      await _store.read(),
-      expectedWorkspaceId: workspaceId,
-      maximumRuns: maximumRuns,
-      maximumEventOwners: maximumEventOwners,
-      maximumArtifacts: maximumArtifacts,
-    );
+    final projection = await _loadProjection();
     final run = projection.runs[runId];
     final resource = run?.artifacts[artifactId];
     if (resource == null) {
@@ -542,13 +575,7 @@ final class CockpitSupervisorRunProjection
 
   Future<List<CockpitArtifactResource>> artifacts(String runId) async {
     _validateRequestIdentity(workspaceId, runId);
-    final projection = _decodeProjection(
-      await _store.read(),
-      expectedWorkspaceId: workspaceId,
-      maximumRuns: maximumRuns,
-      maximumEventOwners: maximumEventOwners,
-      maximumArtifacts: maximumArtifacts,
-    );
+    final projection = await _loadProjection();
     final run = projection.runs[runId];
     if (run == null) {
       throw const FormatException('Run is not projected.');
@@ -561,13 +588,7 @@ final class CockpitSupervisorRunProjection
 
   Future<CockpitTestSuiteReport> requireSuiteReport(String runId) async {
     _validateRequestIdentity(workspaceId, runId);
-    final projection = _decodeProjection(
-      await _store.read(),
-      expectedWorkspaceId: workspaceId,
-      maximumRuns: maximumRuns,
-      maximumEventOwners: maximumEventOwners,
-      maximumArtifacts: maximumArtifacts,
-    );
+    final projection = await _loadProjection();
     final run = projection.runs[runId];
     if (run == null) {
       throw const FormatException('Run is not projected.');
@@ -584,12 +605,12 @@ final class CockpitSupervisorRunProjection
       owner: (projectId: run.projectId, caseIds: run.caseIds),
     );
     final file = File(p.join(stateRoot, 'runs', runId, verified.relativePath));
-    if (await file.length() > _maximumCanonicalReportBytes) {
+    final stat = await file.stat();
+    if (stat.type != FileSystemEntityType.file ||
+        stat.size > _maximumCanonicalReportBytes) {
       throw const FormatException('Suite report is too large.');
     }
-    return CockpitTestReportBundle.fromJson(
-      jsonDecode(await file.readAsString()),
-    ).report;
+    return _loadSuiteReport(file, stat);
   }
 
   Future<({CockpitArtifactResource resource, File file})> requireArtifactFile(
@@ -614,13 +635,7 @@ final class CockpitSupervisorRunProjection
       _validateRequestIdentity(workspaceId, runId);
     }
     if (ids.isEmpty) return const <String>{};
-    final projection = _decodeProjection(
-      await _store.read(),
-      expectedWorkspaceId: workspaceId,
-      maximumRuns: maximumRuns,
-      maximumEventOwners: maximumEventOwners,
-      maximumArtifacts: maximumArtifacts,
-    );
+    final projection = await _loadProjection();
     return Set<String>.unmodifiable(ids.where(projection.runs.containsKey));
   }
 
@@ -668,7 +683,7 @@ final class CockpitSupervisorRunProjection
         )
         .map(_redactedEvent)
         .toList(growable: false);
-    await _store.transact<void>((raw) {
+    final retention = await _store.transact<_RetentionUpdate>((raw) {
       final projection = _decodeProjection(
         raw,
         expectedWorkspaceId: workspaceId,
@@ -717,9 +732,14 @@ final class CockpitSupervisorRunProjection
         (_, owner) => _eventOwnerBelongsToRun(owner, runId),
       );
       projection.eventOwners.addAll(replacementEventOwners);
-      return CockpitLockedJsonUpdate.write(projection.toJson(), null);
+      return CockpitLockedJsonUpdate.write(
+        projection.toJson(),
+        _retentionFor(run),
+      );
     });
-    await _updateRetention(runId);
+    _invalidateCache();
+    _notifyChanged(runId);
+    await _applyRetention(runId, retention);
   }
 
   Future<void> releaseRetainedRun(String runId) async {
@@ -731,12 +751,8 @@ final class CockpitSupervisorRunProjection
 
   Future<void> resumePendingRetentionReleases() async {
     final deadline = _utcNow().toUtc().add(retentionRecoveryTimeout);
-    final projection = _decodeProjection(
-      await _store.read().timeout(_remainingRetentionTime(deadline)),
-      expectedWorkspaceId: workspaceId,
-      maximumRuns: maximumRuns,
-      maximumEventOwners: maximumEventOwners,
-      maximumArtifacts: maximumArtifacts,
+    final projection = await _loadProjection().timeout(
+      _remainingRetentionTime(deadline),
     );
     final pending =
         projection.runs.entries
@@ -771,29 +787,45 @@ final class CockpitSupervisorRunProjection
     }
   }
 
-  Future<_RetentionReleaseIntent?> _markRunReleasing(String runId) =>
-      _store.transact<_RetentionReleaseIntent?>((raw) {
-        final projection = _decodeProjection(
-          raw,
-          expectedWorkspaceId: workspaceId,
-          maximumRuns: maximumRuns,
-          maximumEventOwners: maximumEventOwners,
-          maximumArtifacts: maximumArtifacts,
-        );
-        final run = projection.runs[runId];
-        if (run == null) {
-          return CockpitLockedJsonUpdate.readOnly(raw, null);
-        }
-        final intent = _RetentionReleaseIntent(
-          runId: runId,
-          owner: _projectedRunOwner(run),
-        );
-        if (run.phase == _ProjectedRunPhase.releasing) {
-          return CockpitLockedJsonUpdate.readOnly(raw, intent);
-        }
-        run.phase = _ProjectedRunPhase.releasing;
-        return CockpitLockedJsonUpdate.write(projection.toJson(), intent);
-      });
+  Future<_RetentionReleaseIntent?> _markRunReleasing(String runId) async {
+    final outcome = await _store
+        .transact<({_RetentionReleaseIntent? intent, bool wrote})>((raw) {
+          final projection = _decodeProjection(
+            raw,
+            expectedWorkspaceId: workspaceId,
+            maximumRuns: maximumRuns,
+            maximumEventOwners: maximumEventOwners,
+            maximumArtifacts: maximumArtifacts,
+          );
+          final run = projection.runs[runId];
+          if (run == null) {
+            return CockpitLockedJsonUpdate.readOnly(raw, (
+              intent: null,
+              wrote: false,
+            ));
+          }
+          final intent = _RetentionReleaseIntent(
+            runId: runId,
+            owner: _projectedRunOwner(run),
+          );
+          if (run.phase == _ProjectedRunPhase.releasing) {
+            return CockpitLockedJsonUpdate.readOnly(raw, (
+              intent: intent,
+              wrote: false,
+            ));
+          }
+          run.phase = _ProjectedRunPhase.releasing;
+          return CockpitLockedJsonUpdate.write(projection.toJson(), (
+            intent: intent,
+            wrote: true,
+          ));
+        });
+    if (outcome.wrote) {
+      _invalidateCache();
+      _notifyChanged(runId);
+    }
+    return outcome.intent;
+  }
 
   Future<void> _completeRetentionRelease(
     _RetentionReleaseIntent intent, {
@@ -808,7 +840,7 @@ final class CockpitSupervisorRunProjection
     } else {
       await release.timeout(_remainingRetentionTime(deadline));
     }
-    final finalize = _store.transact<void>((raw) {
+    final finalize = _store.transact<bool>((raw) {
       final projection = _decodeProjection(
         raw,
         expectedWorkspaceId: workspaceId,
@@ -818,7 +850,7 @@ final class CockpitSupervisorRunProjection
       );
       final run = projection.runs[intent.runId];
       if (run == null) {
-        return CockpitLockedJsonUpdate.readOnly(raw, null);
+        return CockpitLockedJsonUpdate.readOnly(raw, false);
       }
       if (run.phase != _ProjectedRunPhase.releasing ||
           _projectedRunOwner(run) != intent.owner) {
@@ -833,12 +865,14 @@ final class CockpitSupervisorRunProjection
       projection.artifactOwners.removeWhere(
         (_, owner) => owner == intent.runId,
       );
-      return CockpitLockedJsonUpdate.write(projection.toJson(), null);
+      return CockpitLockedJsonUpdate.write(projection.toJson(), true);
     });
-    if (deadline == null) {
-      await finalize;
-    } else {
-      await finalize.timeout(_remainingRetentionTime(deadline));
+    final wrote = deadline == null
+        ? await finalize
+        : await finalize.timeout(_remainingRetentionTime(deadline));
+    if (wrote) {
+      _invalidateCache();
+      _notifyChanged(intent.runId);
     }
   }
 
@@ -915,14 +949,25 @@ final class CockpitSupervisorRunProjection
         candidate,
       );
     }
-    final size = await File(candidate).length();
-    final digest = (await sha256.bind(File(candidate).openRead()).first)
-        .toString();
+    final canonicalFile = File(canonical);
+    final stat = await canonicalFile.stat();
+    if (stat.type != FileSystemEntityType.file) {
+      throw FileSystemException(
+        'Artifact is outside its retained bundle authority.',
+        candidate,
+      );
+    }
+    final size = stat.size;
+    final digestKey = _fileCacheKey(canonical, stat);
+    final digest =
+        _artifactDigestCache.get(digestKey) ??
+        await _computeFileSha256(canonicalFile);
     if (size != artifact.sizeBytes || digest != artifact.sha256) {
       throw const FormatException(
         'Artifact byte integrity verification failed.',
       );
     }
+    _artifactDigestCache.set(digestKey, digest);
     final relativeToBundle = p
         .relative(candidate, from: bundleRoot)
         .replaceAll('\\', '/');
@@ -1005,11 +1050,11 @@ final class CockpitSupervisorRunProjection
     if (artifact.stepExecutionId != null) return false;
     final reportFile = File(p.join(bundleRoot, 'report.json'));
     final manifestFile = File(p.join(bundleRoot, 'manifest.json'));
-    if (await FileSystemEntity.type(reportFile.path, followLinks: false) !=
-            FileSystemEntityType.file ||
+    final reportStat = await reportFile.stat();
+    if (reportStat.type != FileSystemEntityType.file ||
         await FileSystemEntity.type(manifestFile.path, followLinks: false) !=
             FileSystemEntityType.file ||
-        await reportFile.length() > _maximumCanonicalReportBytes ||
+        reportStat.size > _maximumCanonicalReportBytes ||
         await manifestFile.length() > _maximumCanonicalReportBytes) {
       throw const FormatException(
         'Canonical suite report is unavailable or too large.',
@@ -1020,9 +1065,7 @@ final class CockpitSupervisorRunProjection
         !p.isWithin(bundleRoot, canonical)) {
       throw const FormatException('Canonical suite report is not confined.');
     }
-    final report = CockpitTestReportBundle.fromJson(
-      jsonDecode(await reportFile.readAsString()),
-    ).report;
+    final report = await _loadSuiteReport(File(canonical), reportStat);
     if (report.projectId != owner.projectId ||
         report.workspaceId != workspaceId ||
         report.runId != artifact.runId) {
@@ -1079,24 +1122,99 @@ final class CockpitSupervisorRunProjection
     return redacted;
   }
 
-  Future<void> _updateRetention(String runId) async {
-    final projection = _decodeProjection(
-      await _store.read(),
-      expectedWorkspaceId: workspaceId,
-      maximumRuns: maximumRuns,
-      maximumEventOwners: maximumEventOwners,
-      maximumArtifacts: maximumArtifacts,
-    );
-    final run = projection.runs[runId];
-    if (run == null) return;
-    final terminal = _isTerminalRun(run);
-    await _retentionIndex.retainRun(
-      workspaceId: workspaceId,
-      runId: runId,
-      active: !terminal,
-      artifactCount: run.artifacts.length,
-    );
+  Future<_ProjectionState> _loadProjection() async {
+    final stat = await File(_store.path).stat();
+    final cached = _cachedProjection;
+    if (stat.type == FileSystemEntityType.notFound) {
+      if (cached != null && !cached.exists) return cached.state;
+      final empty = _decodeProjection(
+        _emptyProjection(workspaceId),
+        expectedWorkspaceId: workspaceId,
+        maximumRuns: maximumRuns,
+        maximumEventOwners: maximumEventOwners,
+        maximumArtifacts: maximumArtifacts,
+      );
+      _cachedProjection = (
+        exists: false,
+        mtimeMicros: 0,
+        sizeBytes: 0,
+        state: empty,
+      );
+      return empty;
+    }
+    if (stat.type == FileSystemEntityType.file &&
+        cached != null &&
+        cached.exists &&
+        cached.mtimeMicros == stat.modified.microsecondsSinceEpoch &&
+        cached.sizeBytes == stat.size) {
+      return cached.state;
+    }
+    final versionBefore = _writeVersion;
+    final loaded = await _store
+        .readOnly<({FileStat stat, _ProjectionState state})>((raw) async {
+          final lockedStat = await File(_store.path).stat();
+          final decoded = _decodeProjection(
+            raw,
+            expectedWorkspaceId: workspaceId,
+            maximumRuns: maximumRuns,
+            maximumEventOwners: maximumEventOwners,
+            maximumArtifacts: maximumArtifacts,
+          );
+          return (stat: lockedStat, state: decoded);
+        });
+    if (versionBefore == _writeVersion) {
+      if (loaded.stat.type == FileSystemEntityType.notFound) {
+        _cachedProjection = (
+          exists: false,
+          mtimeMicros: 0,
+          sizeBytes: 0,
+          state: loaded.state,
+        );
+      } else if (loaded.stat.type == FileSystemEntityType.file) {
+        _cachedProjection = (
+          exists: true,
+          mtimeMicros: loaded.stat.modified.microsecondsSinceEpoch,
+          sizeBytes: loaded.stat.size,
+          state: loaded.state,
+        );
+      }
+    }
+    return loaded.state;
   }
+
+  void _invalidateCache() {
+    _writeVersion += 1;
+    _cachedProjection = null;
+  }
+
+  void _notifyChanged(String runId) {
+    if (_changes.hasListener && !_changes.isClosed) {
+      _changes.add(runId);
+    }
+  }
+
+  Future<CockpitTestSuiteReport> _loadSuiteReport(
+    File file,
+    FileStat stat,
+  ) async {
+    final key = _fileCacheKey(p.normalize(file.path), stat);
+    final cached = _reportCache.get(key);
+    if (cached != null) return cached;
+    final report = _decodeSuiteReport(await file.readAsString());
+    _reportCache.set(key, report);
+    return report;
+  }
+
+  _RetentionUpdate _retentionFor(_ProjectedRun run) =>
+      (active: !_isTerminalRun(run), artifactCount: run.artifacts.length);
+
+  Future<void> _applyRetention(String runId, _RetentionUpdate retention) =>
+      _retentionIndex.retainRun(
+        workspaceId: workspaceId,
+        runId: runId,
+        active: retention.active,
+        artifactCount: retention.artifactCount,
+      );
 
   void _validateRequestIdentity(String requestWorkspaceId, String runId) {
     if (requestWorkspaceId != workspaceId) {
@@ -1232,6 +1350,47 @@ final class _RetentionReleaseIntent {
 
 typedef _ProjectedRunOwner = ({String projectId});
 typedef _ArtifactOwner = ({String projectId, Set<String> caseIds});
+typedef _RetentionUpdate = ({bool active, int artifactCount});
+typedef _FileCacheKey = ({String path, int mtimeMicros, int sizeBytes});
+typedef _CachedProjection = ({
+  bool exists,
+  int mtimeMicros,
+  int sizeBytes,
+  _ProjectionState state,
+});
+
+_FileCacheKey _fileCacheKey(String path, FileStat stat) => (
+  path: path,
+  mtimeMicros: stat.modified.microsecondsSinceEpoch,
+  sizeBytes: stat.size,
+);
+
+Future<String> _defaultFileSha256(File file) async =>
+    (await sha256.bind(file.openRead()).first).toString();
+
+CockpitTestSuiteReport _defaultDecodeSuiteReport(String source) =>
+    CockpitTestReportBundle.fromJson(jsonDecode(source)).report;
+
+final class _BoundedLruCache<K, V> {
+  _BoundedLruCache(this.capacity);
+
+  final int capacity;
+  final LinkedHashMap<K, V> _entries = LinkedHashMap<K, V>();
+
+  V? get(K key) {
+    final value = _entries.remove(key);
+    if (value != null) _entries[key] = value;
+    return value;
+  }
+
+  void set(K key, V value) {
+    _entries.remove(key);
+    _entries[key] = value;
+    if (_entries.length > capacity) {
+      _entries.remove(_entries.keys.first);
+    }
+  }
+}
 
 _ProjectedRunOwner _projectedRunOwner(_ProjectedRun run) =>
     (projectId: run.projectId);

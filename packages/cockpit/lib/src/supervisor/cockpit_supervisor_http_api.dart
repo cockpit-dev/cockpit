@@ -16,7 +16,7 @@ final class CockpitSupervisorHttpApi {
          serverInfo,
          onInternalError: onInternalError,
        ),
-       sse = CockpitSupervisorSse(runtime);
+       sse = CockpitSupervisorSse(runtime, changes: runtime.runChanges);
 
   final CockpitSupervisorRuntime runtime;
   final CockpitSupervisorHttpSupport support;

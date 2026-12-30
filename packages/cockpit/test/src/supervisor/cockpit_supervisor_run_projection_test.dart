@@ -534,6 +534,86 @@ void main() {
       throwsArgumentError,
     );
   });
+
+  test(
+    'caches decoded projection across reads and invalidates on file mutation',
+    () async {
+      final retention = _RecordingRetentionIndex();
+      final projection = _projection(stateRoot, retentionIndex: retention);
+      final notifications = <String>[];
+      final sub = projection.changes.listen(notifications.add);
+      addTearDown(sub.cancel);
+
+      final publishRequest = _publish(
+        'runA',
+        afterSequence: 0,
+        events: <CockpitRunEvent>[_event('runA', 1)],
+      );
+      await projection.publish(publishRequest);
+      // Duplicate replay must not emit a redundant change notification.
+      await projection.publish(publishRequest);
+      expect(notifications, <String>['runA']);
+      expect(retention.updates, hasLength(2));
+      expect(retention.updates.first.active, isTrue);
+      expect(retention.updates.first.artifactCount, 0);
+
+      // Warm the projection decode cache.
+      expect(
+        (await projection.readEvents('runA', afterSequence: 0)).events,
+        hasLength(1),
+      );
+
+      // Hold an exclusive lock on projection.json.lock in a child process:
+      // a cache hit returns immediately without touching the lock or file.
+      final projectionFile = File(
+        p.join(stateRoot, 'supervisor_projection', 'projection.json'),
+      );
+      final script = await File(
+        p.join(stateRoot, 'hold_projection_lock.dart'),
+      ).writeAsString(_exclusiveProjectionLockSource);
+      final holder = await Process.start(Platform.resolvedExecutable, <String>[
+        script.path,
+        '${projectionFile.path}.lock',
+      ]);
+      addTearDown(() => holder.kill());
+      final lines = holder.stdout
+          .transform(utf8.decoder)
+          .transform(const LineSplitter());
+      expect(await lines.first.timeout(const Duration(seconds: 5)), 'ready');
+
+      final cachedReplay = await projection
+          .readEvents('runA', afterSequence: 0)
+          .timeout(const Duration(milliseconds: 500));
+      expect(cachedReplay.events, hasLength(1));
+
+      holder.stdin.writeln('release');
+      await holder.stdin.close();
+      expect(await holder.exitCode, 0);
+
+      // External mutation (same size or different size) invalidates the cache.
+      final beforeStat = await projectionFile.stat();
+      final mutated =
+          '${jsonEncode(jsonDecode(await projectionFile.readAsString()))}   \n';
+      await projectionFile.writeAsString(mutated, flush: true);
+      await projectionFile.setLastModified(
+        beforeStat.modified.add(const Duration(seconds: 2)),
+      );
+      expect(
+        (await projection.readEvents('runA', afterSequence: 0)).events,
+        hasLength(1),
+      );
+
+      // Corrupting the file and advancing mtime invalidates and surfaces error.
+      await projectionFile.writeAsString('{broken', flush: true);
+      await projectionFile.setLastModified(
+        beforeStat.modified.add(const Duration(seconds: 4)),
+      );
+      await expectLater(
+        projection.readEvents('runA', afterSequence: 0),
+        throwsA(isA<CockpitStorageException>()),
+      );
+    },
+  );
 }
 
 CockpitSupervisorRunProjection _projection(
@@ -618,6 +698,41 @@ final class _RetentionIndex implements CockpitSupervisorRunRetentionIndex {
     required int artifactCount,
   }) async {}
 }
+
+final class _RecordingRetentionIndex
+    implements CockpitSupervisorRunRetentionIndex {
+  final List<({String runId, bool active, int artifactCount})> updates =
+      <({String runId, bool active, int artifactCount})>[];
+
+  @override
+  Future<void> releaseRun({
+    required String workspaceId,
+    required String runId,
+  }) async {}
+
+  @override
+  Future<void> retainRun({
+    required String workspaceId,
+    required String runId,
+    required bool active,
+    required int artifactCount,
+  }) async {
+    updates.add((runId: runId, active: active, artifactCount: artifactCount));
+  }
+}
+
+const String _exclusiveProjectionLockSource = r'''
+import 'dart:io';
+
+Future<void> main(List<String> arguments) async {
+  final lock = await File(arguments[0]).open(mode: FileMode.append);
+  await lock.lock(FileLock.blockingExclusive);
+  stdout.writeln('ready');
+  await stdin.first;
+  await lock.unlock();
+  await lock.close();
+}
+''';
 
 final class _FailingReleaseRetentionIndex
     implements CockpitSupervisorRunRetentionIndex {

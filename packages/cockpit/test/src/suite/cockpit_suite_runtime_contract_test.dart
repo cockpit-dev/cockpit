@@ -571,7 +571,208 @@ void main() {
       ]);
     },
   );
+
+  test(
+    'observer failure cancels and drains active sibling nodes with no unhandled errors',
+    () async {
+      final plan = await _compilePlan(_parallelTwoCaseSuite());
+      final siblingStarted = Completer<void>();
+      final allowSiblingExit = Completer<void>();
+      var siblingSawCancellation = false;
+      var siblingFinished = false;
+      final unhandledErrors = <Object>[];
+
+      final executor = _CallbackExecutor((
+        node,
+        attemptId,
+        attemptNumber,
+        cancellation,
+      ) async {
+        if (node.entryId == 'beta') {
+          siblingStarted.complete();
+          await cancellation.whenCancelled;
+          siblingSawCancellation = true;
+          await allowSiblingExit.future;
+          siblingFinished = true;
+          return _attempt(
+            attemptId,
+            attemptNumber,
+            outcome: CockpitRunOutcome.cancelled,
+          );
+        }
+        return _attempt(attemptId, attemptNumber);
+      });
+
+      final observer = _ThrowingObserver(
+        onNodeStarted: (node) async {
+          if (node.entryId == 'alpha') {
+            await siblingStarted.future;
+            throw StateError('alpha observer disk failure');
+          }
+        },
+        onNodeCompleted: (node) async {
+          if (node.entryId == 'beta') {
+            throw StateError('beta observer disk failure');
+          }
+        },
+      );
+
+      Object? caught;
+      var runExited = false;
+      await runZonedGuarded(() async {
+        final runFuture =
+            CockpitSuiteScheduler(
+                  executor: CockpitSuiteRowAttemptExecutor(
+                    plan: plan,
+                    delegate: executor,
+                  ),
+                  observer: observer,
+                )
+                .run(
+                  runId: 'run_observer_failure',
+                  plan: plan,
+                  cancellation: _Cancellation(),
+                )
+                .then<void>(
+                  (_) {
+                    runExited = true;
+                  },
+                  onError: (Object error, StackTrace _) {
+                    caught = error;
+                    runExited = true;
+                  },
+                );
+
+        await siblingStarted.future;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(siblingSawCancellation, isTrue);
+        expect(runExited, isFalse);
+
+        allowSiblingExit.complete();
+        await runFuture;
+      }, (error, _) => unhandledErrors.add(error));
+
+      expect(siblingFinished, isTrue);
+      expect(caught, isA<StateError>());
+      expect((caught! as StateError).message, 'alpha observer disk failure');
+      expect(unhandledErrors, isEmpty);
+    },
+  );
+
+  test(
+    'skipped node observer failure cancels and drains in-flight sibling node',
+    () async {
+      final plan = await _compilePlan(_parallelActiveAndExcludedSuite());
+      final activeStarted = Completer<void>();
+      final allowActiveExit = Completer<void>();
+      var activeSawCancellation = false;
+      var activeFinished = false;
+      final unhandledErrors = <Object>[];
+
+      final executor = _CallbackExecutor((
+        node,
+        attemptId,
+        attemptNumber,
+        cancellation,
+      ) async {
+        activeStarted.complete();
+        await cancellation.whenCancelled;
+        activeSawCancellation = true;
+        await allowActiveExit.future;
+        activeFinished = true;
+        return _attempt(
+          attemptId,
+          attemptNumber,
+          outcome: CockpitRunOutcome.cancelled,
+        );
+      });
+
+      final observer = _ThrowingObserver(
+        onNodeCompleted: (node) async {
+          if (node.entryId == 'zetaExcluded') {
+            await activeStarted.future;
+            throw StateError('skipped observer failure');
+          }
+        },
+      );
+
+      Object? caught;
+      var runExited = false;
+      await runZonedGuarded(() async {
+        final runFuture =
+            CockpitSuiteScheduler(
+                  executor: CockpitSuiteRowAttemptExecutor(
+                    plan: plan,
+                    delegate: executor,
+                  ),
+                  observer: observer,
+                )
+                .run(
+                  runId: 'run_skipped_observer_failure',
+                  plan: plan,
+                  cancellation: _Cancellation(),
+                )
+                .then<void>(
+                  (_) {
+                    runExited = true;
+                  },
+                  onError: (Object error, StackTrace _) {
+                    caught = error;
+                    runExited = true;
+                  },
+                );
+
+        await activeStarted.future;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(activeSawCancellation, isTrue);
+        expect(runExited, isFalse);
+
+        allowActiveExit.complete();
+        await runFuture;
+      }, (error, _) => unhandledErrors.add(error));
+
+      expect(activeFinished, isTrue);
+      expect(caught, isA<StateError>());
+      expect((caught! as StateError).message, 'skipped observer failure');
+      expect(unhandledErrors, isEmpty);
+    },
+  );
 }
+
+CockpitTestSuite _parallelTwoCaseSuite() => CockpitTestSuite(
+  id: 'parallelTwoCaseSuite',
+  execution: CockpitTestSuiteExecutionPolicy(
+    maxConcurrency: 2,
+    isolation: CockpitTestSuiteIsolation.sharedSession,
+    failFast: false,
+  ),
+  cases: <CockpitTestSuiteEntry>[
+    CockpitTestSuiteEntry(id: 'alpha', source: _source('alphaCase')),
+    CockpitTestSuiteEntry(id: 'beta', source: _source('betaCase')),
+  ],
+);
+
+CockpitTestSuite _parallelActiveAndExcludedSuite() => CockpitTestSuite(
+  id: 'parallelActiveAndExcludedSuite',
+  includeTags: const <String>['selected'],
+  execution: CockpitTestSuiteExecutionPolicy(
+    maxConcurrency: 2,
+    isolation: CockpitTestSuiteIsolation.sharedSession,
+    failFast: false,
+  ),
+  cases: <CockpitTestSuiteEntry>[
+    CockpitTestSuiteEntry(
+      id: 'alphaActive',
+      source: _source('alphaActiveCase'),
+      tags: const <String>['selected'],
+    ),
+    CockpitTestSuiteEntry(
+      id: 'zetaExcluded',
+      source: _source('zetaExcludedCase'),
+      tags: const <String>['excluded'],
+    ),
+  ],
+);
 
 CockpitTestSuite _orderedSuite({bool failFast = true}) => CockpitTestSuite(
   id: 'orderedSuite',
@@ -858,6 +1059,58 @@ final class _Cancellation implements CockpitSuiteCancellation {
   void cancel() {
     if (!_cancelled.isCompleted) _cancelled.complete();
   }
+}
+
+final class _CallbackExecutor implements CockpitSuiteAttemptExecutor {
+  _CallbackExecutor(this._callback);
+
+  final Future<CockpitTestAttemptReport> Function(
+    CockpitSuitePlanNode node,
+    String attemptId,
+    int attemptNumber,
+    CockpitSuiteCancellation cancellation,
+  )
+  _callback;
+
+  @override
+  Future<CockpitTestAttemptReport> execute({
+    required CockpitSuitePlanNode node,
+    required String runId,
+    required String attemptId,
+    required int attemptNumber,
+    required CockpitSuiteCancellation cancellation,
+  }) => _callback(node, attemptId, attemptNumber, cancellation);
+}
+
+final class _ThrowingObserver implements CockpitSuiteSchedulerObserver {
+  _ThrowingObserver({this.onNodeStarted, this.onNodeCompleted});
+
+  final Future<void> Function(CockpitSuitePlanNode node)? onNodeStarted;
+  final Future<void> Function(CockpitSuitePlanNode node)? onNodeCompleted;
+
+  @override
+  Future<void> nodeStarted(CockpitSuitePlanNode node, DateTime startedAt) =>
+      onNodeStarted?.call(node) ?? Future<void>.value();
+
+  @override
+  Future<void> attemptStarted(
+    CockpitSuitePlanNode node,
+    String attemptId,
+    int attemptNumber,
+    DateTime startedAt,
+  ) async {}
+
+  @override
+  Future<void> attemptCompleted(
+    CockpitSuitePlanNode node,
+    CockpitTestAttemptReport attempt,
+  ) async {}
+
+  @override
+  Future<void> nodeCompleted(
+    CockpitSuitePlanNode node,
+    CockpitSuiteNodeExecution execution,
+  ) => onNodeCompleted?.call(node) ?? Future<void>.value();
 }
 
 final class _NoFileCases implements CockpitSuiteCaseResolver {

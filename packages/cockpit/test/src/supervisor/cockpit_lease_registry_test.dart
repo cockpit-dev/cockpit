@@ -858,6 +858,86 @@ void main() {
         expect(await file.readAsString(), contains('"unknown":true'));
       },
     );
+
+    test(
+      'pure reads and admission wait polling perform zero registry writes',
+      () async {
+        final clock = TestLeaseClock();
+        final fixture = await CockpitLeaseTestFixture.create(clock: clock);
+        addTearDown(fixture.dispose);
+        final file = File(fixture.paths.leaseRegistry);
+        final first = await fixture.registry.acquire(
+          leaseRequest(
+            key: 'readonly.holder',
+            resourceId: 'readonly-device',
+            waitTimeoutMs: 0,
+            ttlMs: 30000,
+          ),
+        );
+        final statAfterAcquire = await file.stat();
+        final bytesAfterAcquire = await file.readAsBytes();
+
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        expect(
+          (await fixture.registry.get(first.leaseId)).leaseId,
+          first.leaseId,
+        );
+        expect(
+          await fixture.registry.list(resourceId: 'readonly-device'),
+          hasLength(1),
+        );
+        expect(await fixture.registry.activeReferenceCount('workspaceA'), 1);
+        final afterPureReads = await file.stat();
+        expect(afterPureReads.modified, statAfterAcquire.modified);
+        expect(await file.readAsBytes(), bytesAfterAcquire);
+
+        // Enqueue a waiter that polls while holder is active, then verify
+        // zero writes happened across multiple poll ticks.
+        final waiter = fixture.registry.acquire(
+          leaseRequest(
+            key: 'readonly.waiter',
+            resourceId: 'readonly-device',
+            holderId: 'runB',
+            waitTimeoutMs: 60000,
+            ttlMs: 30000,
+          ),
+        );
+        await waitForLeaseCondition(() async {
+          final leases = await fixture.registry.list(
+            resourceId: 'readonly-device',
+          );
+          return leases.any(
+            (lease) =>
+                lease.holderId == 'runB' &&
+                lease.state == CockpitLeaseState.queued,
+          );
+        });
+        final statAfterEnqueue = await file.stat();
+        final bytesAfterEnqueue = await file.readAsBytes();
+        for (var tick = 0; tick < 5; tick += 1) {
+          clock.advance(const Duration(milliseconds: 10));
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        final statDuringWait = await file.stat();
+        expect(statDuringWait.modified, statAfterEnqueue.modified);
+        expect(await file.readAsBytes(), bytesAfterEnqueue);
+
+        // Advancing past holder expiry still leaves pure get() zero-write while
+        // reporting effective expired state.
+        clock.advance(const Duration(milliseconds: 30001));
+        final expiredView = await fixture.registry.get(first.leaseId);
+        expect(expiredView.state, CockpitLeaseState.expired);
+
+        // Waiter recovers the expired holder and becomes active durably.
+        final acquired = await waiter;
+        expect(acquired.holderId, 'runB');
+        expect(acquired.state, CockpitLeaseState.active);
+        await fixture.registry.release(
+          acquired.leaseId,
+          holderId: acquired.holderId,
+        );
+      },
+    );
   });
 }
 

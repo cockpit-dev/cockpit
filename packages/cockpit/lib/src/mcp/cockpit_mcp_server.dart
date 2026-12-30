@@ -7,6 +7,7 @@ import '../foundation/cockpit_version.dart';
 import '../supervisor/cockpit_supervisor_api_client.dart';
 import 'cockpit_mcp_api_resources.dart';
 import 'cockpit_mcp_api_tools.dart';
+import 'cockpit_mcp_dev_tools.dart';
 import 'cockpit_mcp_development_tools.dart';
 import 'cockpit_mcp_tool.dart';
 import 'core/cockpit_mcp_protocol_server.dart';
@@ -56,6 +57,7 @@ final class CockpitMcpServer {
     return CockpitMcpServer(
       tools: <CockpitMcpTool>[
         ...cockpitMcpApiTools(client, rootsTracker: effectiveRootsTracker),
+        ...cockpitMcpDevTools(client),
         ...cockpitMcpDevelopmentTools(client),
       ],
       resources: cockpitMcpApiResources(client),

@@ -5,12 +5,12 @@ extension _CockpitLeaseRegistrySupport on CockpitLeaseRegistry {
 
   Future<R> _readCurrentState<R>(
     R Function(CockpitLeaseStateDocument state) read,
-  ) => _database.transact<R>((state) async {
+  ) => _database.readOnly<R>((state) {
     final now = _now;
     _pruneReleased(state, now);
     _expireDue(state, now);
     _grantAvailable(state, now);
-    return CockpitLockedJsonUpdate.write(state, read(state));
+    return read(state);
   });
 
   CockpitLeaseResource _resource(

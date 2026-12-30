@@ -488,6 +488,101 @@ void main() {
       throwsA(isA<FormatException>()),
     );
   });
+
+  test(
+    'caches verified artifact digests and invalidates on file mutation',
+    () async {
+      final fixture = await _bundle(stateRoot);
+      var hashCalls = 0;
+      final projection = _projection(
+        stateRoot,
+        computeFileSha256: (file) async {
+          hashCalls += 1;
+          return (await sha256.bind(file.openRead()).first).toString();
+        },
+      );
+      await _projectRun(projection);
+      await projection.publishArtifacts(_publication(fixture.resource));
+      expect(hashCalls, 1);
+
+      await projection.requireArtifact('runA', fixture.resource.artifactId);
+      await projection.requireArtifactFile('runA', fixture.resource.artifactId);
+      expect(hashCalls, 1);
+
+      // Same byte length with updated mtime invalidates the cache key.
+      final file = File(fixture.filePath);
+      final before = await file.stat();
+      await file.setLastModified(
+        before.modified.add(const Duration(seconds: 2)),
+      );
+      await projection.requireArtifact('runA', fixture.resource.artifactId);
+      expect(hashCalls, 2);
+
+      // Replacing bytes fails verification without caching the invalid digest.
+      await file.writeAsBytes(<int>[9, 9, 9, 9], flush: true);
+      await file.setLastModified(
+        before.modified.add(const Duration(seconds: 4)),
+      );
+      await expectLater(
+        projection.requireArtifact('runA', fixture.resource.artifactId),
+        throwsA(isA<FormatException>()),
+      );
+      expect(hashCalls, 3);
+    },
+  );
+
+  test(
+    'caches parsed report.json across verification and requireSuiteReport',
+    () async {
+      final reportFixture = await _reportBundle(stateRoot);
+      var hashCalls = 0;
+      var parseCalls = 0;
+      final projection = _projection(
+        stateRoot,
+        computeFileSha256: (file) async {
+          hashCalls += 1;
+          return (await sha256.bind(file.openRead()).first).toString();
+        },
+        decodeSuiteReport: (source) {
+          parseCalls += 1;
+          return CockpitTestReportBundle.fromJson(jsonDecode(source)).report;
+        },
+      );
+      await _projectRun(projection);
+      await projection.publishArtifacts(
+        CockpitWorkerPublishArtifactBatchRequest(
+          protocolVersion: cockpitWorkerProtocolVersion,
+          workspaceId: 'workspaceA',
+          requestId: 'publish-report',
+          deadline: DateTime.now().toUtc().add(const Duration(minutes: 1)),
+          idempotencyKey: 'publish-report',
+          projectId: 'projectA',
+          runId: reportFixture.resource.runId,
+          caseId: null,
+          artifacts: <CockpitArtifactResource>[reportFixture.resource],
+        ),
+      );
+      expect(hashCalls, 1);
+      expect(parseCalls, 1);
+
+      final first = await projection.requireSuiteReport('runA');
+      final second = await projection.requireSuiteReport('runA');
+      expect(first.runId, 'runA');
+      expect(second.runId, 'runA');
+      expect(hashCalls, 1);
+      expect(parseCalls, 1);
+
+      // Advancing mtime invalidates both digest and report caches.
+      final reportFile = File(reportFixture.reportPath);
+      final before = await reportFile.stat();
+      await reportFile.setLastModified(
+        before.modified.add(const Duration(seconds: 2)),
+      );
+      await projection.requireSuiteReport('runA');
+      expect(hashCalls, 2);
+      expect(parseCalls, 2);
+    },
+  );
 }
 
 Future<({String bundlePath, String filePath, CockpitArtifactResource resource})>
@@ -656,6 +751,8 @@ CockpitSupervisorRunProjection _projection(
   String stateRoot, {
   CockpitSupervisorMetadataRedactor? redactor,
   CockpitSupervisorRunRetentionIndex retentionIndex = const _RetentionIndex(),
+  Future<String> Function(File file)? computeFileSha256,
+  CockpitTestSuiteReport Function(String source)? decodeSuiteReport,
 }) => CockpitSupervisorRunProjection(
   workspaceId: 'workspaceA',
   stateRoot: stateRoot,
@@ -663,7 +760,131 @@ CockpitSupervisorRunProjection _projection(
   directorySyncer: const _NoopDirectorySyncer(),
   retentionIndex: retentionIndex,
   redactor: redactor,
+  computeFileSha256: computeFileSha256,
+  decodeSuiteReport: decodeSuiteReport,
 );
+
+Future<({String reportPath, CockpitArtifactResource resource})> _reportBundle(
+  String stateRoot, {
+  String runId = 'runA',
+}) async {
+  final artifactRoot = await Directory(
+    p.join(stateRoot, 'runs', runId, 'artifacts'),
+  ).create(recursive: true);
+  final bundlePath = await Directory(
+    p.join(artifactRoot.path, 'bundle_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'),
+  ).create(recursive: true);
+  final finishedAt = DateTime.utc(2026, 7, 22, 0, 0, 2);
+  final startedAt = DateTime.utc(2026, 7, 22);
+  const digest =
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  final testCase = CockpitTestCase.fromJson(<String, Object?>{
+    'schemaVersion': 'cockpit.test/v2',
+    'kind': 'case',
+    'id': 'caseA',
+    'target': <String, Object?>{
+      'platform': 'flutter',
+      'targetKind': 'flutterApp',
+      'plane': 'semantic',
+    },
+    'steps': <Object?>[
+      <String, Object?>{
+        'stepId': 'waitUntilIdle',
+        'action': <String, Object?>{'type': 'waitForUiIdle', 'quietMs': 100},
+      },
+    ],
+  });
+  final executionPolicy = CockpitTestSuiteExecutionPolicy();
+  final reportPolicy = CockpitTestSuiteReportPolicy();
+  final suite = CockpitTestSuite(
+    id: 'suiteA',
+    execution: executionPolicy,
+    report: reportPolicy,
+    cases: <CockpitTestSuiteEntry>[
+      CockpitTestSuiteEntry(
+        id: 'entryA',
+        source: CockpitTestSuiteInlineCaseSource(testCase: testCase),
+      ),
+    ],
+  );
+  final report = CockpitTestSuiteReport(
+    suiteId: 'suiteA',
+    projectId: 'projectA',
+    workspaceId: 'workspaceA',
+    runId: runId,
+    definition: suite,
+    sourceSha256: digest,
+    startedAt: startedAt,
+    finishedAt: finishedAt,
+    durationMs: 2000,
+    outcome: CockpitRunOutcome.passed,
+    stability: CockpitRunStability.stable,
+    execution: executionPolicy,
+    reportPolicy: reportPolicy,
+    cases: <CockpitTestCaseReport>[
+      CockpitTestCaseReport(
+        entryId: 'entryA',
+        caseId: 'caseA',
+        definition: testCase,
+        sourceSha256: digest,
+        outcome: CockpitRunOutcome.passed,
+        stability: CockpitRunStability.stable,
+        targetId: 'targetA',
+        attempts: <CockpitTestAttemptReport>[
+          CockpitTestAttemptReport(
+            attemptId: 'attemptA',
+            number: 1,
+            outcome: CockpitRunOutcome.passed,
+            startedAt: startedAt,
+            finishedAt: finishedAt,
+            durationMs: 2000,
+            targetId: 'targetA',
+          ),
+        ],
+      ),
+    ],
+  );
+  final reportBytes = utf8.encode(
+    '${jsonEncode(CockpitTestReportBundle(generatedAt: finishedAt, report: report, executions: const <CockpitTestReportExecution>[]).toJson())}\n',
+  );
+  final reportFile = File(p.join(bundlePath.path, 'report.json'));
+  await reportFile.writeAsBytes(reportBytes, flush: true);
+  final reportDigest = sha256.convert(reportBytes).toString();
+  final manifest = CockpitTestReportBundleManifest(
+    runId: runId,
+    createdAt: finishedAt,
+    files: <CockpitTestReportBundleFile>[
+      CockpitTestReportBundleFile(
+        kind: 'report.json',
+        relativePath: 'report.json',
+        mediaType: 'application/json',
+        sizeBytes: reportBytes.length,
+        sha256: reportDigest,
+        runId: runId,
+      ),
+    ],
+  );
+  await File(
+    p.join(bundlePath.path, 'manifest.json'),
+  ).writeAsString('${jsonEncode(manifest.toJson())}\n', flush: true);
+  return (
+    reportPath: reportFile.path,
+    resource: CockpitArtifactResource(
+      artifactId: 'reportArtifactA',
+      workspaceId: 'workspaceA',
+      runId: runId,
+      kind: 'report.json',
+      relativePath: p
+          .relative(reportFile.path, from: p.join(stateRoot, 'runs', runId))
+          .replaceAll('\\', '/'),
+      mediaType: 'application/json',
+      sizeBytes: reportBytes.length,
+      sha256: reportDigest,
+      createdAt: finishedAt,
+      downloadUrl: '/api/v2/runs/$runId/artifacts/reportArtifactA',
+    ),
+  );
+}
 
 CockpitWorkerEventDraft _eventDraft(String kind) => CockpitWorkerEventDraft(
   kind: kind,

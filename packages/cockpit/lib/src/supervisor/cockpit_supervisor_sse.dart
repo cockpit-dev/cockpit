@@ -11,27 +11,50 @@ final class CockpitSupervisorSse {
     this.runtime, {
     this.heartbeatInterval = const Duration(seconds: 15),
     this.pollInterval = const Duration(milliseconds: 100),
+    this.changes,
   });
 
   final CockpitSupervisorRunEventSource runtime;
   final Duration heartbeatInterval;
   final Duration pollInterval;
+  final Stream<void> Function(String runId)? changes;
 
   Future<void> stream(HttpRequest request, String runId) async {
     final after = await _resumeSequence(request, runId);
-    var replay = await runtime.events(runId, after);
-    if (replay.hasGap) throw _gap(replay.boundary!);
-
-    request.response.statusCode = HttpStatus.ok;
-    request.response.headers
-      ..contentType = ContentType('text', 'event-stream', charset: 'utf-8')
-      ..set(HttpHeaders.cacheControlHeader, 'no-cache, no-transform')
-      ..set(HttpHeaders.connectionHeader, 'keep-alive')
-      ..set('X-Accel-Buffering', 'no');
-
+    final changeStream = changes?.call(runId);
+    var dirty = false;
+    Completer<void>? wakeup;
+    StreamSubscription<void>? subscription;
+    if (changeStream != null) {
+      subscription = changeStream.listen((_) {
+        dirty = true;
+        final pending = wakeup;
+        if (pending != null && !pending.isCompleted) {
+          pending.complete();
+        }
+      });
+    }
     var sequence = after;
     var heartbeatAt = DateTime.now().add(heartbeatInterval);
+    var streamStarted = false;
+    var checkTerminal = true;
     try {
+      var replay = await runtime.events(runId, after);
+      if (replay.hasGap) throw _gap(replay.boundary!);
+
+      request.response.statusCode = HttpStatus.ok;
+      request.response.headers
+        ..contentType = ContentType('text', 'event-stream', charset: 'utf-8')
+        ..set(HttpHeaders.cacheControlHeader, 'no-cache, no-transform')
+        ..set(HttpHeaders.connectionHeader, 'keep-alive')
+        ..set('X-Accel-Buffering', 'no');
+      request.response.bufferOutput = false;
+      streamStarted = true;
+      if (replay.events.isEmpty) {
+        request.response.write(': open\n\n');
+        await request.response.flush();
+      }
+
       while (true) {
         if (replay.hasGap) {
           request.response.write(
@@ -58,7 +81,7 @@ final class CockpitSupervisorSse {
           heartbeatAt = DateTime.now().add(heartbeatInterval);
         }
         if (terminal) return;
-        if (replay.events.isEmpty) {
+        if (replay.events.isEmpty && (changeStream == null || checkTerminal)) {
           final run = await runtime.run(runId);
           if (run.lifecycle == CockpitRunLifecycle.completed) {
             replay = await runtime.events(runId, sequence);
@@ -67,12 +90,35 @@ final class CockpitSupervisorSse {
             continue;
           }
         }
-        if (!DateTime.now().isBefore(heartbeatAt)) {
+        final heartbeatDue = !DateTime.now().isBefore(heartbeatAt);
+        if (heartbeatDue) {
           request.response.write(': heartbeat\n\n');
           await request.response.flush();
           heartbeatAt = DateTime.now().add(heartbeatInterval);
         }
-        await Future<void>.delayed(pollInterval);
+        if (changeStream == null) {
+          await Future<void>.delayed(pollInterval);
+          checkTerminal = true;
+        } else {
+          if (!dirty) {
+            final remaining = heartbeatAt.difference(DateTime.now());
+            if (remaining > Duration.zero) {
+              final next = Completer<void>();
+              wakeup = next;
+              final timer = Timer(remaining, () {
+                if (!next.isCompleted) next.complete();
+              });
+              try {
+                await next.future;
+              } finally {
+                timer.cancel();
+                if (identical(wakeup, next)) wakeup = null;
+              }
+            }
+          }
+          checkTerminal = dirty || !DateTime.now().isBefore(heartbeatAt);
+          dirty = false;
+        }
         replay = await runtime.events(runId, sequence);
       }
     } on HttpException {
@@ -80,7 +126,8 @@ final class CockpitSupervisorSse {
     } on SocketException {
       return;
     } finally {
-      await request.response.close();
+      await subscription?.cancel();
+      if (streamStarted) await request.response.close();
     }
   }
 

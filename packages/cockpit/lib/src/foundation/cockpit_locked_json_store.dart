@@ -285,11 +285,46 @@ final class CockpitLockedJsonStore<T> {
     (current) => CockpitLockedJsonUpdate<T, T>.readOnly(current, current),
   );
 
+  Future<R> readOnly<R>(FutureOr<R> Function(T current) reader) =>
+      _CockpitInProcessLocks.run(
+        p.normalize(p.absolute(path)),
+        () => _readOnlyWithFileLock(reader),
+      );
+
   Future<R> transact<R>(CockpitLockedJsonTransaction<T, R> transaction) async {
     return _CockpitInProcessLocks.run(
       p.normalize(p.absolute(path)),
       () => _transactWithFileLock(transaction),
     );
+  }
+
+  Future<R> _readOnlyWithFileLock<R>(
+    FutureOr<R> Function(T current) reader,
+  ) async {
+    final target = File(path);
+    final lockFile = File(lockPath);
+    RandomAccessFile? lockHandle;
+    var acquired = false;
+    try {
+      try {
+        lockHandle = await lockFile.open(mode: FileMode.read);
+      } on PathNotFoundException {
+        return await reader(await _readLocked(target));
+      }
+      await lockHandle.lock(FileLock.blockingShared);
+      acquired = true;
+      return await reader(await _readLocked(target));
+    } finally {
+      if (lockHandle != null) {
+        try {
+          if (acquired) {
+            await lockHandle.unlock();
+          }
+        } finally {
+          await lockHandle.close();
+        }
+      }
+    }
   }
 
   Future<R> _transactWithFileLock<R>(

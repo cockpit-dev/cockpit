@@ -182,13 +182,14 @@ final class CockpitLocalWorkerLauncher
       call: ({required method, required params, required deadline}) =>
           peer.call(method: method, params: params, deadline: deadline),
     );
+    final resourceAuthority = _resourceAuthorityFactory(spec, portBridge);
     final endpoint = CockpitSupervisorWorkerEndpoint(
       workspaceId: spec.key.workspaceId,
       events: events,
       artifacts: events is CockpitWorkerArtifactExchange
           ? events as CockpitWorkerArtifactExchange
           : null,
-      resourceAuthority: _resourceAuthorityFactory(spec, portBridge),
+      resourceAuthority: resourceAuthority,
     );
     peer = CockpitJsonRpcPeer(
       input: process.stdout,
@@ -230,11 +231,42 @@ final class CockpitLocalWorkerLauncher
             .then(CockpitWorkerReplayEventsResult.fromJson);
       },
     );
+    var authorityCleaned = false;
+    void cleanupAuthorityOnExit() {
+      if (authorityCleaned) return;
+      authorityCleaned = true;
+      if (resourceAuthority
+          case final CockpitLeaseWorkerResourceAuthority leaseAuthority) {
+        unawaited(
+          leaseAuthority
+              .releaseAll(cancel: true)
+              .catchError((Object error, StackTrace stackTrace) {
+                _logger.log(
+                  'warning',
+                  'Worker resource authority cleanup failed on exit.',
+                  fields: <String, Object?>{
+                    'workspaceId': spec.key.workspaceId,
+                    'processId': process.pid,
+                    'errorType': error.runtimeType.toString(),
+                    'error': '$error',
+                    'stackTrace': '$stackTrace',
+                  },
+                );
+              })
+              .whenComplete(portBridge.clearAll),
+        );
+      } else {
+        portBridge.clearAll();
+      }
+    }
+
     unawaited(
-      peer.done.whenComplete(
-        () => endpoint.unbindReplayClient(replayConnectionIdentity),
-      ),
+      peer.done.whenComplete(() {
+        endpoint.unbindReplayClient(replayConnectionIdentity);
+        cleanupAuthorityOnExit();
+      }),
     );
+    unawaited(process.exitCode.whenComplete(cleanupAuthorityOnExit));
     peer.start();
     final stderrSubscription = process.stderr
         .transform(const CockpitBoundedUtf8LineFramer())

@@ -127,7 +127,8 @@ extension CockpitLeaseRecoveryOperations on CockpitLeaseRegistry {
       );
     });
     if (result.after.state == CockpitLeaseState.released) {
-      _localCleanup.remove(leaseId);
+      final localCleanup = _localCleanup.remove(leaseId);
+      await localCleanup?.call();
     }
     return result;
   }

@@ -1,4 +1,4 @@
-part of 'cockpit_supervisor_operation_schema.dart';
+part of 'cockpit_supervisor_operation_catalog.dart';
 
 /// Interaction recording session snapshot, as `CockpitInteractionRecordingSession`
 /// encodes it. `recorder.get` additionally answers the minimal

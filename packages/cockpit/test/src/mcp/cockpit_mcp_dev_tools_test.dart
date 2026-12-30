@@ -1,0 +1,328 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:cockpit/cockpit.dart';
+import 'package:cockpit/src/mcp/cockpit_mcp_dev_tools.dart';
+import 'package:cockpit/src/mcp/core/cockpit_mcp_tool_adapter.dart';
+import 'package:cockpit/src/supervisor/cockpit_supervisor_operation_catalog.dart';
+import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+void main() {
+  test(
+    'standard MCP server registers first-class dev_* tools with accurate safety annotations',
+    () {
+      final server = CockpitMcpServer.standard();
+      final tools = <String, CockpitMcpTool>{
+        for (final tool in server.tools) tool.name: tool,
+      };
+      const readOnlyTools = <String>[
+        'dev_inspect',
+        'dev_describe_app',
+        'dev_network_read',
+        'dev_errors_read',
+        'dev_logs_read',
+      ];
+      for (final name in readOnlyTools) {
+        final tool = tools[name];
+        expect(tool, isNotNull, reason: name);
+        expect(tool!.enabledByDefault, isTrue, reason: name);
+        expect(tool.annotations.readOnly, isTrue, reason: name);
+        expect(tool.annotations.destructive, isFalse, reason: name);
+        expect(tool.annotations.idempotent, isTrue, reason: name);
+        expect(tool.annotations.requiresSession, isTrue, reason: name);
+        expect(tool.inputSchema['required'], const <String>[
+          'workspaceId',
+          'sessionId',
+        ], reason: name);
+        expect(tool.inputSchema['additionalProperties'], isFalse, reason: name);
+        expect(
+          () => CockpitMcpToolAdapter.protocolToolFor(tool).inputSchema,
+          returnsNormally,
+          reason: name,
+        );
+      }
+
+      final commandTool = tools['dev_command'];
+      expect(commandTool, isNotNull);
+      expect(commandTool!.enabledByDefault, isTrue);
+      expect(commandTool.annotations.readOnly, isFalse);
+      expect(commandTool.annotations.destructive, isFalse);
+      expect(commandTool.annotations.idempotent, isFalse);
+      expect(commandTool.annotations.requiresSession, isTrue);
+      expect(commandTool.inputSchema['required'], const <String>[
+        'workspaceId',
+        'sessionId',
+        'command',
+        'idempotencyKey',
+      ]);
+      expect(commandTool.inputSchema['additionalProperties'], isFalse);
+
+      // No `dev.diagnose` / `diagnose` operation exists in the live catalog.
+      expect(tools, isNot(contains('dev_diagnose')));
+    },
+  );
+
+  test(
+    'dev_* tools dispatch exact workspace operations and reject invalid arguments',
+    () async {
+      final stub = await _DevSupervisorStub.create();
+      addTearDown(stub.dispose);
+      final tools = <String, CockpitMcpTool>{
+        for (final tool in cockpitMcpDevTools(() async => stub.client))
+          tool.name: tool,
+      };
+
+      final inspected = await tools['dev_inspect']!.call(
+        const <String, Object?>{
+          'workspaceId': 'ws-1',
+          'sessionId': 'sess-1',
+          'profile': 'standard',
+        },
+      );
+      expect(
+        stub.calls.last,
+        allOf(
+          containsPair('kind', 'ui.inspect'),
+          containsPair('input', <String, Object?>{
+            'sessionId': 'sess-1',
+            'profile': 'standard',
+          }),
+        ),
+      );
+      expect(inspected['structuredContent'], isA<Map<String, Object?>>());
+
+      await tools['dev_describe_app']!.call(const <String, Object?>{
+        'workspaceId': 'ws-1',
+        'sessionId': 'sess-1',
+        'timeoutMs': 15000,
+      });
+      final describeCall = stub.calls.last;
+      expect(describeCall['kind'], 'command.run');
+      expect(describeCall['idempotencyKey'], isA<String>());
+      final describeInput = describeCall['input']! as Map<Object?, Object?>;
+      expect(describeInput['sessionId'], 'sess-1');
+      expect(describeInput['timeoutMs'], 15000);
+      final describeCommand = CockpitCommand.fromJson(
+        Map<String, Object?>.from(
+          describeInput['command']! as Map<Object?, Object?>,
+        ),
+      );
+      expect(describeCommand.commandType, CockpitCommandType.describeApp);
+
+      await tools['dev_network_read']!.call(const <String, Object?>{
+        'workspaceId': 'ws-1',
+        'sessionId': 'sess-1',
+        'onlyFailures': true,
+        'statusCodeAtLeast': 400,
+        'maxEntries': 20,
+      });
+      expect(stub.calls.last['kind'], 'network.read');
+      expect(stub.calls.last['input'], const <String, Object?>{
+        'sessionId': 'sess-1',
+        'onlyFailures': true,
+        'statusCodeAtLeast': 400,
+        'maxEntries': 20,
+      });
+
+      await tools['dev_errors_read']!.call(const <String, Object?>{
+        'workspaceId': 'ws-1',
+        'sessionId': 'sess-1',
+        'maxErrors': 10,
+      });
+      expect(stub.calls.last['kind'], 'errors.read');
+      expect(stub.calls.last['input'], const <String, Object?>{
+        'sessionId': 'sess-1',
+        'maxErrors': 10,
+      });
+
+      await tools['dev_logs_read']!.call(const <String, Object?>{
+        'workspaceId': 'ws-1',
+        'sessionId': 'sess-1',
+        'maxLines': 50,
+      });
+      expect(stub.calls.last['kind'], 'logs.read');
+      expect(stub.calls.last['input'], const <String, Object?>{
+        'sessionId': 'sess-1',
+        'maxLines': 50,
+      });
+
+      await tools['dev_command']!.call(const <String, Object?>{
+        'workspaceId': 'ws-1',
+        'sessionId': 'sess-1',
+        'idempotencyKey': 'idem-tap-1',
+        'command': <String, Object?>{
+          'commandId': 'cmd-1',
+          'commandType': 'tap',
+        },
+        'profile': 'minimal',
+      });
+      expect(stub.calls.last['kind'], 'command.run');
+      expect(stub.calls.last['idempotencyKey'], 'idem-tap-1');
+      expect(stub.calls.last['input'], const <String, Object?>{
+        'sessionId': 'sess-1',
+        'command': <String, Object?>{
+          'commandId': 'cmd-1',
+          'commandType': 'tap',
+        },
+        'profile': 'minimal',
+      });
+
+      await expectLater(
+        tools['dev_inspect']!.call(const <String, Object?>{
+          'workspaceId': 'ws-1',
+          'sessionId': 'sess-1',
+          'unexpected': true,
+        }),
+        throwsA(
+          isA<CockpitMcpError>().having((error) => error.code, 'code', -32602),
+        ),
+      );
+      await expectLater(
+        tools['dev_command']!.call(const <String, Object?>{
+          'workspaceId': 'ws-1',
+          'sessionId': 'sess-1',
+          'command': <String, Object?>{'commandId': 'c1', 'commandType': 'tap'},
+        }),
+        throwsA(
+          isA<CockpitMcpError>().having((error) => error.code, 'code', -32602),
+        ),
+      );
+      await expectLater(
+        tools['dev_logs_read']!.call(const <String, Object?>{
+          'workspaceId': 'ws-1',
+          'sessionId': 'sess-1',
+          'timeoutMs': 0,
+        }),
+        throwsA(
+          isA<CockpitMcpError>().having((error) => error.code, 'code', -32602),
+        ),
+      );
+    },
+  );
+}
+
+final class _DevSupervisorStub {
+  _DevSupervisorStub._(this.home, this._server, this.client);
+
+  final Directory home;
+  final HttpServer _server;
+  final CockpitSupervisorApiClient client;
+  final List<Map<String, Object?>> calls = <Map<String, Object?>>[];
+
+  static Future<_DevSupervisorStub> create() async {
+    final created = await Directory.systemTemp.createTemp('cockpit-mcp-dev-');
+    final home = Directory(p.normalize(await created.resolveSymbolicLinks()));
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final now = DateTime.now().toUtc();
+    late final _DevSupervisorStub stub;
+    server.listen((request) async {
+      final path = request.uri.path;
+      final response = request.response;
+      if (path == '/_cockpit/health' || path == '/api/v2/server') {
+        _writeJson(
+          response,
+          HttpStatus.ok,
+          CockpitServerInfo(
+            instanceId: 'mcp-dev-stub',
+            apiVersion: CockpitApiVersion(major: 2, minor: 0),
+            engineVersion: cockpitVersion,
+            startedAt: now,
+          ).toJson(),
+        );
+        return;
+      }
+      if (path == '/api/v2/workspaces/ws-1/operations' &&
+          request.method == 'GET') {
+        final descriptors = CockpitSupervisorOperationCatalog.allOperations
+            .map((descriptor) => descriptor.toJson())
+            .toList(growable: false);
+        _writeJson(response, HttpStatus.ok, <String, Object?>{
+          'items': descriptors,
+          'totalCount': descriptors.length,
+        });
+        return;
+      }
+      if (path == '/api/v2/workspaces/ws-1/operations' &&
+          request.method == 'POST') {
+        final payload = Map<String, Object?>.from(
+          jsonDecode(await utf8.decoder.bind(request).join())
+              as Map<Object?, Object?>,
+        );
+        stub.calls.add(payload);
+        _writeJson(
+          response,
+          HttpStatus.ok,
+          CockpitOperationResult(
+            operationId: 'op-${stub.calls.length}',
+            kind: payload['kind']! as String,
+            workspaceId: 'ws-1',
+            lifecycle: CockpitOperationLifecycle.completed,
+            outcome: CockpitOperationOutcome.succeeded,
+            submittedAt: now,
+            startedAt: now,
+            finishedAt: now,
+            output: <String, Object?>{'ok': true},
+          ).toJson(),
+        );
+        return;
+      }
+      _writeJson(response, HttpStatus.notFound, const <String, Object?>{});
+    });
+
+    final paths = CockpitHomePaths(home.path);
+    final identity = await const CockpitSystemProcessIdentityProbe()
+        .readStartIdentity(pid);
+    await CockpitDaemonDiscoveryStore(
+      paths: paths,
+      permissionHardener: const CockpitPosixPermissionHardener(),
+      directorySyncer: const _NoopDirectorySyncer(),
+    ).write(
+      CockpitDaemonDiscovery(
+        instanceId: 'mcp-dev-stub',
+        processId: pid,
+        processStartIdentity: identity!,
+        endpoint: Uri.parse('http://127.0.0.1:${server.port}'),
+        bearerToken: 'mcp-dev-stub-wire-token-0123456789abcdef',
+        apiMajor: 2,
+        apiMinor: 0,
+        engineVersion: cockpitVersion,
+        startedAt: now,
+        authorizationMode: CockpitAuthorizationMode.yolo,
+      ),
+    );
+    final client = CockpitSupervisorApiClient(
+      lifecycle: CockpitDaemonLifecycleClient(
+        paths: paths,
+        executable: 'dart',
+        daemonArguments: const <String>[],
+        restartArguments: const <String>[],
+        permissionHardener: const CockpitPosixPermissionHardener(),
+        directorySyncer: const _NoopDirectorySyncer(),
+        requiredEngineVersion: cockpitVersion,
+      ),
+    );
+    stub = _DevSupervisorStub._(home, server, client);
+    return stub;
+  }
+
+  Future<void> dispose() async {
+    await _server.close(force: true);
+    if (await home.exists()) await home.delete(recursive: true);
+  }
+
+  static void _writeJson(HttpResponse response, int status, Object body) {
+    response.statusCode = status;
+    response.headers.contentType = ContentType.json;
+    response.write(jsonEncode(body));
+    response.close();
+  }
+}
+
+final class _NoopDirectorySyncer implements CockpitDirectorySyncer {
+  const _NoopDirectorySyncer();
+
+  @override
+  Future<void> sync(String directoryPath) async {}
+}

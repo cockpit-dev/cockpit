@@ -70,6 +70,17 @@ final class CockpitSupervisorWorkerPortBridge {
     return owner;
   }
 
+  void clearGrant(String grantId) {
+    workerId(grantId, r'$.grantId');
+    _expectedOwners.remove(grantId);
+    _handoffTokens.remove(grantId);
+  }
+
+  void clearAll() {
+    _expectedOwners.clear();
+    _handoffTokens.clear();
+  }
+
   Future<void> _bind(String grantId, CockpitPortBindRequest request) async {
     final output = await _operation(
       kind: 'worker.port.bind',

@@ -294,6 +294,29 @@ void main() {
     expect(connection.terminationForce, isFalse);
     expect(connection.isClosed, isTrue);
   });
+
+  test('invokes onWorkerExit on abnormal exit before restarting', () async {
+    final exits = <({CockpitWorkspaceWorkerKey key, int exitCode})>[];
+    final launcher = _FakeLauncher();
+    final pool = CockpitWorkerPool(
+      launcher: launcher,
+      onWorkerExit: (key, exitCode) =>
+          exits.add((key: key, exitCode: exitCode)),
+      heartbeatInterval: const Duration(seconds: 30),
+      initialRestartBackoff: const Duration(milliseconds: 1),
+      maximumRestartBackoff: const Duration(milliseconds: 1),
+    );
+    final spec = _spec('workspaceA');
+    addTearDown(() => pool.close(grace: const Duration(milliseconds: 50)));
+    final first = await pool.connectionFor(spec) as _FakeConnection;
+
+    first.exit(42);
+    await launcher.waitForLaunchCount('workspaceA', 2);
+
+    expect(exits, <({CockpitWorkspaceWorkerKey key, int exitCode})>[
+      (key: spec.key, exitCode: 42),
+    ]);
+  });
 }
 
 CockpitWorkspaceWorkerSpec _spec(

@@ -93,7 +93,7 @@ void main() {
         pidLivenessChecker: runtime.isRunning,
         tempFileFactory: (basename) async =>
             File(p.join(tempDir.path, basename)),
-        processRunner: _ffprobeUnavailable,
+        processRunner: runtime.runProcess,
         stopTimeout: const Duration(milliseconds: 200),
         finalizationPollInterval: const Duration(milliseconds: 10),
       );
@@ -214,7 +214,7 @@ void main() {
 {"format":{"duration":"0.067"},"streams":[{"codec_type":"video","nb_frames":"1"}]}
 ''', '');
         }
-        throw ProcessException(executable, arguments, 'unexpected command');
+        return runtime.runProcess(executable, arguments);
       },
       finalizationPollInterval: const Duration(milliseconds: 10),
     );
@@ -272,7 +272,7 @@ void main() {
 {"format":{"duration":"1.500"},"streams":[{"codec_type":"video","nb_frames":"30"}]}
 ''', '');
           }
-          throw ProcessException(executable, arguments, 'unexpected command');
+          return runtime.runProcess(executable, arguments);
         },
         stopTimeout: const Duration(milliseconds: 300),
         finalizationPollInterval: const Duration(milliseconds: 10),
@@ -324,7 +324,7 @@ void main() {
       pidSignalSender: runtime.sendSignal,
       pidLivenessChecker: runtime.isRunning,
       tempFileFactory: (basename) async => File(p.join(tempDir.path, basename)),
-      processRunner: _ffprobeUnavailable,
+      processRunner: runtime.runProcess,
       stopTimeout: const Duration(milliseconds: 300),
       finalizationPollInterval: const Duration(milliseconds: 10),
     );
@@ -375,7 +375,7 @@ void main() {
       pidSignalSender: runtime.sendSignal,
       pidLivenessChecker: runtime.isRunning,
       tempFileFactory: (basename) async => File(p.join(tempDir.path, basename)),
-      processRunner: _ffprobeUnavailable,
+      processRunner: runtime.runProcess,
       stopTimeout: const Duration(milliseconds: 60),
       finalizationPollInterval: const Duration(milliseconds: 10),
     );
@@ -426,7 +426,7 @@ void main() {
           pidLivenessChecker: runtime.isRunning,
           tempFileFactory: (basename) async =>
               File(p.join(tempDir.path, basename)),
-          processRunner: _ffprobeUnavailable,
+          processRunner: runtime.runProcess,
           startupTimeout: const Duration(seconds: 1),
           stopTimeout: const Duration(seconds: 2),
           finalizationPollInterval: const Duration(milliseconds: 10),
@@ -456,6 +456,267 @@ void main() {
       );
     },
   );
+
+  test(
+    'simctl adapter cleans up process, streams, and temp dir when session persistence fails',
+    () async {
+      const deviceId = 'simulator-persist-failure';
+      final sessionPath = _persistedSessionFile(deviceId).path;
+      await _deletePersistedSession(deviceId);
+      final blockingDir = Directory(sessionPath)..createSync(recursive: true);
+      addTearDown(() async {
+        if (blockingDir.existsSync()) {
+          await blockingDir.delete(recursive: true);
+        }
+      });
+
+      final ownedTempDir = await Directory.systemTemp.createTemp(
+        cockpitRecordingTempDirPrefix,
+      );
+      addTearDown(() async {
+        if (ownedTempDir.existsSync()) {
+          await ownedTempDir.delete(recursive: true);
+        }
+      });
+
+      final runtime = _FakeSimctlRuntime(
+        pid: 4501,
+        startupLine: 'Recording started',
+      );
+      late File outputFile;
+
+      final adapter = CockpitSimctlRecordingAdapter(
+        deviceId: deviceId,
+        processStarter: runtime.start,
+        pidSignalSender: runtime.sendSignal,
+        pidLivenessChecker: runtime.isRunning,
+        tempFileFactory: (basename) async {
+          outputFile = File(p.join(ownedTempDir.path, basename));
+          outputFile.writeAsStringSync('partial-video');
+          return outputFile;
+        },
+        processRunner: runtime.runProcess,
+        startupTimeout: const Duration(seconds: 1),
+        stopTimeout: const Duration(milliseconds: 200),
+        finalizationPollInterval: const Duration(milliseconds: 10),
+      );
+
+      await expectLater(
+        adapter.startRecording(
+          const CockpitRecordingRequest(
+            purpose: CockpitRecordingPurpose.acceptance,
+            name: 'host-simctl-persist-fail',
+            attachToStep: true,
+          ),
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+
+      expect(runtime.receivedSignals, contains(ProcessSignal.sigkill));
+      expect(runtime.stdoutCanceled, isTrue);
+      expect(runtime.stderrCanceled, isTrue);
+      expect(outputFile.existsSync(), isFalse);
+      expect(ownedTempDir.existsSync(), isFalse);
+    },
+  );
+
+  test(
+    'simctl adapter never signals an unrelated live process on PID reuse',
+    () async {
+      const deviceId = 'simulator-pid-reuse';
+      const reusedPid = 4601;
+      await _deletePersistedSession(deviceId);
+      addTearDown(() => _deletePersistedSession(deviceId));
+
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit_simctl_recording_pid_reuse',
+      );
+      addTearDown(() async {
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final outputPath = p.join(tempDir.path, 'reused.mp4');
+      await _writePersistedSession(
+        deviceId: deviceId,
+        pid: reusedPid,
+        outputFilePath: outputPath,
+      );
+
+      final runtime = _FakeSimctlRuntime(
+        pid: reusedPid,
+        startupLine: 'Recording started',
+        commandOverride: '/usr/bin/sleep 60',
+      );
+
+      expect(
+        await cockpitHasLiveSimctlRecordingSession(
+          deviceId,
+          pidLivenessChecker: runtime.isRunning,
+          processRunner: runtime.runProcess,
+        ),
+        isFalse,
+      );
+      expect(cockpitHasActiveSimctlRecordingSession(deviceId), isFalse);
+
+      await _writePersistedSession(
+        deviceId: deviceId,
+        pid: reusedPid,
+        outputFilePath: outputPath,
+      );
+      final adapter = CockpitSimctlRecordingAdapter(
+        deviceId: deviceId,
+        processStarter: runtime.start,
+        pidSignalSender: runtime.sendSignal,
+        pidLivenessChecker: runtime.isRunning,
+        tempFileFactory: (basename) async =>
+            File(p.join(tempDir.path, basename)),
+        processRunner: runtime.runProcess,
+        stopTimeout: const Duration(milliseconds: 80),
+        finalizationPollInterval: const Duration(milliseconds: 10),
+      );
+
+      final result = await adapter.stopRecording();
+      expect(result.state, CockpitRecordingState.failed);
+      expect(runtime.receivedSignals, isEmpty);
+      expect(runtime.receivedSignalsByPid, isEmpty);
+      expect(cockpitHasActiveSimctlRecordingSession(deviceId), isFalse);
+
+      await _writePersistedSession(
+        deviceId: deviceId,
+        pid: reusedPid,
+        outputFilePath: outputPath,
+      );
+      final session = await adapter.startRecording(
+        const CockpitRecordingRequest(
+          purpose: CockpitRecordingPurpose.acceptance,
+          name: 'host-simctl-after-reused-pid',
+          attachToStep: true,
+        ),
+      );
+      expect(session.state, CockpitRecordingState.recording);
+      expect(runtime.receivedSignals, isEmpty);
+    },
+  );
+
+  test(
+    'simctl adapter does not SIGKILL an unrelated PID on stop TimeoutException',
+    () async {
+      const deviceId = 'simulator-timeout-pid-reuse';
+      const reusedPid = 4602;
+      await _deletePersistedSession(deviceId);
+      addTearDown(() => _deletePersistedSession(deviceId));
+
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit_simctl_recording_timeout_pid_reuse',
+      );
+      addTearDown(() async {
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final outputPath = p.join(tempDir.path, 'reused-timeout.mp4');
+      File(outputPath).writeAsStringSync('stale-output');
+      await _writePersistedSession(
+        deviceId: deviceId,
+        pid: reusedPid,
+        outputFilePath: outputPath,
+      );
+
+      final runtime = _FakeSimctlRuntime(
+        pid: reusedPid,
+        commandOverride: '/usr/bin/vim /tmp/notes.txt',
+      );
+
+      final adapter = CockpitSimctlRecordingAdapter(
+        deviceId: deviceId,
+        processStarter: runtime.start,
+        pidSignalSender: runtime.sendSignal,
+        pidLivenessChecker: runtime.isRunning,
+        tempFileFactory: (basename) async =>
+            File(p.join(tempDir.path, basename)),
+        processRunner: (executable, arguments) async {
+          if (executable == 'ffprobe') {
+            throw TimeoutException('ffprobe timed out');
+          }
+          return runtime.runProcess(executable, arguments);
+        },
+        stopTimeout: const Duration(milliseconds: 80),
+        finalizationPollInterval: const Duration(milliseconds: 10),
+      );
+
+      final result = await adapter.stopRecording();
+      expect(result.state, CockpitRecordingState.failed);
+      expect(runtime.receivedSignals, isEmpty);
+      expect(runtime.receivedSignalsByPid, isEmpty);
+    },
+  );
+
+  test(
+    'simctl live session check returns true and stopRecording signals matching process',
+    () async {
+      const deviceId = 'simulator-verified-live';
+      const recorderPid = 4603;
+      await _deletePersistedSession(deviceId);
+      addTearDown(() => _deletePersistedSession(deviceId));
+
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit_simctl_recording_verified_live',
+      );
+      addTearDown(() async {
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final runtime = _FakeSimctlRuntime(
+        pid: recorderPid,
+        startupLine: 'Recording started',
+        onStop: (outputPath) async {
+          File(outputPath).writeAsStringSync('verified-simctl-video');
+        },
+      );
+
+      final adapter = CockpitSimctlRecordingAdapter(
+        deviceId: deviceId,
+        processStarter: runtime.start,
+        pidSignalSender: runtime.sendSignal,
+        pidLivenessChecker: runtime.isRunning,
+        tempFileFactory: (basename) async =>
+            File(p.join(tempDir.path, basename)),
+        processRunner: runtime.runProcess,
+        stopTimeout: const Duration(milliseconds: 300),
+        finalizationPollInterval: const Duration(milliseconds: 10),
+      );
+
+      await adapter.startRecording(
+        const CockpitRecordingRequest(
+          purpose: CockpitRecordingPurpose.acceptance,
+          name: 'host-simctl-verified-live',
+          attachToStep: true,
+        ),
+      );
+
+      expect(
+        await cockpitHasLiveSimctlRecordingSession(
+          deviceId,
+          pidLivenessChecker: runtime.isRunning,
+          processRunner: runtime.runProcess,
+        ),
+        isTrue,
+      );
+
+      final result = await adapter.stopRecording();
+      expect(
+        result.state,
+        CockpitRecordingState.completed,
+        reason: result.failureReason,
+      );
+      expect(runtime.receivedSignals, contains(ProcessSignal.sigint));
+    },
+  );
 }
 
 Future<ProcessResult> _ffprobeUnavailable(
@@ -468,19 +729,44 @@ Future<ProcessResult> _ffprobeUnavailable(
   throw ProcessException(executable, arguments, 'unexpected command');
 }
 
-Future<void> _deletePersistedSession(String deviceId) async {
+File _persistedSessionFile(String deviceId) {
   final sanitizedDeviceId = deviceId.replaceAll(
     RegExp(r'[^A-Za-z0-9._-]+'),
     '_',
   );
-  final file = File(
+  return File(
     '${Directory.systemTemp.path}${Platform.pathSeparator}'
     'flutter_cockpit_recording_sessions${Platform.pathSeparator}'
     'simctl_$sanitizedDeviceId.json',
   );
+}
+
+Future<void> _deletePersistedSession(String deviceId) async {
+  final file = _persistedSessionFile(deviceId);
   if (file.existsSync()) {
     await file.delete();
   }
+}
+
+Future<void> _writePersistedSession({
+  required String deviceId,
+  required int pid,
+  required String outputFilePath,
+}) async {
+  final file = _persistedSessionFile(deviceId);
+  await file.parent.create(recursive: true);
+  await file.writeAsString(
+    jsonEncode(<String, Object?>{
+      'pid': pid,
+      'request': const CockpitRecordingRequest(
+        purpose: CockpitRecordingPurpose.acceptance,
+        name: 'persisted-recording',
+        attachToStep: true,
+      ).toJson(),
+      'outputFilePath': outputFilePath,
+      'startedAt': DateTime.now().toUtc().toIso8601String(),
+    }),
+  );
 }
 
 final class _FakeSimctlRuntime {
@@ -493,6 +779,7 @@ final class _FakeSimctlRuntime {
     this.ignoreSigint = false,
     this.parentStopsBeforeChild = false,
     this.lingerAfterOutput = false,
+    this.commandOverride,
   }) : _process = _FakeSimctlProcess(pid: pid, startupLine: startupLine);
 
   final int pid;
@@ -503,6 +790,7 @@ final class _FakeSimctlRuntime {
   final bool ignoreSigint;
   final bool parentStopsBeforeChild;
   final bool lingerAfterOutput;
+  final String? commandOverride;
   final _FakeSimctlProcess _process;
   final List<ProcessSignal> receivedSignals = <ProcessSignal>[];
   final Map<int, List<ProcessSignal>> receivedSignalsByPid =
@@ -511,6 +799,9 @@ final class _FakeSimctlRuntime {
   bool _childRunning = true;
   List<String> lastArguments = const <String>[];
   String? _outputPath;
+
+  bool get stdoutCanceled => _process.stdoutCanceled;
+  bool get stderrCanceled => _process.stderrCanceled;
 
   Future<Process> start(String executable, List<String> arguments) async {
     lastArguments = List<String>.of(arguments);
@@ -588,9 +879,10 @@ final class _FakeSimctlRuntime {
     final outputPath = _outputPath;
     final buffer = StringBuffer()..writeln('  PID  PPID COMMAND');
     if (_running) {
-      buffer.writeln(
-        '$pid     1 xcrun simctl io simulator-wrapper recordVideo --force ${outputPath ?? ''}',
-      );
+      final command =
+          commandOverride ??
+          'xcrun simctl io simulator-wrapper recordVideo --force ${outputPath ?? ''}';
+      buffer.writeln('$pid     1 $command');
     }
     final childPid = this.childPid;
     if (childPid != null && _childRunning) {
@@ -613,6 +905,16 @@ final class _FakeSimctlRuntime {
 
 final class _FakeSimctlProcess implements Process {
   _FakeSimctlProcess({required this.pid, this.startupLine}) {
+    _stdoutController = StreamController<List<int>>(
+      onCancel: () {
+        stdoutCanceled = true;
+      },
+    );
+    _stderrController = StreamController<List<int>>(
+      onCancel: () {
+        stderrCanceled = true;
+      },
+    );
     if (startupLine != null) {
       scheduleMicrotask(() {
         if (!_stderrController.isClosed) {
@@ -626,10 +928,10 @@ final class _FakeSimctlProcess implements Process {
   final int pid;
 
   final String? startupLine;
-  final StreamController<List<int>> _stdoutController =
-      StreamController<List<int>>();
-  final StreamController<List<int>> _stderrController =
-      StreamController<List<int>>();
+  bool stdoutCanceled = false;
+  bool stderrCanceled = false;
+  late final StreamController<List<int>> _stdoutController;
+  late final StreamController<List<int>> _stderrController;
   final StreamController<List<int>> _stdinController =
       StreamController<List<int>>();
   final Completer<int> _exitCodeCompleter = Completer<int>();

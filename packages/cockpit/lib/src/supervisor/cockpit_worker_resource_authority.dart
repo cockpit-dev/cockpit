@@ -6,6 +6,7 @@ import '../foundation/cockpit_ids.dart';
 import '../worker/cockpit_worker_resource_grant.dart';
 import '../worker/cockpit_worker_value_reader.dart';
 import 'cockpit_lease_registry.dart';
+import 'cockpit_lease_support.dart';
 import 'cockpit_safe_port_allocator.dart';
 import 'cockpit_supervisor_worker_port_bridge.dart';
 
@@ -164,7 +165,20 @@ final class CockpitLeaseWorkerResourceAuthority
       port: reservation?.port,
       handoffToken: reservation?.handoffToken,
     );
-    _grants[grantId] = _AuthorityGrant(grant, reservation);
+    Future<void> Function()? localCleanup;
+    if (reservation == null) {
+      Future<void> cleanup() async {
+        _evictGrant(grantId, expectedLeaseId: lease.leaseId);
+      }
+
+      localCleanup = cleanup;
+      _leases.registerLocalCleanup(lease.leaseId, cleanup);
+    }
+    _grants[grantId] = _AuthorityGrant(
+      grant,
+      reservation,
+      localCleanup: localCleanup,
+    );
     return <String, Object?>{'grant': grant.toJson()};
   }
 
@@ -172,10 +186,18 @@ final class CockpitLeaseWorkerResourceAuthority
     CockpitOperationInvocation invocation,
   ) async {
     final active = _grant(invocation.input);
-    final lease = await _leases.heartbeat(
-      active.grant.leaseId,
-      holderId: active.grant.holderId,
-    );
+    final CockpitLeaseResource lease;
+    try {
+      lease = await _leases.heartbeat(
+        active.grant.leaseId,
+        holderId: active.grant.holderId,
+      );
+    } on CockpitLeaseException catch (error) {
+      if (error.code == 'leaseNotActive') {
+        _evictGrant(active.grant.grantId, expected: active);
+      }
+      rethrow;
+    }
     final refreshed = CockpitWorkerResourceGrant(
       grantId: active.grant.grantId,
       leaseId: lease.leaseId,
@@ -187,7 +209,7 @@ final class CockpitLeaseWorkerResourceAuthority
       port: active.grant.port,
       handoffToken: active.grant.handoffToken,
     );
-    _grants[refreshed.grantId] = _AuthorityGrant(refreshed, active.reservation);
+    _grants[refreshed.grantId] = active.withGrant(refreshed);
     return <String, Object?>{'grant': refreshed.toJson()};
   }
 
@@ -213,22 +235,33 @@ final class CockpitLeaseWorkerResourceAuthority
     if (sessionId != active.grant.holderId) {
       throw const FormatException('Port handoff session owner is invalid.');
     }
-    final expectedOwner = _portBridge.expectedOwnerFor(
-      grantId,
-      sessionId: sessionId,
-    );
     final remaining = invocation.deadline?.difference(_utcNow());
     if (remaining == null || remaining <= Duration.zero) {
       throw const FormatException('Port handoff deadline has expired.');
     }
+    final expectedOwner = _portBridge.expectedOwnerFor(
+      grantId,
+      sessionId: sessionId,
+    );
     const maximum = Duration(milliseconds: cockpitMaximumLeaseTtlMs);
     final timeout = remaining > maximum ? maximum : remaining;
-    final verified = await reservation.handoff(
-      binder: _portBridge.binderFor(grantId),
-      ownerProbe: _portBridge.ownerProbeFor(grantId),
-      expectedOwner: expectedOwner,
-      timeout: timeout,
-    );
+    final CockpitVerifiedPortLease verified;
+    try {
+      verified = await reservation.handoff(
+        binder: _portBridge.binderFor(grantId),
+        ownerProbe: _portBridge.ownerProbeFor(grantId),
+        expectedOwner: expectedOwner,
+        timeout: timeout,
+      );
+    } on Object {
+      if (reservation.state == CockpitPortReservationState.quarantined ||
+          reservation.state == CockpitPortReservationState.released) {
+        _evictGrant(grantId, expected: active);
+      } else if (reservation.state == CockpitPortReservationState.reserved) {
+        _portBridge.clearGrant(grantId);
+      }
+      rethrow;
+    }
     final lease = verified.lease;
     final refreshed = CockpitWorkerResourceGrant(
       grantId: active.grant.grantId,
@@ -241,8 +274,49 @@ final class CockpitLeaseWorkerResourceAuthority
       port: active.grant.port,
       handoffToken: active.grant.handoffToken,
     );
-    _grants[grantId] = _AuthorityGrant(refreshed, reservation);
+    _grants[grantId] = active.withGrant(refreshed);
     return <String, Object?>{'verified': true, 'grant': refreshed.toJson()};
+  }
+
+  Future<void> releaseGrant(String grantId, {bool cancel = true}) async {
+    workerId(grantId, r'$.grantId');
+    await _runRelease(grantId, cancel: cancel);
+  }
+
+  Future<void> releaseHolder(String holderId, {bool cancel = true}) async {
+    workerId(holderId, r'$.holderId');
+    final grantIds = _grants.entries
+        .where((entry) => entry.value.grant.holderId == holderId)
+        .map((entry) => entry.key)
+        .toList(growable: false);
+    await _releaseGrantIds(grantIds, cancel: cancel);
+  }
+
+  Future<void> releaseAll({bool cancel = true}) async {
+    final grantIds = _grants.keys.toList(growable: false);
+    await _releaseGrantIds(grantIds, cancel: cancel);
+    if (_grants.isEmpty) {
+      _portBridge.clearAll();
+    }
+  }
+
+  Future<void> _releaseGrantIds(
+    List<String> grantIds, {
+    required bool cancel,
+  }) async {
+    Object? firstError;
+    StackTrace? firstStackTrace;
+    for (final grantId in grantIds) {
+      try {
+        await _runRelease(grantId, cancel: cancel);
+      } on Object catch (error, stackTrace) {
+        firstError ??= error;
+        firstStackTrace ??= stackTrace;
+      }
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstStackTrace!);
+    }
   }
 
   Future<Map<String, Object?>> _release(
@@ -257,6 +331,13 @@ final class CockpitLeaseWorkerResourceAuthority
     );
     final grantId = workerId(input['grantId'], r'$.input.grantId');
     final cancel = workerBoolean(input['cancel'], r'$.input.cancel');
+    return _runRelease(grantId, cancel: cancel);
+  }
+
+  Future<Map<String, Object?>> _runRelease(
+    String grantId, {
+    required bool cancel,
+  }) {
     final inFlight = _releaseOperations[grantId];
     if (inFlight != null) return inFlight;
     late final Future<Map<String, Object?>> operation;
@@ -275,31 +356,56 @@ final class CockpitLeaseWorkerResourceAuthority
   }) async {
     final active = _grants[grantId];
     if (active == null) {
+      _portBridge.clearGrant(grantId);
       return <String, Object?>{'released': true, 'alreadyTerminal': true};
     }
-    if (active.reservation != null) {
-      final reservation = active.reservation!;
-      if (!cancel &&
-          reservation.state == CockpitPortReservationState.handedOff) {
-        await reservation.relinquish();
+    try {
+      if (active.reservation != null) {
+        final reservation = active.reservation!;
+        if (!cancel &&
+            reservation.state == CockpitPortReservationState.handedOff) {
+          await reservation.relinquish();
+        } else {
+          await reservation.release();
+        }
+      } else if (cancel) {
+        await _leases.cancel(
+          active.grant.leaseId,
+          holderId: active.grant.holderId,
+        );
       } else {
-        await reservation.release();
+        await _leases.release(
+          active.grant.leaseId,
+          holderId: active.grant.holderId,
+        );
       }
-    } else if (cancel) {
-      await _leases.cancel(
-        active.grant.leaseId,
-        holderId: active.grant.holderId,
-      );
-    } else {
-      await _leases.release(
-        active.grant.leaseId,
-        holderId: active.grant.holderId,
-      );
+    } on CockpitLeaseException catch (error) {
+      if (error.code == 'leaseNotFound' ||
+          error.code == 'leaseHolderMismatch') {
+        _evictGrant(grantId, expected: active);
+      }
+      rethrow;
     }
-    if (identical(_grants[grantId], active)) {
+    _evictGrant(grantId, expected: active);
+    return <String, Object?>{'released': true, 'alreadyTerminal': false};
+  }
+
+  void _evictGrant(
+    String grantId, {
+    _AuthorityGrant? expected,
+    String? expectedLeaseId,
+  }) {
+    final current = _grants[grantId];
+    if (current != null &&
+        (expected == null || identical(current, expected)) &&
+        (expectedLeaseId == null || current.grant.leaseId == expectedLeaseId)) {
+      final cleanup = current.localCleanup;
+      if (cleanup != null) {
+        _leases.unregisterLocalCleanup(current.grant.leaseId, cleanup);
+      }
       _grants.remove(grantId);
     }
-    return <String, Object?>{'released': true, 'alreadyTerminal': false};
+    _portBridge.clearGrant(grantId);
   }
 
   _AuthorityGrant _grant(Map<String, Object?> input) {
@@ -341,8 +447,12 @@ final class CockpitLeaseWorkerResourceAuthority
 }
 
 final class _AuthorityGrant {
-  const _AuthorityGrant(this.grant, this.reservation);
+  const _AuthorityGrant(this.grant, this.reservation, {this.localCleanup});
 
   final CockpitWorkerResourceGrant grant;
   final CockpitPortReservation? reservation;
+  final Future<void> Function()? localCleanup;
+
+  _AuthorityGrant withGrant(CockpitWorkerResourceGrant next) =>
+      _AuthorityGrant(next, reservation, localCleanup: localCleanup);
 }

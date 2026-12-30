@@ -101,12 +101,16 @@ final class CockpitSupervisorRuntime
     CockpitHttpClient? httpClient,
     required this.runAdmissions,
     required Map<String, CockpitSupervisorRunProjection> projections,
+    required StreamController<String> runChanges,
+    required List<StreamSubscription<String>> projectionSubscriptions,
   }) : _listLaunchTargets = listLaunchTargets,
        _systemControl = systemControl,
        _createProject = createProject,
        _packageSearch = packageSearch,
        _httpClient = httpClient,
-       _projections = projections;
+       _projections = projections,
+       _runChanges = runChanges,
+       _projectionSubscriptions = projectionSubscriptions;
 
   final CockpitSupervisorResourceRegistry resources;
   final CockpitWorkerPool workerPool;
@@ -120,6 +124,8 @@ final class CockpitSupervisorRuntime
   final CockpitHttpClient? _httpClient;
   final CockpitSupervisorRunAdmissionStore runAdmissions;
   final Map<String, CockpitSupervisorRunProjection> _projections;
+  final StreamController<String> _runChanges;
+  final List<StreamSubscription<String>> _projectionSubscriptions;
   final Map<String, Future<void>> _workerInitialization = {};
   final Map<String, _ActiveRun> _activeRuns = {};
   static const int _validatedRunOwnerLimit = 1024;
@@ -154,6 +160,8 @@ final class CockpitSupervisorRuntime
       directorySyncer: syncer,
     );
     final projections = <String, CockpitSupervisorRunProjection>{};
+    final runChanges = StreamController<String>.broadcast();
+    final projectionSubscriptions = <StreamSubscription<String>>[];
     final ports = resources.createPortAllocator();
     late final CockpitLocalWorkerLauncher launcher;
     launcher = CockpitLocalWorkerLauncher(
@@ -166,9 +174,10 @@ final class CockpitSupervisorRuntime
       permissionHardener: hardener,
       directorySyncer: syncer,
       logger: logger,
-      eventExchangeFactory: (spec) => projections.putIfAbsent(
-        spec.key.workspaceId,
-        () => CockpitSupervisorRunProjection(
+      eventExchangeFactory: (spec) {
+        final existing = projections[spec.key.workspaceId];
+        if (existing != null) return existing;
+        final projection = CockpitSupervisorRunProjection(
           workspaceId: spec.key.workspaceId,
           stateRoot: spec.stateRoot,
           permissionHardener: hardener,
@@ -184,8 +193,15 @@ final class CockpitSupervisorRuntime
                     projectId: projectId,
                     caseId: caseId,
                   ),
-        ),
-      ),
+        );
+        projections[spec.key.workspaceId] = projection;
+        if (!runChanges.isClosed) {
+          projectionSubscriptions.add(
+            projection.changes.listen(runChanges.add),
+          );
+        }
+        return projection;
+      },
       resourceAuthorityFactory: (spec, bridge) =>
           CockpitLeaseWorkerResourceAuthority(
             workspaceId: spec.key.workspaceId,
@@ -218,8 +234,13 @@ final class CockpitSupervisorRuntime
       httpClient: httpClient,
       runAdmissions: runAdmissions,
       projections: projections,
+      runChanges: runChanges,
+      projectionSubscriptions: projectionSubscriptions,
     );
   }
+
+  Stream<void> runChanges(String runId) =>
+      _runChanges.stream.where((id) => id == runId);
 
   CockpitServerInfo serverInfo({
     required String instanceId,
@@ -1492,6 +1513,13 @@ final class CockpitSupervisorRuntime
     } on Object {
       // Shutdown continues so supervisor teardown cannot be blocked by HTTP close.
     }
+    for (final subscription in _projectionSubscriptions) {
+      await subscription.cancel();
+    }
+    _projectionSubscriptions.clear();
+    if (!_runChanges.isClosed) {
+      await _runChanges.close();
+    }
   }
 
   Future<CockpitWorkspaceWorkerSpec> _workerSpec(String workspaceId) async {
@@ -1544,27 +1572,32 @@ final class CockpitSupervisorRuntime
     return workspace;
   }
 
-  CockpitSupervisorRunProjection _projection(String workspaceId) =>
-      _projections.putIfAbsent(
-        workspaceId,
-        () => CockpitSupervisorRunProjection(
-          workspaceId: workspaceId,
-          stateRoot: _workspaceStateRoot(workspaceId),
-          permissionHardener: permissionHardener,
-          directorySyncer: directorySyncer,
-          retentionIndex: CockpitScopedSupervisorRunRetentionIndex(
-            resources.identity.references,
-          ),
-          admissionValidator:
-              ({required runId, required projectId, required caseId}) =>
-                  runAdmissions.validateOwner(
-                    workspaceId: workspaceId,
-                    runId: runId,
-                    projectId: projectId,
-                    caseId: caseId,
-                  ),
-        ),
-      );
+  CockpitSupervisorRunProjection _projection(String workspaceId) {
+    final existing = _projections[workspaceId];
+    if (existing != null) return existing;
+    final projection = CockpitSupervisorRunProjection(
+      workspaceId: workspaceId,
+      stateRoot: _workspaceStateRoot(workspaceId),
+      permissionHardener: permissionHardener,
+      directorySyncer: directorySyncer,
+      retentionIndex: CockpitScopedSupervisorRunRetentionIndex(
+        resources.identity.references,
+      ),
+      admissionValidator:
+          ({required runId, required projectId, required caseId}) =>
+              runAdmissions.validateOwner(
+                workspaceId: workspaceId,
+                runId: runId,
+                projectId: projectId,
+                caseId: caseId,
+              ),
+    );
+    _projections[workspaceId] = projection;
+    if (!_runChanges.isClosed) {
+      _projectionSubscriptions.add(projection.changes.listen(_runChanges.add));
+    }
+    return projection;
+  }
 
   String _workspaceStateRoot(String workspaceId) => p.join(
     resources.identity.homePaths.home,
