@@ -80,18 +80,32 @@ final class CockpitRemoteSessionClient {
 
   Uri get baseUri => _baseUri;
 
-  Future<CockpitRemoteSessionStatus> readStatus() async {
-    final payload = await _send(method: 'GET', path: '/health');
+  Future<CockpitRemoteSessionStatus> readStatus({
+    Future<void>? cancellation,
+  }) async {
+    final payload = await _send(
+      method: 'GET',
+      path: '/health',
+      cancellation: cancellation,
+    );
     return CockpitRemoteSessionStatus.fromJson(payload);
   }
 
-  Future<bool> ping() async {
-    final payload = await _send(method: 'GET', path: '/ping');
+  Future<bool> ping({Future<void>? cancellation}) async {
+    final payload = await _send(
+      method: 'GET',
+      path: '/ping',
+      cancellation: cancellation,
+    );
     return payload['ok'] == true;
   }
 
-  Future<bool> ready() async {
-    final payload = await _send(method: 'GET', path: '/ready');
+  Future<bool> ready({Future<void>? cancellation}) async {
+    final payload = await _send(
+      method: 'GET',
+      path: '/ready',
+      cancellation: cancellation,
+    );
     return payload['ok'] == true &&
         payload['ready'] != false &&
         payload['supportsInAppControl'] != false;
@@ -100,12 +114,14 @@ final class CockpitRemoteSessionClient {
   Future<CockpitViewportResizeResult> resizeViewport(
     CockpitViewportResizeRequest request, {
     Duration? requestTimeout,
+    Future<void>? cancellation,
   }) async {
     final payload = await _send(
       method: 'POST',
       path: '/viewport',
       body: request.toJson(),
       requestTimeout: requestTimeout,
+      cancellation: cancellation,
     );
     return CockpitViewportResizeResult.fromJson(payload);
   }
@@ -118,12 +134,14 @@ final class CockpitRemoteSessionClient {
     CockpitMockScenario scenario, {
     Duration? requestTimeout,
     bool persist = true,
+    Future<void>? cancellation,
   }) async {
     final payload = await _send(
       method: 'POST',
       path: '/mock/apply${persist ? '' : '?persist=false'}',
       body: scenario.toJson(),
       requestTimeout: requestTimeout,
+      cancellation: cancellation,
     );
     return CockpitMockResult.fromJson(payload);
   }
@@ -135,11 +153,13 @@ final class CockpitRemoteSessionClient {
   Future<CockpitMockResult> clearMock({
     Duration? requestTimeout,
     bool persist = true,
+    Future<void>? cancellation,
   }) async {
     final payload = await _send(
       method: 'POST',
       path: '/mock/clear${persist ? '' : '?persist=false'}',
       requestTimeout: requestTimeout,
+      cancellation: cancellation,
     );
     return CockpitMockResult.fromJson(payload);
   }
@@ -147,16 +167,19 @@ final class CockpitRemoteSessionClient {
   Future<CockpitSnapshot> readSnapshot({
     CockpitSnapshotOptions options = const CockpitSnapshotOptions.live(),
     bool? downloadDiagnosticsArtifacts,
+    Future<void>? cancellation,
   }) async {
     return (await readSnapshotDetailed(
       options: options,
       downloadDiagnosticsArtifacts: downloadDiagnosticsArtifacts,
+      cancellation: cancellation,
     )).snapshot;
   }
 
   Future<CockpitRemoteSnapshotResponse> readSnapshotDetailed({
     CockpitSnapshotOptions options = const CockpitSnapshotOptions.live(),
     bool? downloadDiagnosticsArtifacts,
+    Future<void>? cancellation,
   }) async {
     final queryParameters = <String, String>{
       'profile': options.profile.jsonValue,
@@ -201,6 +224,7 @@ final class CockpitRemoteSessionClient {
     final payload = await _send(
       method: 'GET',
       path: Uri(path: '/snapshot', queryParameters: queryParameters).toString(),
+      cancellation: cancellation,
     );
     if (!payload.containsKey('snapshot')) {
       return CockpitRemoteSnapshotResponse(
@@ -230,7 +254,10 @@ final class CockpitRemoteSessionClient {
       return response;
     }
 
-    final bytes = await _download(download.downloadPath);
+    final bytes = await _download(
+      download.downloadPath,
+      cancellation: cancellation,
+    );
     final decoded = jsonDecode(utf8.decode(bytes));
     if (decoded is! Map<Object?, Object?>) {
       throw StateError(
@@ -253,10 +280,12 @@ final class CockpitRemoteSessionClient {
   Future<CockpitCommandResult> execute(
     CockpitCommand command, {
     Duration? requestTimeout,
+    Future<void>? cancellation,
   }) async {
     return (await executeDetailed(
       command,
       requestTimeout: requestTimeout,
+      cancellation: cancellation,
     )).result;
   }
 
@@ -264,6 +293,7 @@ final class CockpitRemoteSessionClient {
     Duration quietWindow = const Duration(milliseconds: 96),
     Duration timeout = const Duration(milliseconds: 1600),
     bool includeNetworkIdle = true,
+    Future<void>? cancellation,
   }) async {
     try {
       final result = await execute(
@@ -278,8 +308,11 @@ final class CockpitRemoteSessionClient {
           timeoutMs: timeout.inMilliseconds,
         ),
         requestTimeout: timeout + const Duration(milliseconds: 250),
+        cancellation: cancellation,
       );
       return result.success;
+    } on CockpitRemoteCommandCancelledException {
+      rethrow;
     } on Object {
       return false;
     }
@@ -368,36 +401,45 @@ final class CockpitRemoteSessionClient {
   }
 
   Future<CockpitRecordingSession> startRecording(
-    CockpitRecordingRequest request,
-  ) async {
+    CockpitRecordingRequest request, {
+    Future<void>? cancellation,
+  }) async {
     final payload = await _send(
       method: 'POST',
       path: '/recording/start',
       body: request.toJson(),
+      cancellation: cancellation,
     );
     return CockpitRecordingSession.fromJson(payload);
   }
 
-  Future<CockpitRecordingResult> stopRecording() async {
-    return (await stopRecordingDetailed()).result;
+  Future<CockpitRecordingResult> stopRecording({
+    Future<void>? cancellation,
+  }) async {
+    return (await stopRecordingDetailed(cancellation: cancellation)).result;
   }
 
   Future<CockpitPerformanceCaptureSession> startPerformance(
-    CockpitPerformanceCaptureRequest request,
-  ) async {
+    CockpitPerformanceCaptureRequest request, {
+    Future<void>? cancellation,
+  }) async {
     final payload = await _send(
       method: 'POST',
       path: '/performance/start',
       body: request.toJson(),
+      cancellation: cancellation,
     );
     return CockpitPerformanceCaptureSession.fromJson(payload);
   }
 
-  Future<CockpitPerformanceReport> stopPerformance() async {
+  Future<CockpitPerformanceReport> stopPerformance({
+    Future<void>? cancellation,
+  }) async {
     final payload = await _send(
       method: 'POST',
       path: '/performance/stop',
       body: const <String, Object?>{},
+      cancellation: cancellation,
     );
     final rawReport = payload['report'];
     if (rawReport is! Map<Object?, Object?>) {
@@ -410,11 +452,14 @@ final class CockpitRemoteSessionClient {
     );
   }
 
-  Future<CockpitRemoteRecordingResponse> stopRecordingDetailed() async {
+  Future<CockpitRemoteRecordingResponse> stopRecordingDetailed({
+    Future<void>? cancellation,
+  }) async {
     final payload = await _send(
       method: 'POST',
       path: '/recording/stop',
       body: const <String, Object?>{},
+      cancellation: cancellation,
     );
     final response = CockpitRemoteRecordingResponse.fromJson(payload);
     final artifact = response.result.artifact;
@@ -435,6 +480,7 @@ final class CockpitRemoteSessionClient {
     final sourceFile = await _downloadToFile(
       download.downloadPath,
       artifactRelativePath: artifact.relativePath,
+      cancellation: cancellation,
     );
     return CockpitRemoteRecordingResponse(
       result: CockpitRecordingResult(
@@ -583,6 +629,7 @@ final class CockpitRemoteSessionClient {
     Duration? requestTimeout,
     Future<void>? cancellation,
   }) async {
+    cockpitEnsureHttpRemoteBaseUri(_baseUri);
     final client = _httpClientFactory();
     try {
       final requestFuture =
@@ -593,8 +640,12 @@ final class CockpitRemoteSessionClient {
             );
             _applyAuthenticationHeaders(request);
             if (body != null) {
+              final encodedBody = utf8.encode(jsonEncode(body));
               request.headers.contentType = ContentType.json;
-              request.write(jsonEncode(body));
+              request.contentLength = encodedBody.length;
+              request.add(encodedBody);
+            } else if (method == 'POST') {
+              request.headers.contentType = ContentType.json;
             }
 
             final response = await request.close();
@@ -683,6 +734,7 @@ final class CockpitRemoteSessionClient {
     String relativePath, {
     Future<void>? cancellation,
   }) async {
+    cockpitEnsureHttpRemoteBaseUri(_baseUri);
     final client = _httpClientFactory();
     try {
       final requestFuture =
@@ -766,6 +818,7 @@ final class CockpitRemoteSessionClient {
     required String artifactRelativePath,
     Future<void>? cancellation,
   }) async {
+    cockpitEnsureHttpRemoteBaseUri(_baseUri);
     final client = _httpClientFactory();
     File? outputFile;
     try {
@@ -877,13 +930,27 @@ final class CockpitRemoteSessionClient {
     required Future<void>? cancellation,
   }) {
     if (cancellation == null) return operation;
-    return Future.any<T>(<Future<T>>[
-      operation,
-      cancellation.then<T>((_) {
-        client.close(force: true);
-        throw const CockpitRemoteCommandCancelledException();
-      }),
-    ]);
+    final completer = Completer<T>();
+    operation.then(
+      (value) {
+        if (!completer.isCompleted) {
+          completer.complete(value);
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (!completer.isCompleted) {
+          completer.completeError(error, stackTrace);
+        }
+      },
+    );
+    void cancel() {
+      if (completer.isCompleted) return;
+      client.close(force: true);
+      completer.completeError(const CockpitRemoteCommandCancelledException());
+    }
+
+    cancellation.then((_) => cancel(), onError: (_, _) => cancel());
+    return completer.future;
   }
 
   CockpitApplicationServiceException _remoteUnavailable({
@@ -1035,6 +1102,20 @@ final class CockpitRemoteSessionClient {
       'https' => 443,
       _ => 0,
     };
+  }
+}
+
+void cockpitEnsureHttpRemoteBaseUri(Uri baseUri) {
+  if (baseUri.scheme.toLowerCase() == 'cockpit-system') {
+    throw CockpitApplicationServiceException(
+      code: 'unsupportedCapability',
+      message:
+          'System control targets do not support the in-app remote HTTP bridge.',
+      details: <String, Object?>{
+        'baseUrl': baseUri.toString(),
+        'scheme': baseUri.scheme,
+      },
+    );
   }
 }
 

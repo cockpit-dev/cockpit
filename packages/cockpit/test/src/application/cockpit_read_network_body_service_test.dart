@@ -495,6 +495,95 @@ void main() {
       );
       expect(profilerCalled, isFalse);
     });
+
+    test(
+      'default path forwards authToken and rejects cockpit-system targets',
+      () async {
+        final directory = await Directory.systemTemp.createTemp(
+          'cockpit_network_body_auth_test_',
+        );
+        addTearDown(() => directory.delete(recursive: true));
+        final tokens = <String?>[];
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((request) async {
+          final token = request.headers.value('x-cockpit-token');
+          tokens.add(token);
+          request.response.headers.contentType = ContentType.json;
+          if (token != 'body-secret') {
+            request.response.statusCode = HttpStatus.unauthorized;
+            request.response.write(
+              '{"error":"unauthorized","message":"denied"}',
+            );
+            await request.response.close();
+            return;
+          }
+          request.response.write(
+            jsonEncode(_snapshot(_networkEntry('47')).snapshot.toJson()),
+          );
+          await request.response.close();
+        });
+
+        final service = CockpitReadNetworkBodyService(
+          readBodies:
+              ({
+                required sessionId,
+                required vmServiceUri,
+                required entry,
+              }) async => CockpitVmNetworkBodies(
+                request: CockpitVmNetworkBody(
+                  bytes: Uint8List(0),
+                  complete: true,
+                  present: false,
+                ),
+                response: CockpitVmNetworkBody(
+                  bytes: Uint8List.fromList(utf8.encode('{"ok":true}')),
+                  complete: true,
+                  present: true,
+                  mediaType: 'application/json',
+                ),
+              ),
+          fileFactory: (basename) async => File('${directory.path}/$basename'),
+        );
+
+        final result = await service.read(
+          CockpitReadNetworkBodyRequest(
+            sessionId: 'session-1',
+            baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+            authToken: 'body-secret',
+            vmServiceUri: Uri.parse('ws://127.0.0.1:8181/ws'),
+            requestId: '47',
+            parts: const <CockpitNetworkBodyPart>{
+              CockpitNetworkBodyPart.response,
+            },
+          ),
+        );
+
+        expect(tokens, <String?>['body-secret']);
+        expect(result.artifacts, contains(CockpitNetworkBodyPart.response));
+
+        await expectLater(
+          service.read(
+            CockpitReadNetworkBodyRequest(
+              sessionId: 'session-1',
+              baseUri: Uri.parse('cockpit-system:///target-1'),
+              vmServiceUri: Uri.parse('ws://127.0.0.1:8181/ws'),
+              requestId: '47',
+              parts: const <CockpitNetworkBodyPart>{
+                CockpitNetworkBodyPart.response,
+              },
+            ),
+          ),
+          throwsA(
+            isA<CockpitApplicationServiceException>().having(
+              (error) => error.code,
+              'code',
+              'unsupportedCapability',
+            ),
+          ),
+        );
+      },
+    );
   });
 }
 

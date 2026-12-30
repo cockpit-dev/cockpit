@@ -1,7 +1,7 @@
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 
 import '../infrastructure/cockpit_file_system.dart';
-import '../remote/cockpit_remote_session_client.dart';
+import '../remote/cockpit_app_session_client.dart';
 import 'cockpit_app_reference_resolver.dart';
 import 'cockpit_session_registry.dart';
 
@@ -16,6 +16,7 @@ final class CockpitReadLogsRequest {
     this.appId,
     this.appHandlePath,
     this.baseUri,
+    this.authToken = '',
     this.androidDeviceId,
     this.maxLines = 200,
   });
@@ -23,6 +24,7 @@ final class CockpitReadLogsRequest {
   final String? appId;
   final String? appHandlePath;
   final Uri? baseUri;
+  final String authToken;
   final String? androidDeviceId;
   final int maxLines;
 }
@@ -70,15 +72,11 @@ final class CockpitReadLogsService {
        _appReferenceResolver =
            appReferenceResolver ??
            CockpitAppReferenceResolver(registry: registry),
-       _readSnapshot =
-           readSnapshot ??
-           ((baseUri, options) => CockpitRemoteSessionClient(
-             baseUri: baseUri,
-           ).readSnapshotDetailed(options: options));
+       _readSnapshot = readSnapshot;
 
   final CockpitFileSystem _fileSystem;
   final CockpitAppReferenceResolver _appReferenceResolver;
-  final CockpitLogsSnapshotReader _readSnapshot;
+  final CockpitLogsSnapshotReader? _readSnapshot;
 
   Future<CockpitReadLogsResult> read(CockpitReadLogsRequest request) async {
     final safeMaxLines = request.maxLines <= 0 ? 200 : request.maxLines;
@@ -92,11 +90,13 @@ final class CockpitReadLogsService {
             appId: appId,
             appHandlePath: request.appHandlePath,
             baseUri: request.baseUri,
+            authToken: request.authToken,
             androidDeviceId: request.androidDeviceId,
           );
     final effectiveAppId = resolved?.app?.appId ?? appId ?? 'unknown';
     final appSnapshotResult = await _readAppSnapshotLogs(
       baseUri: resolved?.baseUri,
+      authToken: resolved?.authToken ?? '',
       appId: effectiveAppId,
       maxLines: safeMaxLines,
     );
@@ -146,6 +146,7 @@ final class CockpitReadLogsService {
 
   Future<CockpitReadLogsResult?> _readAppSnapshotLogs({
     required Uri? baseUri,
+    required String authToken,
     required String appId,
     required int maxLines,
   }) async {
@@ -153,13 +154,19 @@ final class CockpitReadLogsService {
       return null;
     }
     try {
-      final snapshot = (await _readSnapshot(
-        baseUri,
-        CockpitSnapshotOptions(
-          includeRuntimeActivity: true,
-          maxRuntimeEntries: maxLines,
-        ),
-      )).snapshot;
+      final options = CockpitSnapshotOptions(
+        includeRuntimeActivity: true,
+        maxRuntimeEntries: maxLines,
+      );
+      final readSnapshot = _readSnapshot;
+      final snapshot =
+          (readSnapshot != null
+                  ? await readSnapshot(baseUri, options)
+                  : await CockpitAppSessionClient(
+                      baseUri: baseUri,
+                      authToken: authToken,
+                    ).readSnapshotDetailed(options: options))
+              .snapshot;
       final runtime = snapshot.runtime;
       if (runtime == null) {
         return CockpitReadLogsResult(

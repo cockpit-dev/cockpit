@@ -180,10 +180,14 @@ final class CockpitSupervisorHttpSupport {
   }
 
   Future<void> json(HttpRequest request, int status, Object? value) async {
-    request.response.statusCode = status;
-    request.response.headers.contentType = ContentType.json;
-    request.response.write(jsonEncode(value));
-    await request.response.close();
+    try {
+      request.response.statusCode = status;
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode(value));
+      await request.response.close();
+    } on Object {
+      await cockpitAbortHttpResponse(request.response);
+    }
   }
 
   Future<void> error(
@@ -288,7 +292,7 @@ final class CockpitSupervisorHttpSupport {
       FormatException() => CockpitApiError(
         code: CockpitErrorCode.invalidRequest,
         category: CockpitErrorCategory.invalidInput,
-        message: error.message,
+        message: _boundedMessage(error.message),
         retryable: false,
         responsibleLayer: CockpitResponsibleLayer.supervisor,
       ),
@@ -404,6 +408,70 @@ bool _isLockedCode(String code) =>
 
 String _boundedMessage(String message) =>
     message.length <= 4096 ? message : '${message.substring(0, 4093)}...';
+
+void cockpitValidateTargetRegistrationUrls(Map<String, Object?> input) {
+  _validateLoopbackUrl(
+    input['wdaUrl'],
+    field: 'wdaUrl',
+    allowedSchemes: const <String>{'http', 'https'},
+  );
+  _validateLoopbackUrl(
+    input['cdpUrl'],
+    field: 'cdpUrl',
+    allowedSchemes: const <String>{'http', 'https', 'ws', 'wss'},
+  );
+}
+
+void _validateLoopbackUrl(
+  Object? raw, {
+  required String field,
+  required Set<String> allowedSchemes,
+}) {
+  if (raw == null) return;
+  if (raw is! String || raw.trim().isEmpty) {
+    throw _apiError(
+      CockpitErrorCode.invalidRequest,
+      CockpitErrorCategory.invalidInput,
+      'Target $field must be a valid loopback URL.',
+    );
+  }
+  final uri = Uri.tryParse(raw);
+  if (uri == null ||
+      !allowedSchemes.contains(uri.scheme.toLowerCase()) ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) {
+    throw _apiError(
+      CockpitErrorCode.invalidRequest,
+      CockpitErrorCategory.invalidInput,
+      'Target $field must be an absolute ${allowedSchemes.join('/')} URL without credentials.',
+    );
+  }
+  final host = uri.host.toLowerCase();
+  final bareHost = host.startsWith('[') && host.endsWith(']')
+      ? host.substring(1, host.length - 1)
+      : host;
+  final parsedAddress = InternetAddress.tryParse(bareHost);
+  if (bareHost != 'localhost' && parsedAddress?.isLoopback != true) {
+    throw _apiError(
+      CockpitErrorCode.invalidRequest,
+      CockpitErrorCategory.invalidInput,
+      'Target $field must use a loopback host (localhost, 127.0.0.0/8, or ::1).',
+    );
+  }
+}
+
+Future<void> cockpitAbortHttpResponse(HttpResponse response) async {
+  try {
+    final socket = await response.detachSocket(writeHeaders: false);
+    socket.destroy();
+  } on Object {
+    try {
+      await response.close();
+    } on Object {
+      // Response or socket is already closed.
+    }
+  }
+}
 
 Map<String, Object?> _boundedDetails(Map<String, Object?> details) {
   final result = <String, Object?>{};

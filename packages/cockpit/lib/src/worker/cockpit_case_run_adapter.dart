@@ -465,6 +465,8 @@ final class CockpitCaseRunAdapterFactory {
     required CockpitWorkerCaseIndex caseIndex,
     required CockpitWorkerSessionProvider sessions,
     required CockpitTestSecretResolver secretResolver,
+    CockpitTestSecretResolver Function(CockpitWorkerLogRedactor redactor)?
+    secretResolverFactory,
     required CockpitTestSafetyPolicy safetyPolicy,
     CockpitWorkerLogRedactor? redactor,
     CockpitTokenGenerator? tokenGenerator,
@@ -477,6 +479,7 @@ final class CockpitCaseRunAdapterFactory {
   }) : _caseIndex = caseIndex,
        _sessions = sessions,
        _secretResolver = secretResolver,
+       _secretResolverFactory = secretResolverFactory,
        _safetyPolicy = safetyPolicy,
        _redactor = redactor ?? CockpitWorkerLogRedactor(),
        _tokenGenerator = tokenGenerator ?? CockpitSecureTokenGenerator(),
@@ -497,6 +500,8 @@ final class CockpitCaseRunAdapterFactory {
   final CockpitWorkerCaseIndex _caseIndex;
   final CockpitWorkerSessionProvider _sessions;
   final CockpitTestSecretResolver _secretResolver;
+  final CockpitTestSecretResolver Function(CockpitWorkerLogRedactor redactor)?
+  _secretResolverFactory;
   final CockpitTestSafetyPolicy _safetyPolicy;
   final CockpitWorkerLogRedactor _redactor;
   final CockpitTokenGenerator _tokenGenerator;
@@ -637,6 +642,7 @@ final class CockpitCaseRunAdapterFactory {
             attemptId: attemptId,
             error: error,
             cancelled: context.cancellation.isCancelled,
+            redactor: _redactor,
           );
           await _runStore.markInterrupted(
             idempotencyKey: context.idempotencyKey,
@@ -738,6 +744,10 @@ final class CockpitCaseRunAdapterFactory {
   }) async {
     var terminalEventsAppended = false;
     var completionIntentPersisted = false;
+    final runRedactor = _redactor.fork();
+    final runSecretResolver = _secretResolverFactory == null
+        ? _secretResolver
+        : _secretResolverFactory(runRedactor);
     try {
       for (final kind in const <CockpitLeaseResourceKind>[
         CockpitLeaseResourceKind.device,
@@ -812,7 +822,7 @@ final class CockpitCaseRunAdapterFactory {
       );
       final redactionScanner = CockpitCaseAttemptRedactionScanner(
         runStateRoot: runStateRoot,
-        redactor: _redactor,
+        redactor: runRedactor,
         deadline: context.deadline,
         isCancelled: () => context.cancellation.isCancelled,
         utcNow: _utcNow,
@@ -827,7 +837,7 @@ final class CockpitCaseRunAdapterFactory {
         systemCaptureAdapter: session.systemCaptureAdapter,
         systemRecordingAdapter: session.systemRecordingAdapter,
         lowerer: session.lowerer,
-        secretResolver: _secretResolver,
+        secretResolver: runSecretResolver,
         safetyPolicy: _safetyPolicy,
         bundlePrePublicationValidator: redactionScanner.validateForPublication,
       );
@@ -882,7 +892,7 @@ final class CockpitCaseRunAdapterFactory {
         }
       }
       var json = Map<String, Object?>.from(
-        _redactor.redact(result.toJson()) as Map<String, Object?>,
+        runRedactor.redact(result.toJson()) as Map<String, Object?>,
       );
       final resultSanitizer = _resultSanitizer;
       if (resultSanitizer == null) {
@@ -903,6 +913,7 @@ final class CockpitCaseRunAdapterFactory {
         result,
         artifacts: artifacts,
         artifactPublicationError: artifactPublicationError,
+        redactor: runRedactor,
       );
       final eventStore = _eventStore;
       if (eventStore == null) {
@@ -949,6 +960,7 @@ final class CockpitCaseRunAdapterFactory {
             attemptId: attemptId,
             error: error,
             cancelled: context.cancellation.isCancelled,
+            redactor: runRedactor,
           );
         }
         if (!terminalEventsAppended && !completionIntentPersisted) {
@@ -978,6 +990,7 @@ final class CockpitCaseRunAdapterFactory {
     required String attemptId,
     required Object error,
     required bool cancelled,
+    required CockpitWorkerLogRedactor redactor,
   }) async {
     final outcome = cancelled
         ? CockpitRunOutcome.cancelled
@@ -991,7 +1004,7 @@ final class CockpitCaseRunAdapterFactory {
         category: cancelled
             ? CockpitErrorCategory.cancelled
             : CockpitErrorCategory.interrupted,
-        message: '$error',
+        message: redactor.redactText('$error'),
         retryable: !cancelled,
         responsibleLayer: CockpitResponsibleLayer.worker,
       ),
@@ -1036,6 +1049,7 @@ final class CockpitCaseRunAdapterFactory {
     CockpitTestAttemptResult result, {
     required List<CockpitArtifactResource> artifacts,
     required Object? artifactPublicationError,
+    required CockpitWorkerLogRedactor redactor,
   }) {
     final caseId = result.context.caseId;
     final attemptId = result.context.attemptId;
@@ -1047,7 +1061,7 @@ final class CockpitCaseRunAdapterFactory {
           .toList(growable: false);
       final stepFailure = step.error == null
           ? null
-          : CockpitFailure(primary: _apiError(step.error!));
+          : CockpitFailure(primary: _apiError(step.error!, redactor));
       drafts.add(
         CockpitWorkerEventDraft(
           kind: 'step.${step.status.name}',
@@ -1061,9 +1075,15 @@ final class CockpitCaseRunAdapterFactory {
           requestedPlane: step.requestedPlane ?? result.requestedPlane,
           actualPlane: step.actualPlane ?? result.actualPlane,
           driverId: step.driverId,
-          locatorSummary:
-              step.locatorResolution?.toJson() ?? const <String, Object?>{},
-          degradation: step.degradationReason,
+          locatorSummary: step.locatorResolution == null
+              ? const <String, Object?>{}
+              : Map<String, Object?>.from(
+                  redactor.redact(step.locatorResolution!.toJson())
+                      as Map<String, Object?>,
+                ),
+          degradation: step.degradationReason == null
+              ? null
+              : redactor.redactText(step.degradationReason!),
           failure: stepFailure,
           artifacts: stepArtifacts,
         ),
@@ -1074,12 +1094,12 @@ final class CockpitCaseRunAdapterFactory {
     final failure = result.primaryError == null
         ? null
         : CockpitFailure(
-            primary: _apiError(result.primaryError!),
+            primary: _apiError(result.primaryError!, redactor),
             warnings: <CockpitApiWarning>[
               for (final warning in result.cleanupErrors)
                 CockpitApiWarning(
                   stage: CockpitWarningStage.cleanup,
-                  error: _apiError(warning),
+                  error: _apiError(warning, redactor),
                 ),
               if (artifactPublicationError != null)
                 CockpitApiWarning(
@@ -1087,7 +1107,7 @@ final class CockpitCaseRunAdapterFactory {
                   error: CockpitApiError(
                     code: CockpitErrorCode.evidenceFailed,
                     category: CockpitErrorCategory.evidence,
-                    message: '$artifactPublicationError',
+                    message: redactor.redactText('$artifactPublicationError'),
                     retryable: true,
                     responsibleLayer: CockpitResponsibleLayer.worker,
                   ),
@@ -1133,10 +1153,13 @@ final class CockpitCaseRunAdapterFactory {
     return List<CockpitWorkerEventDraft>.unmodifiable(drafts);
   }
 
-  CockpitApiError _apiError(CockpitTestError error) => CockpitApiError(
+  CockpitApiError _apiError(
+    CockpitTestError error,
+    CockpitWorkerLogRedactor redactor,
+  ) => CockpitApiError(
     code: _apiErrorCode(error.code),
     category: _apiErrorCategory(error.code),
-    message: error.message,
+    message: redactor.redactText(error.message),
     retryable: const <CockpitTestErrorCode>{
       CockpitTestErrorCode.timeout,
       CockpitTestErrorCode.hardShutdown,
@@ -1151,12 +1174,15 @@ final class CockpitCaseRunAdapterFactory {
       CockpitTestErrorCode.recordingFailed => CockpitResponsibleLayer.driver,
       _ => CockpitResponsibleLayer.worker,
     },
-    redactedDetails: <String, Object?>{
-      ...error.details,
-      if (error.path != null) 'path': error.path,
-      if (error.stepId != null) 'stepId': error.stepId,
-      if (error.location != null) 'location': error.location!.toJson(),
-    },
+    redactedDetails: Map<String, Object?>.from(
+      redactor.redact(<String, Object?>{
+            ...error.details,
+            if (error.path != null) 'path': error.path,
+            if (error.stepId != null) 'stepId': error.stepId,
+            if (error.location != null) 'location': error.location!.toJson(),
+          })
+          as Map<String, Object?>,
+    ),
   );
 
   String _apiErrorCode(CockpitTestErrorCode code) => switch (code) {

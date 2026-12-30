@@ -113,6 +113,9 @@ final class CockpitSupervisorOperationCatalog {
             CockpitOperationScope.workspace,
             defaultTimeout: const Duration(minutes: 5),
             maximumTimeout: const Duration(minutes: 15),
+            effects: const <CockpitSafetyEffect>[
+              CockpitSafetyEffect.externalSideEffect,
+            ],
           ),
           _mutation(
             'app.launch',
@@ -278,9 +281,28 @@ final class CockpitSupervisorOperationCatalog {
             defaultTimeout: const Duration(seconds: 30),
             maximumTimeout: const Duration(minutes: 5),
           ),
-          _mutation('viewport.set', CockpitOperationScope.workspace),
-          _mutation('mock.apply', CockpitOperationScope.workspace),
-          _mutation('mock.clear', CockpitOperationScope.workspace),
+          _mutation(
+            'viewport.set',
+            CockpitOperationScope.workspace,
+            effects: const <CockpitSafetyEffect>[
+              CockpitSafetyEffect.externalSideEffect,
+            ],
+          ),
+          _mutation(
+            'mock.apply',
+            CockpitOperationScope.workspace,
+            effects: const <CockpitSafetyEffect>[
+              CockpitSafetyEffect.externalSideEffect,
+            ],
+          ),
+          _mutation(
+            'mock.clear',
+            CockpitOperationScope.workspace,
+            effects: const <CockpitSafetyEffect>[
+              CockpitSafetyEffect.reset,
+              CockpitSafetyEffect.externalSideEffect,
+            ],
+          ),
           _mutation(
             'recording.start',
             CockpitOperationScope.workspace,
@@ -311,7 +333,11 @@ final class CockpitSupervisorOperationCatalog {
             CockpitOperationScope.workspace,
             effects: const <CockpitSafetyEffect>[CockpitSafetyEffect.recording],
           ),
-          _mutation('recorder.export', CockpitOperationScope.workspace),
+          _mutation(
+            'recorder.export',
+            CockpitOperationScope.workspace,
+            effects: const <CockpitSafetyEffect>[CockpitSafetyEffect.recording],
+          ),
           _read('recorder.get', CockpitOperationScope.workspace),
           _read('recorder.steps', CockpitOperationScope.workspace),
         ])

@@ -22,14 +22,54 @@ typedef CockpitCaptureTempFileFactory = Future<File> Function(String basename);
 /// keep passing.
 const int cockpitMinimumHostScreenshotDimension = 16;
 
+const String cockpitCaptureTempDirPrefix = 'flutter_cockpit_capture_';
+
 abstract interface class CockpitHostCaptureAdapter
     implements CockpitCaptureAdapter {}
 
 Future<File> cockpitCreateCaptureTempFile(String basename) async {
   final directory = await Directory.systemTemp.createTemp(
-    'flutter_cockpit_capture_',
+    cockpitCaptureTempDirPrefix,
   );
   return File(p.join(directory.path, basename));
+}
+
+Future<bool> cockpitDeleteOwnedCaptureTempDir(File file) async {
+  try {
+    final parent = file.parent;
+    if (!p.basename(parent.path).startsWith(cockpitCaptureTempDirPrefix)) {
+      return false;
+    }
+    if (!await parent.exists()) {
+      return true;
+    }
+    final systemTemp = p.normalize(
+      await Directory.systemTemp.resolveSymbolicLinks(),
+    );
+    final parentContainer = p.normalize(
+      await parent.parent.resolveSymbolicLinks(),
+    );
+    if (!p.equals(parentContainer, systemTemp)) {
+      return false;
+    }
+    await parent.delete(recursive: true);
+    return true;
+  } on Object {
+    return false;
+  }
+}
+
+Future<void> cockpitDeleteCaptureTempFile(File file) async {
+  if (await cockpitDeleteOwnedCaptureTempDir(file)) {
+    return;
+  }
+  try {
+    if (await file.exists()) {
+      await file.delete();
+    }
+  } on Object {
+    // Capture failure remains authoritative if cleanup also fails.
+  }
 }
 
 CockpitArtifactRef cockpitCaptureArtifactForRequest(
@@ -106,6 +146,7 @@ Future<CockpitCommandExecution> cockpitValidateHostCaptureOutput({
   late final Uint8List bytes;
   try {
     if (!await outputFile.exists()) {
+      await cockpitDeleteCaptureTempFile(outputFile);
       return cockpitFailedCaptureExecution(
         command: command,
         durationMs: durationMs,
@@ -115,7 +156,7 @@ Future<CockpitCommandExecution> cockpitValidateHostCaptureOutput({
     }
     bytes = await outputFile.readAsBytes();
   } on Object catch (error) {
-    await _deleteInvalidCaptureOutput(outputFile);
+    await cockpitDeleteCaptureTempFile(outputFile);
     return cockpitFailedCaptureExecution(
       command: command,
       durationMs: durationMs,
@@ -139,7 +180,7 @@ Future<CockpitCommandExecution> cockpitValidateHostCaptureOutput({
       requireNonBlackout: true,
     );
   } on CockpitScreenshotValidationException catch (error) {
-    await _deleteInvalidCaptureOutput(outputFile);
+    await cockpitDeleteCaptureTempFile(outputFile);
     return cockpitFailedCaptureExecution(
       command: command,
       durationMs: durationMs,
@@ -164,16 +205,6 @@ Future<CockpitCommandExecution> cockpitValidateHostCaptureOutput({
     durationMs: durationMs,
     sourceFilePath: outputFile.path,
   );
-}
-
-Future<void> _deleteInvalidCaptureOutput(File outputFile) async {
-  try {
-    if (await outputFile.exists()) {
-      await outputFile.delete();
-    }
-  } on Object {
-    // Validation failure remains authoritative if cleanup also fails.
-  }
 }
 
 CockpitCaptureProfile? _captureProfileFor(CockpitScreenshotRequest? request) {

@@ -44,6 +44,8 @@ final class CockpitSuiteRunAdapterFactory {
     required CockpitWorkerSessionProvider sessions,
     required CockpitWorkerResourceAuthorityClient resourceAuthority,
     required CockpitTestSecretResolver secretResolver,
+    CockpitTestSecretResolver Function(CockpitWorkerLogRedactor redactor)?
+    secretResolverFactory,
     required CockpitTestSafetyPolicy safetyPolicy,
     required CockpitWorkerLogRedactor redactor,
     required CockpitWorkerLogger logger,
@@ -56,6 +58,7 @@ final class CockpitSuiteRunAdapterFactory {
        _sessions = sessions,
        _resourceAuthority = resourceAuthority,
        _secretResolver = secretResolver,
+       _secretResolverFactory = secretResolverFactory,
        _safetyPolicy = safetyPolicy,
        _redactor = redactor,
        _logger = logger,
@@ -74,6 +77,8 @@ final class CockpitSuiteRunAdapterFactory {
   final CockpitWorkerSessionProvider _sessions;
   final CockpitWorkerResourceAuthorityClient _resourceAuthority;
   final CockpitTestSecretResolver _secretResolver;
+  final CockpitTestSecretResolver Function(CockpitWorkerLogRedactor redactor)?
+  _secretResolverFactory;
   final CockpitTestSafetyPolicy _safetyPolicy;
   final CockpitWorkerLogRedactor _redactor;
   final CockpitWorkerLogger _logger;
@@ -167,6 +172,10 @@ final class CockpitSuiteRunAdapterFactory {
     required CockpitWorkerSuiteReservation reservation,
   }) async {
     final runId = reservation.runId;
+    final runRedactor = _redactor.fork();
+    final runSecretResolver = _secretResolverFactory == null
+        ? _secretResolver
+        : _secretResolverFactory(runRedactor);
     await _initializeEvents(runId);
     final execution = _SuiteAttemptExecution(
       workspaceId: workspaceId,
@@ -179,9 +188,9 @@ final class CockpitSuiteRunAdapterFactory {
       plan: plan,
       sessions: _sessions,
       resourceAuthority: _resourceAuthority,
-      secretResolver: _secretResolver,
+      secretResolver: runSecretResolver,
       safetyPolicy: _safetyPolicy,
-      redactor: _redactor,
+      redactor: runRedactor,
       logger: _logger,
       eventStore: _eventStore,
       runStore: _runStore,
@@ -217,8 +226,8 @@ final class CockpitSuiteRunAdapterFactory {
         fields: <String, Object?>{
           'runId': runId,
           'errorType': error.runtimeType.toString(),
-          'error': error.toString(),
-          'stackTrace': stackTrace.toString(),
+          'error': runRedactor.redactText(error.toString()),
+          'stackTrace': runRedactor.redactText(stackTrace.toString()),
         },
       );
       executionFailure = _suiteExecutionFailure();
@@ -231,23 +240,30 @@ final class CockpitSuiteRunAdapterFactory {
       await execution.closeResourceBoundaries();
     }
     final finishedAt = _utcNow();
-    final report = const CockpitSuiteReportAssembler().assemble(
-      projectId: projectId,
-      workspaceId: workspaceId,
-      runId: runId,
-      plan: plan,
-      schedule: schedule,
-      startedAt: reservation.startedAt,
-      finishedAt: finishedAt,
-      failure: executionFailure,
-      environment: <String, Object?>{
-        'engineVersion': engineVersion,
-        'auth': authorizationMode.name,
-        'requiredFeatures': submission.requiredFeatures,
-      },
-      artifacts: execution.publishedArtifacts.map(
-        (artifact) => artifact.reference,
-      ),
+    final report = CockpitTestSuiteReport.fromJson(
+      runRedactor.redact(
+            const CockpitSuiteReportAssembler()
+                .assemble(
+                  projectId: projectId,
+                  workspaceId: workspaceId,
+                  runId: runId,
+                  plan: plan,
+                  schedule: schedule,
+                  startedAt: reservation.startedAt,
+                  finishedAt: finishedAt,
+                  failure: executionFailure,
+                  environment: <String, Object?>{
+                    'engineVersion': engineVersion,
+                    'auth': authorizationMode.name,
+                    'requiredFeatures': submission.requiredFeatures,
+                  },
+                  artifacts: execution.publishedArtifacts.map(
+                    (artifact) => artifact.reference,
+                  ),
+                )
+                .toJson(),
+          )
+          as Map<String, Object?>,
     );
     await execution.publishCaseCompletions(plan, report);
     final reportRoot = p.join(runStateRoot, 'runs', runId, 'report');
@@ -277,8 +293,8 @@ final class CockpitSuiteRunAdapterFactory {
           'workspaceId': workspaceId,
           'runId': runId,
           'errorType': error.runtimeType.toString(),
-          'error': error.toString(),
-          'stackTrace': stackTrace.toString(),
+          'error': runRedactor.redactText(error.toString()),
+          'stackTrace': runRedactor.redactText(stackTrace.toString()),
         },
       );
       finalizationFailure = _suiteFinalizationFailure();
@@ -322,22 +338,25 @@ final class CockpitSuiteRunAdapterFactory {
         failure: failure,
       ),
     );
-    final output = <String, Object?>{
-      'runId': runId,
-      'outcome': terminalOutcome.name,
-      'report': report.toJson(),
-      'reportFiles': <String, Object?>{
-        for (final entry
-            in files?.paths.entries ??
-                const <MapEntry<CockpitTestReportFormat, String>>[])
-          entry.key.name: p.basename(entry.value),
-      },
-      'reportArtifacts': reportArtifacts
-          .map((artifact) => artifact.toJson())
-          .toList(growable: false),
-      if (finalizationFailure != null)
-        'finalizationFailure': finalizationFailure.toJson(),
-    };
+    final output = Map<String, Object?>.from(
+      runRedactor.redact(<String, Object?>{
+            'runId': runId,
+            'outcome': terminalOutcome.name,
+            'report': report.toJson(),
+            'reportFiles': <String, Object?>{
+              for (final entry
+                  in files?.paths.entries ??
+                      const <MapEntry<CockpitTestReportFormat, String>>[])
+                entry.key.name: p.basename(entry.value),
+            },
+            'reportArtifacts': reportArtifacts
+                .map((artifact) => artifact.toJson())
+                .toList(growable: false),
+            if (finalizationFailure != null)
+              'finalizationFailure': finalizationFailure.toJson(),
+          })
+          as Map<String, Object?>,
+    );
     await _runStore.complete(runId: runId, output: output);
     return output;
   }
@@ -799,29 +818,35 @@ final class _SuiteAttemptExecution
         bundlePrePublicationValidator: scanner.validateForPublication,
       );
       stage = 'caseRun';
-      final run = scope.guard(
-        runner.run(
-          compiled: compiled,
-          preparedPlan: plan,
-          context: CockpitTestRunContext(
-            projectId: projectId,
-            workspaceId: workspaceId,
-            runId: runId,
-            caseId: testCase.id,
-            attemptId: attemptId,
-            engineVersion: engineVersion,
-            authorizationMode: authorizationMode,
+      late final CockpitTestAttemptResult result;
+      var runCompleted = false;
+      try {
+        final run = scope.guard(
+          runner.run(
+            compiled: compiled,
+            preparedPlan: plan,
+            context: CockpitTestRunContext(
+              projectId: projectId,
+              workspaceId: workspaceId,
+              runId: runId,
+              caseId: testCase.id,
+              attemptId: attemptId,
+              engineVersion: engineVersion,
+              authorizationMode: authorizationMode,
+            ),
+            targetId: session.targetId,
+            targetEnvironment: session.environment,
+            targetBuildMode: session.buildMode,
+            reportRoot: attemptRoot,
+            control: control,
           ),
-          targetId: session.targetId,
-          targetEnvironment: session.environment,
-          targetBuildMode: session.buildMode,
-          reportRoot: attemptRoot,
-          control: control,
-        ),
-      );
-      final result = await guardResources(run);
-      stage = 'redactionVerification';
-      await scanner.verify(attemptRoot);
+        );
+        result = await guardResources(run);
+        runCompleted = true;
+      } finally {
+        if (runCompleted) stage = 'redactionVerification';
+        await scanner.verify(attemptRoot);
+      }
       var artifacts = const <CockpitArtifactResource>[];
       if (_artifactPublisher case final publisher?
           when result.bundlePath != null) {
@@ -865,8 +890,8 @@ final class _SuiteAttemptExecution
           'targetId': session.targetId,
           'stage': stage,
           'errorType': error.runtimeType.toString(),
-          'error': error.toString(),
-          'stackTrace': stackTrace.toString(),
+          'error': _redactor.redactText(error.toString()),
+          'stackTrace': _redactor.redactText(stackTrace.toString()),
         },
       );
       rethrow;
@@ -886,8 +911,8 @@ final class _SuiteAttemptExecution
             'targetId': session.targetId,
             'stage': 'resourceRelease',
             'errorType': error.runtimeType.toString(),
-            'error': error.toString(),
-            'stackTrace': stackTrace.toString(),
+            'error': _redactor.redactText(error.toString()),
+            'stackTrace': _redactor.redactText(stackTrace.toString()),
           },
         );
         rethrow;
@@ -1290,10 +1315,12 @@ final class _SuiteAttemptExecution
         primary: CockpitApiError(
           code: code,
           category: category,
-          message: message,
+          message: _redactor.redactText(message),
           retryable: retryable,
           responsibleLayer: CockpitResponsibleLayer.worker,
-          redactedDetails: details,
+          redactedDetails: Map<String, Object?>.from(
+            _redactor.redact(details) as Map<String, Object?>,
+          ),
         ),
       ),
     );
@@ -1319,12 +1346,18 @@ final class _SuiteAttemptExecution
           requestedPlane: step.requestedPlane ?? result.requestedPlane,
           actualPlane: step.actualPlane ?? result.actualPlane,
           driverId: step.driverId,
-          degradation: step.degradationReason,
-          locatorSummary:
-              step.locatorResolution?.toJson() ?? const <String, Object?>{},
+          degradation: step.degradationReason == null
+              ? null
+              : _redactor.redactText(step.degradationReason!),
+          locatorSummary: step.locatorResolution == null
+              ? const <String, Object?>{}
+              : Map<String, Object?>.from(
+                  _redactor.redact(step.locatorResolution!.toJson())
+                      as Map<String, Object?>,
+                ),
           failure: step.error == null
               ? null
-              : CockpitFailure(primary: _apiError(step.error!)),
+              : CockpitFailure(primary: _apiError(step.error!, _redactor)),
           artifacts: artifacts
               .where((artifact) => artifact.stepExecutionId == step.executionId)
               .map((artifact) => artifact.reference)
@@ -1337,12 +1370,12 @@ final class _SuiteAttemptExecution
       final failure = result.primaryError == null
           ? null
           : CockpitFailure(
-              primary: _apiError(result.primaryError!),
+              primary: _apiError(result.primaryError!, _redactor),
               warnings: <CockpitApiWarning>[
                 for (final warning in result.cleanupErrors)
                   CockpitApiWarning(
                     stage: CockpitWarningStage.cleanup,
-                    error: _apiError(warning),
+                    error: _apiError(warning, _redactor),
                   ),
               ],
             );
@@ -1384,12 +1417,12 @@ final class _SuiteAttemptExecution
       failure: result.primaryError == null
           ? null
           : CockpitFailure(
-              primary: _apiError(result.primaryError!),
+              primary: _apiError(result.primaryError!, _redactor),
               warnings: <CockpitApiWarning>[
                 for (final warning in result.cleanupErrors)
                   CockpitApiWarning(
                     stage: CockpitWarningStage.cleanup,
-                    error: _apiError(warning),
+                    error: _apiError(warning, _redactor),
                   ),
               ],
             ),
@@ -1579,7 +1612,10 @@ CockpitRunOutcome _runOutcome(CockpitTestOutcome outcome) => switch (outcome) {
   CockpitTestOutcome.internalError => CockpitRunOutcome.internalError,
 };
 
-CockpitApiError _apiError(CockpitTestError error) => CockpitApiError(
+CockpitApiError _apiError(
+  CockpitTestError error,
+  CockpitWorkerLogRedactor redactor,
+) => CockpitApiError(
   code: switch (error.code) {
     CockpitTestErrorCode.assertionFailed => CockpitErrorCode.assertionFailed,
     CockpitTestErrorCode.cancelled => CockpitErrorCode.cancelled,
@@ -1605,7 +1641,7 @@ CockpitApiError _apiError(CockpitTestError error) => CockpitApiError(
     CockpitTestErrorCode.internalFailure => CockpitErrorCategory.internal,
     _ => CockpitErrorCategory.invalidInput,
   },
-  message: error.message,
+  message: redactor.redactText(error.message),
   retryable: const <CockpitTestErrorCode>{
     CockpitTestErrorCode.timeout,
     CockpitTestErrorCode.hardShutdown,
@@ -1620,12 +1656,15 @@ CockpitApiError _apiError(CockpitTestError error) => CockpitApiError(
           error.code == CockpitTestErrorCode.recordingFailed
       ? CockpitResponsibleLayer.driver
       : CockpitResponsibleLayer.worker,
-  redactedDetails: <String, Object?>{
-    ...error.details,
-    if (error.path != null) 'path': error.path,
-    if (error.stepId != null) 'stepId': error.stepId,
-    if (error.location != null) 'location': error.location!.toJson(),
-  },
+  redactedDetails: Map<String, Object?>.from(
+    redactor.redact(<String, Object?>{
+          ...error.details,
+          if (error.path != null) 'path': error.path,
+          if (error.stepId != null) 'stepId': error.stepId,
+          if (error.location != null) 'location': error.location!.toJson(),
+        })
+        as Map<String, Object?>,
+  ),
 );
 
 CockpitFailure? _outcomeFailure(CockpitRunOutcome outcome, String message) {

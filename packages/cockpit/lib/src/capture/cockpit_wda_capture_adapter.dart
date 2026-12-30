@@ -33,25 +33,31 @@ final class CockpitWdaCaptureAdapter implements CockpitHostCaptureAdapter {
     final outputFile = await _tempFileFactory(
       cockpitCaptureFileName(request.name),
     );
+    var succeeded = false;
     try {
       await outputFile.parent.create(recursive: true);
       final bytes = await _client.captureScreenshot(baseUri, timeout: timeout);
       await outputFile.writeAsBytes(bytes, flush: true);
-      return await cockpitValidateHostCaptureOutput(
+      final execution = await cockpitValidateHostCaptureOutput(
         command: command,
         artifact: artifact,
         durationMs: stopwatch.elapsedMilliseconds,
         outputFile: outputFile,
         captureDescription: 'WebDriverAgent screenshot',
       );
+      succeeded = execution.result.success;
+      return execution;
     } on Object catch (error) {
-      if (await outputFile.exists()) await outputFile.delete();
       return cockpitFailedCaptureExecution(
         command: command,
         durationMs: stopwatch.elapsedMilliseconds,
         message: 'WebDriverAgent screenshot failed.',
         details: <String, Object?>{'error': error.toString()},
       );
+    } finally {
+      if (!succeeded) {
+        await cockpitDeleteCaptureTempFile(outputFile);
+      }
     }
   }
 }

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:cockpit/src/capture/cockpit_host_capture_adapter.dart';
 import 'package:cockpit/src/capture/cockpit_windows_capture_adapter.dart';
 import 'package:cockpit/src/platform/windows/cockpit_windows_screen_capture.dart';
 import 'package:cockpit/src/platform/windows/cockpit_windows_window_target.dart';
@@ -225,6 +226,43 @@ void main() {
     expect((red.r, red.g, red.b, red.a), (255, 0, 0, 255));
     expect((green.r, green.g, green.b, green.a), (0, 255, 0, 255));
   });
+
+  test(
+    'windows capture failure deletes owned capture temp directory',
+    () async {
+      late File createdFile;
+      final adapter = CockpitWindowsCaptureAdapter(
+        appId: 'cockpit_demo',
+        tempFileFactory: (name) async {
+          createdFile = await cockpitCreateCaptureTempFile(name);
+          return createdFile;
+        },
+        windowResolver: _windowResolver,
+        screenCaptureWriter:
+            ({required target, required outputFile, required timeout}) async {
+              throw const CockpitWindowsScreenCaptureException(
+                'windowsScreenCopyFailed',
+                'copy failed',
+              );
+            },
+      );
+      addTearDown(() => cockpitDeleteOwnedCaptureTempDir(createdFile));
+
+      final execution = await adapter.capture(
+        CockpitCommand(
+          commandId: 'capture-windows-cleanup',
+          commandType: CockpitCommandType.captureScreenshot,
+          screenshotRequest: const CockpitScreenshotRequest(
+            reason: CockpitScreenshotReason.acceptance,
+            name: 'windows-cleanup',
+          ),
+        ),
+      );
+
+      expect(execution.result.success, isFalse);
+      expect(createdFile.parent.existsSync(), isFalse);
+    },
+  );
 }
 
 Future<CockpitWindowsWindowTarget> _windowResolver({

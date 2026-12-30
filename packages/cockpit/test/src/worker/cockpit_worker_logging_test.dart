@@ -112,4 +112,77 @@ void main() {
       throwsA(isA<CockpitTestSecretResolutionException>()),
     );
   });
+
+  test(
+    'redacts expanded credential keys, inline assignments, and token prefixes',
+    () {
+      final redactor = CockpitWorkerLogRedactor();
+      final payload =
+          redactor.redact(const <String, Object?>{
+                'access_key': 'ak-secret',
+                'signature': 'sig-value',
+                'hmac': 'hmac-value',
+                'csrf': 'csrf-value',
+                'xsrf': 'xsrf-value',
+                'passwd': 'pw-value',
+                'credential': 'cred-value',
+                'pwd': 'pwd-value',
+                'jwt': 'jwt-value',
+                'note':
+                    'ghp_1234567890abcdef ghs_abcdef1234567890 '
+                    'github_pat_1234567890abcdef AKIAIOSFODNN7EXAMPLE '
+                    'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.signaturevalue '
+                    'csrf=mycsrf123',
+              })!
+              as Map<String, Object?>;
+
+      for (final key in const <String>[
+        'access_key',
+        'signature',
+        'hmac',
+        'csrf',
+        'xsrf',
+        'passwd',
+        'credential',
+        'pwd',
+        'jwt',
+      ]) {
+        expect(payload[key], CockpitWorkerLogRedactor.redacted, reason: key);
+      }
+      final note = payload['note']! as String;
+      expect(note, isNot(contains('ghp_1234567890abcdef')));
+      expect(note, isNot(contains('ghs_abcdef1234567890')));
+      expect(note, isNot(contains('github_pat_1234567890abcdef')));
+      expect(note, isNot(contains('AKIAIOSFODNN7EXAMPLE')));
+      expect(note, isNot(contains('eyJhbGciOiJIUzI1NiJ9')));
+      expect(note, isNot(contains('mycsrf123')));
+    },
+  );
+
+  test('ignores short sensitive values and isolates forked run redactors', () {
+    final workerRedactor = CockpitWorkerLogRedactor(
+      sensitiveValues: const <String>['123', 'worker-auth-secret'],
+    );
+    expect(
+      workerRedactor.redactText('2026-01-23T12:34:56Z'),
+      '2026-01-23T12:34:56Z',
+    );
+    expect(
+      workerRedactor.redactText('token worker-auth-secret leaked'),
+      'token [REDACTED] leaked',
+    );
+
+    final runOne = workerRedactor.fork();
+    for (var index = 0; index < 4200; index += 1) {
+      runOne.registerSensitiveValue('run-one-secret-$index');
+    }
+    expect(runOne.containsSensitiveValue('run-one-secret-10'), isTrue);
+    expect(workerRedactor.containsSensitiveValue('run-one-secret-10'), isFalse);
+
+    final runTwo = workerRedactor.fork();
+    runTwo.registerSensitiveValue('run-two-secret-xyz');
+    expect(runTwo.containsSensitiveValue('worker-auth-secret'), isTrue);
+    expect(runTwo.containsSensitiveValue('run-one-secret-10'), isFalse);
+    expect(() => runTwo.sensitiveByteScanner(), returnsNormally);
+  });
 }

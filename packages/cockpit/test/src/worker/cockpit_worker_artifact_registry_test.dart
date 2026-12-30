@@ -531,6 +531,62 @@ void main() {
       );
     },
   );
+
+  test(
+    'retainer deletes owned producer temp dirs after copy while preserving direct files',
+    () async {
+      final temporary = await Directory.systemTemp.createTemp(
+        'cockpit-worker-retainer-cleanup-',
+      );
+      addTearDown(() => temporary.delete(recursive: true));
+      final stateRootPath = await (await Directory(
+        p.join(temporary.path, 'state'),
+      ).create()).resolveSymbolicLinks();
+      final producerTmp = await Directory(
+        p.join(stateRootPath, 'producer_artifacts', 'tmp'),
+      ).create(recursive: true);
+      final captureTempDir = await producerTmp.createTemp(
+        'flutter_cockpit_capture_',
+      );
+      final captureFile = File(p.join(captureTempDir.path, 'shot.png'))
+        ..writeAsBytesSync(<int>[7, 8, 9]);
+      final interactiveTempDir = await producerTmp.createTemp(
+        'interactive_artifact_',
+      );
+      final interactiveFile = File(p.join(interactiveTempDir.path, 'snap.png'))
+        ..writeAsBytesSync(<int>[1, 2, 3]);
+      final directFile = File(
+        p.join(stateRootPath, 'producer_artifacts', 'keep.png'),
+      )..writeAsBytesSync(<int>[4, 5, 6]);
+
+      final retainer = _retainer(stateRootPath);
+      final retainedCapture = await retainer.retain(
+        ownerKind: 'run',
+        ownerId: 'run_cleanup',
+        sourcePath: captureFile.path,
+        allowDirectory: false,
+      );
+      final retainedInteractive = await retainer.retain(
+        ownerKind: 'run',
+        ownerId: 'run_cleanup',
+        sourcePath: interactiveFile.path,
+        allowDirectory: false,
+      );
+      final retainedDirect = await retainer.retain(
+        ownerKind: 'run',
+        ownerId: 'run_cleanup',
+        sourcePath: directFile.path,
+        allowDirectory: false,
+      );
+
+      expect(await File(retainedCapture).readAsBytes(), <int>[7, 8, 9]);
+      expect(await File(retainedInteractive).readAsBytes(), <int>[1, 2, 3]);
+      expect(await File(retainedDirect).readAsBytes(), <int>[4, 5, 6]);
+      expect(captureTempDir.existsSync(), isFalse);
+      expect(interactiveTempDir.existsSync(), isFalse);
+      expect(directFile.existsSync(), isTrue);
+    },
+  );
 }
 
 Future<(String, String)> _seedRuntimeOwner(

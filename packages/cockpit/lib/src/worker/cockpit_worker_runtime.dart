@@ -382,6 +382,7 @@ final class CockpitWorkerRuntime {
       caseIndex: documents,
       sessions: registry,
       secretResolver: secretResolver,
+      secretResolverFactory: _secretResolver,
       safetyPolicy: CockpitConfiguredSafetyPolicy(
         environments: configuration.allowedTargetEnvironments,
         allowedEffects: configuration.allowedSafetyEffects,
@@ -409,6 +410,7 @@ final class CockpitWorkerRuntime {
       sessions: registry,
       resourceAuthority: resourceAuthority,
       secretResolver: secretResolver,
+      secretResolverFactory: _secretResolver,
       safetyPolicy: CockpitConfiguredSafetyPolicy(
         environments: configuration.allowedTargetEnvironments,
         allowedEffects: configuration.allowedSafetyEffects,

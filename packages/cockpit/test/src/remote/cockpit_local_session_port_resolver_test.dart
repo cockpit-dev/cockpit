@@ -35,4 +35,68 @@ void main() {
       41001,
     );
   });
+
+  test(
+    'retries fallback allocation after SocketException or invalid port',
+    () async {
+      var attempt = 0;
+      final port = await cockpitResolveLocalSessionPort(
+        platform: 'macos',
+        deviceId: 'macos',
+        preferredPort: 41000,
+        portAvailabilityChecker: (_) async => false,
+        portAllocator: () async {
+          attempt += 1;
+          if (attempt == 1) {
+            throw const SocketException('port stolen');
+          }
+          if (attempt == 2) {
+            return 41000;
+          }
+          return 41002;
+        },
+      );
+
+      expect(port, 41002);
+      expect(attempt, 3);
+    },
+  );
+
+  test(
+    'throws bounded SocketException when fallback retries are exhausted',
+    () async {
+      var attempts = 0;
+      await expectLater(
+        cockpitResolveLocalSessionPort(
+          platform: 'macos',
+          deviceId: 'macos',
+          preferredPort: 0,
+          maxAllocationAttempts: 2,
+          portAvailabilityChecker: (_) async => true,
+          portAllocator: () async {
+            attempts += 1;
+            throw const SocketException('bind failed');
+          },
+        ),
+        throwsA(
+          isA<SocketException>().having(
+            (error) => error.message,
+            'message',
+            contains('after 2 attempts'),
+          ),
+        ),
+      );
+      expect(attempts, 2);
+
+      await expectLater(
+        cockpitResolveLocalSessionPort(
+          platform: 'macos',
+          deviceId: 'macos',
+          preferredPort: 41000,
+          maxAllocationAttempts: 0,
+        ),
+        throwsA(isA<ArgumentError>()),
+      );
+    },
+  );
 }

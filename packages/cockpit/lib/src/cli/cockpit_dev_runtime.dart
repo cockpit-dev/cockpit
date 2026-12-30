@@ -214,6 +214,7 @@ final class CockpitDevRuntime {
       targetId: targetId,
       appId: appId,
       lifecycle: lifecycle,
+      authToken: previous.authenticationEnabled ? previous.authToken : null,
     );
   }
 

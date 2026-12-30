@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -2020,6 +2021,145 @@ void main() {
       expect(bundle.caseYaml.length, greaterThan(64 * 1024));
       expect(bundle.session, session);
       expect(bundle.caseDocument['id'], 'recorded-large');
+    },
+  );
+
+  test(
+    'sends application/json; charset=utf-8 and exact UTF-8 Content-Length on POST requests',
+    () async {
+      final captured =
+          <
+            ({String path, String? contentType, int contentLength, String body})
+          >[];
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+      server.listen((request) async {
+        final body = await utf8.decoder.bind(request).join();
+        captured.add((
+          path: request.uri.path,
+          contentType: request.headers.contentType?.toString(),
+          contentLength: request.contentLength,
+          body: body,
+        ));
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode(
+            const CockpitMockResult(
+              changed: true,
+              state: CockpitMockState.inactive,
+            ).toJson(),
+          ),
+        );
+        await request.response.close();
+      });
+
+      final client = CockpitRemoteSessionClient(
+        baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+      );
+      await client.applyMock(
+        CockpitMockScenario.fromJson(const <String, Object?>{
+          'scenario': '日本語-scenario',
+          'http': <Object?>[],
+        }),
+      );
+      await client.clearMock();
+
+      expect(captured, hasLength(2));
+      expect(captured[0].path, '/mock/apply');
+      expect(captured[0].contentType, 'application/json; charset=utf-8');
+      expect(captured[0].contentLength, utf8.encode(captured[0].body).length);
+      expect(captured[1].path, '/mock/clear');
+      expect(captured[1].contentType, 'application/json; charset=utf-8');
+    },
+  );
+
+  test(
+    'rejects cockpit-system scheme with unsupportedCapability before creating HttpClient',
+    () async {
+      var calls = 0;
+      final client = CockpitRemoteSessionClient(
+        baseUri: Uri.parse('cockpit-system:///target-1'),
+        httpClientFactory: () {
+          calls += 1;
+          return HttpClient();
+        },
+      );
+
+      await expectLater(
+        client.ping(),
+        throwsA(
+          isA<CockpitApplicationServiceException>().having(
+            (error) => error.code,
+            'code',
+            'unsupportedCapability',
+          ),
+        ),
+      );
+      expect(calls, 0);
+    },
+  );
+
+  test(
+    'timeout and cancellation force-close sockets without leaving late cancellation side effects',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+      final cancelStarted = Completer<void>();
+      server.listen((request) async {
+        if (request.uri.path == '/ping') {
+          request.response.headers.contentType = ContentType.json;
+          request.response.write('{"ok":true}');
+          await request.response.close();
+          return;
+        }
+        if (request.uri.path == '/cancel' && !cancelStarted.isCompleted) {
+          cancelStarted.complete();
+        }
+        await Future<void>.delayed(const Duration(seconds: 5));
+      });
+
+      final client = CockpitRemoteSessionClient(
+        baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        requestTimeout: const Duration(milliseconds: 50),
+      );
+
+      // Timeout produces remoteUnavailable and tears down socket cleanly.
+      await expectLater(
+        client.readStatus(),
+        throwsA(
+          isA<CockpitApplicationServiceException>().having(
+            (error) => error.code,
+            'code',
+            'remoteUnavailable',
+          ),
+        ),
+      );
+
+      // Cancellation after completion is a safe no-op.
+      final lateCancel = Completer<void>();
+      expect(await client.ping(cancellation: lateCancel.future), isTrue);
+      lateCancel.complete();
+      await Future<void>.delayed(Duration.zero);
+
+      // In-flight cancellation aborts immediately.
+      final activeCancel = Completer<void>();
+      final longClient = CockpitRemoteSessionClient(
+        baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        requestTimeout: const Duration(seconds: 5),
+      );
+      final pending = longClient.execute(
+        CockpitCommand(
+          commandId: 'cmd-cancel',
+          commandType: CockpitCommandType.tap,
+        ),
+        cancellation: activeCancel.future,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      activeCancel.complete();
+      await expectLater(
+        pending,
+        throwsA(isA<CockpitRemoteCommandCancelledException>()),
+      );
     },
   );
 }

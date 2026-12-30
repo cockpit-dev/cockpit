@@ -46,46 +46,55 @@ final class CockpitAdbCaptureAdapter implements CockpitHostCaptureAdapter {
     final outputFile = await _tempFileFactory(
       cockpitCaptureFileName(request.name),
     );
-    outputFile.parent.createSync(recursive: true);
-    if (outputFile.existsSync()) {
-      outputFile.deleteSync();
-    }
-
-    final process = await _processStarter(_executable, <String>[
-      '-s',
-      _deviceId,
-      'exec-out',
-      'screencap',
-      '-p',
-    ]);
-    final sink = outputFile.openWrite();
-    final stdoutDone = Completer<void>();
-    var lastStdoutDataAt = DateTime.now();
-    final stdoutSubscription = process.stdout.listen(
-      (chunk) {
-        lastStdoutDataAt = DateTime.now();
-        sink.add(chunk);
-      },
-      onError: (Object error, StackTrace stackTrace) {
-        if (!stdoutDone.isCompleted) {
-          stdoutDone.completeError(error, stackTrace);
-        }
-      },
-      onDone: () {
-        if (!stdoutDone.isCompleted) {
-          stdoutDone.complete();
-        }
-      },
-      cancelOnError: true,
-    );
-    final stderrCollector = CockpitProcessOutputCollector(process.stderr);
+    Process? process;
+    IOSink? sink;
+    StreamSubscription<List<int>>? stdoutSubscription;
+    CockpitProcessOutputCollector? stderrCollector;
+    var succeeded = false;
 
     try {
+      outputFile.parent.createSync(recursive: true);
+      if (outputFile.existsSync()) {
+        outputFile.deleteSync();
+      }
+      process = await _processStarter(_executable, <String>[
+        '-s',
+        _deviceId,
+        'exec-out',
+        'screencap',
+        '-p',
+      ]);
+      final activeSink = outputFile.openWrite();
+      sink = activeSink;
+      final stdoutDone = Completer<void>();
+      var lastStdoutDataAt = DateTime.now();
+      stdoutSubscription = process.stdout.listen(
+        (chunk) {
+          lastStdoutDataAt = DateTime.now();
+          activeSink.add(chunk);
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!stdoutDone.isCompleted) {
+            stdoutDone.completeError(error, stackTrace);
+          }
+        },
+        onDone: () {
+          if (!stdoutDone.isCompleted) {
+            stdoutDone.complete();
+          }
+        },
+        cancelOnError: true,
+      );
+      stderrCollector = CockpitProcessOutputCollector(process.stderr);
+
       final exitCode = await process.exitCode.timeout(_timeout);
       await _waitForCaptureStream(stdoutDone.future, () => lastStdoutDataAt);
       await _cancelCaptureSubscription(stdoutSubscription);
+      stdoutSubscription = null;
       final stderr = await stderrCollector.collectText();
-      await _closeCaptureSink(sink);
+      stderrCollector = null;
+      await _closeCaptureSink(activeSink);
+      sink = null;
       stopwatch.stop();
 
       if (exitCode != 0) {
@@ -109,6 +118,7 @@ final class CockpitAdbCaptureAdapter implements CockpitHostCaptureAdapter {
         details: <String, Object?>{'deviceId': _deviceId},
       );
       if (!execution.result.success) return execution;
+      succeeded = true;
       final surface = await _readSurfaceRelation();
       if (surface == null) return execution;
       final result = execution.result;
@@ -135,10 +145,19 @@ final class CockpitAdbCaptureAdapter implements CockpitHostCaptureAdapter {
         runtimeSteps: execution.runtimeSteps,
       );
     } on TimeoutException {
-      process.kill(ProcessSignal.sigkill);
-      await _cancelCaptureSubscription(stdoutSubscription);
-      await stderrCollector.cancel();
-      await _closeCaptureSink(sink);
+      process?.kill(ProcessSignal.sigkill);
+      if (stdoutSubscription != null) {
+        await _cancelCaptureSubscription(stdoutSubscription);
+        stdoutSubscription = null;
+      }
+      if (stderrCollector != null) {
+        await stderrCollector.cancel();
+        stderrCollector = null;
+      }
+      if (sink != null) {
+        await _closeCaptureSink(sink);
+        sink = null;
+      }
       stopwatch.stop();
       return cockpitFailedCaptureExecution(
         command: command,
@@ -147,10 +166,19 @@ final class CockpitAdbCaptureAdapter implements CockpitHostCaptureAdapter {
         details: <String, Object?>{'deviceId': _deviceId},
       );
     } on Object catch (error) {
-      process.kill(ProcessSignal.sigkill);
-      await _cancelCaptureSubscription(stdoutSubscription);
-      await stderrCollector.cancel();
-      await _closeCaptureSink(sink);
+      process?.kill(ProcessSignal.sigkill);
+      if (stdoutSubscription != null) {
+        await _cancelCaptureSubscription(stdoutSubscription);
+        stdoutSubscription = null;
+      }
+      if (stderrCollector != null) {
+        await stderrCollector.cancel();
+        stderrCollector = null;
+      }
+      if (sink != null) {
+        await _closeCaptureSink(sink);
+        sink = null;
+      }
       stopwatch.stop();
       return cockpitFailedCaptureExecution(
         command: command,
@@ -161,6 +189,19 @@ final class CockpitAdbCaptureAdapter implements CockpitHostCaptureAdapter {
           'error': error.toString(),
         },
       );
+    } finally {
+      if (stdoutSubscription != null) {
+        await _cancelCaptureSubscription(stdoutSubscription);
+      }
+      if (stderrCollector != null) {
+        await stderrCollector.cancel();
+      }
+      if (sink != null) {
+        await _closeCaptureSink(sink);
+      }
+      if (!succeeded) {
+        await cockpitDeleteCaptureTempFile(outputFile);
+      }
     }
   }
 

@@ -36,22 +36,24 @@ void main() {
 
     final configuration = cockpitReadFlutterLaunchConfiguration(
       parser.parse(const <String>[
-        '--flutter-command=fvm flutter',
+        '--flutter-command=fvm',
         '--flutter-command',
-        'mise exec -- flutter',
+        'flutter',
       ]),
     );
 
     expect(configuration, <String, Object?>{
-      'flutterCommand': <String>[
-        'fvm',
-        'flutter',
-        'mise',
-        'exec',
-        '--',
-        'flutter',
-      ],
+      'flutterCommand': <String>['fvm', 'flutter'],
     });
+    expect(
+      () => cockpitReadFlutterLaunchConfiguration(
+        parser.parse(const <String>[
+          '--flutter-command',
+          'mise exec -- flutter',
+        ]),
+      ),
+      throwsArgumentError,
+    );
   });
 
   test('omits an empty launch configuration', () {

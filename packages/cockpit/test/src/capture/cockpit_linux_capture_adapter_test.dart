@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:cockpit/src/capture/cockpit_host_capture_adapter.dart';
 import 'package:cockpit/src/capture/cockpit_linux_capture_adapter.dart';
 import 'package:cockpit/src/platform/linux/cockpit_linux_window_target.dart';
 import 'package:cockpit/src/recording/cockpit_linux_recording_adapter.dart';
@@ -441,6 +442,37 @@ void main() {
       );
     },
   );
+
+  test('linux capture failure deletes owned capture temp directory', () async {
+    late File createdFile;
+    final adapter = CockpitLinuxCaptureAdapter(
+      appId: 'cockpit_demo',
+      captureExecutables: const <String>['grim'],
+      tempFileFactory: (name) async {
+        createdFile = await cockpitCreateCaptureTempFile(name);
+        return createdFile;
+      },
+      processRunner: (executable, arguments) async {
+        throw ProcessException(executable, arguments, 'missing', 127);
+      },
+      activationSettleDelay: Duration.zero,
+    );
+    addTearDown(() => cockpitDeleteOwnedCaptureTempDir(createdFile));
+
+    final execution = await adapter.capture(
+      CockpitCommand(
+        commandId: 'capture-linux-cleanup',
+        commandType: CockpitCommandType.captureScreenshot,
+        screenshotRequest: const CockpitScreenshotRequest(
+          reason: CockpitScreenshotReason.acceptance,
+          name: 'linux-cleanup',
+        ),
+      ),
+    );
+
+    expect(execution.result.success, isFalse);
+    expect(createdFile.parent.existsSync(), isFalse);
+  });
 }
 
 final List<int> _opaquePng = base64Decode(

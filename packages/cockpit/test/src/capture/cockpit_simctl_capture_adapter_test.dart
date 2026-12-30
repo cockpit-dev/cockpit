@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:cockpit/src/capture/cockpit_host_capture_adapter.dart';
 import 'package:cockpit/src/capture/cockpit_simctl_capture_adapter.dart';
 import 'package:test/test.dart';
 
@@ -201,6 +202,24 @@ void main() {
     final execution = await adapter.capture(captureCommand(timeoutMs: 250));
 
     expect(execution.result.success, isTrue);
+  });
+
+  test('simctl capture failure deletes owned capture temp directory', () async {
+    late File createdFile;
+    final adapter = CockpitSimctlCaptureAdapter(
+      deviceId: 'SIM-UDID',
+      processRunner: (_, _) async => ProcessResult(0, 1, '', 'boom'),
+      tempFileFactory: (name) async {
+        createdFile = await cockpitCreateCaptureTempFile(name);
+        return createdFile;
+      },
+    );
+    addTearDown(() => cockpitDeleteOwnedCaptureTempDir(createdFile));
+
+    final execution = await adapter.capture(captureCommand());
+
+    expect(execution.result.success, isFalse);
+    expect(createdFile.parent.existsSync(), isFalse);
   });
 }
 

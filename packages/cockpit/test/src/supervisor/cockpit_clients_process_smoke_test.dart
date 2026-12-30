@@ -104,7 +104,10 @@ cases:
         await File(p.join(temporary.path, 'authorization.json')).writeAsString(
           jsonEncode(<String, Object?>{
             'schemaVersion': 'cockpit.supervisor.authorization/v2',
-            'allowedDangerousOperations': <String>['target.launch'],
+            'allowedDangerousOperations': <String>[
+              'target.launch',
+              'target.register',
+            ],
             'allowedOperationSafetyEffects': <String>['externalSideEffect'],
             'allowedTargetEnvironments': <String>[
               'development',

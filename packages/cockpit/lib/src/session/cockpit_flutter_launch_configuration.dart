@@ -30,6 +30,108 @@ const Set<String> _reservedFlutterArgs = <String>{
 
 const Set<String> _reservedEnvironmentNames = <String>{'TMPDIR', 'TMP', 'TEMP'};
 
+const Set<String> _blockedEnvironmentNames = <String>{
+  ..._reservedEnvironmentNames,
+  'BASH_ENV',
+  'ENV',
+  'CDPATH',
+  'IFS',
+  'PATH',
+  'PATHEXT',
+  'NODE_OPTIONS',
+  'PYTHONSTARTUP',
+  'PYTHONPATH',
+  'RUBYOPT',
+  'PERL5OPT',
+  'JAVA_TOOL_OPTIONS',
+  '_JAVA_OPTIONS',
+  'GCONV_PATH',
+  'HOSTALIASES',
+  'LOCALDOMAIN',
+  'RES_OPTIONS',
+  'SSLKEYLOGFILE',
+};
+
+const List<String> _blockedEnvironmentPrefixes = <String>['LD_', 'DYLD_'];
+
+const Set<String> _allowedFlutterExecutables = <String>{
+  'flutter',
+  'flutter.bat',
+};
+
+void cockpitValidateFlutterCommand(
+  List<String> flutterCommand, {
+  bool allowUnsafe = false,
+}) {
+  if (flutterCommand.isEmpty) return;
+  for (final token in flutterCommand) {
+    if (token.trim().isEmpty ||
+        token.contains('\u0000') ||
+        token.contains('\r') ||
+        token.contains('\n')) {
+      throw ArgumentError.value(
+        token,
+        'flutterCommand',
+        'Flutter command entries must be non-empty single-line arguments.',
+      );
+    }
+  }
+  if (allowUnsafe) return;
+  final executable = flutterCommand.first.replaceAll(r'\', '/');
+  if (executable.split('/').contains('..')) {
+    throw ArgumentError.value(
+      flutterCommand.first,
+      'flutterCommand',
+      'Flutter command executable path must not contain parent traversals.',
+    );
+  }
+  final basename = _commandBasename(executable).toLowerCase();
+  if (_allowedFlutterExecutables.contains(basename)) {
+    if (flutterCommand.length != 1) {
+      throw ArgumentError.value(
+        flutterCommand,
+        'flutterCommand',
+        'Direct Flutter commands must contain only the executable.',
+      );
+    }
+    return;
+  }
+  if (basename == 'fvm') {
+    if (flutterCommand.length != 2 ||
+        !_allowedFlutterExecutables.contains(
+          _commandBasename(flutterCommand[1]).toLowerCase(),
+        )) {
+      throw ArgumentError.value(
+        flutterCommand,
+        'flutterCommand',
+        'FVM flutterCommand must be ["fvm", "flutter"].',
+      );
+    }
+    return;
+  }
+  if (basename == 'dartq') {
+    if (flutterCommand.length != 2 || flutterCommand[1] != 'flutter') {
+      throw ArgumentError.value(
+        flutterCommand,
+        'flutterCommand',
+        'dartq flutterCommand must be ["dartq", "flutter"].',
+      );
+    }
+    return;
+  }
+  throw ArgumentError.value(
+    flutterCommand.first,
+    'flutterCommand',
+    'Flutter command executable must be flutter, flutter.bat, fvm, or dartq.',
+  );
+}
+
+String _commandBasename(String command) {
+  final normalized = command.replaceAll(r'\', '/');
+  final slash = normalized.lastIndexOf('/');
+  return slash < 0 ? normalized : normalized.substring(slash + 1);
+}
+
 final class CockpitFlutterLaunchConfiguration {
   factory CockpitFlutterLaunchConfiguration({
     Iterable<String> dartDefines = const <String>[],
@@ -38,6 +140,7 @@ final class CockpitFlutterLaunchConfiguration {
     Iterable<String> flutterCommand = const <String>[],
     Map<String, String> environment = const <String, String>{},
     bool enableInteractionRecorder = false,
+    bool allowUnsafeFlutterCommand = false,
   }) {
     final normalizedDartDefines = _normalizeDartDefines(dartDefines);
     final normalizedDartDefineFromFiles = _normalizeNonEmptyList(
@@ -48,6 +151,10 @@ final class CockpitFlutterLaunchConfiguration {
     final normalizedFlutterCommand = _normalizeNonEmptyList(
       flutterCommand,
       fieldName: 'flutterCommand',
+    );
+    cockpitValidateFlutterCommand(
+      normalizedFlutterCommand,
+      allowUnsafe: allowUnsafeFlutterCommand,
     );
     final normalizedEnvironment = _normalizeEnvironment(environment);
     return CockpitFlutterLaunchConfiguration._(
@@ -252,8 +359,8 @@ final class CockpitFlutterLaunchConfiguration {
 
   /// Resolves the flutter invocation as an argv prefix. When [flutterCommand]
   /// is empty the single-element fallback executable is used; otherwise the
-  /// custom prefix replaces the bare `flutter` call entirely (for example
-  /// `["fvm", "flutter"]` or `["mise", "exec", "--", "flutter"]`).
+  /// validated prefix replaces the bare `flutter` call (for example
+  /// `["fvm", "flutter"]` or `["dartq", "flutter"]`).
   List<String> resolveFlutterCommand(String fallbackExecutable) =>
       flutterCommand.isEmpty
       ? <String>[fallbackExecutable]
@@ -349,11 +456,27 @@ final class CockpitFlutterLaunchConfiguration {
     final normalized = <String, String>{};
     for (final entry in values.entries) {
       final key = entry.key.trim();
-      if (key.isEmpty || key.contains('=')) {
+      if (key.isEmpty || key.contains('=') || key.contains('\u0000')) {
         throw ArgumentError.value(
           entry.key,
           'environment',
-          'Environment variable names cannot be empty or contain "=".',
+          'Environment variable names cannot be empty or contain "=" or NUL.',
+        );
+      }
+      final upper = key.toUpperCase();
+      if (_blockedEnvironmentNames.contains(upper) ||
+          _blockedEnvironmentPrefixes.any(upper.startsWith)) {
+        throw ArgumentError.value(
+          entry.key,
+          'environment',
+          'Environment variable "$key" is blocked for security or cockpit management.',
+        );
+      }
+      if (entry.value.contains('\u0000')) {
+        throw ArgumentError.value(
+          entry.key,
+          'environment',
+          'Environment variable values cannot contain NUL.',
         );
       }
       normalized[key] = entry.value;

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:crypto/crypto.dart';
 
 import '../foundation/cockpit_home.dart';
 import '../foundation/cockpit_ids.dart';
@@ -198,7 +199,8 @@ final class CockpitDaemonHost {
     request.response.headers.set('Cache-Control', 'no-store');
     request.response.headers.set('X-Content-Type-Options', 'nosniff');
     try {
-      if (!request.connectionInfo!.remoteAddress.isLoopback) {
+      final remoteAddress = request.connectionInfo?.remoteAddress;
+      if (remoteAddress == null || !remoteAddress.isLoopback) {
         return await _error(request, HttpStatus.forbidden, 'loopbackRequired');
       }
       if (request.headers.value('origin') != null ||
@@ -264,7 +266,9 @@ final class CockpitDaemonHost {
         request,
         HttpStatus.badRequest,
         'invalidRequest',
-        message: error.message,
+        message: error.message.length <= 4096
+            ? error.message
+            : '${error.message.substring(0, 4093)}...',
       );
     } on Object {
       await _error(request, HttpStatus.internalServerError, 'internalError');
@@ -292,10 +296,27 @@ final class CockpitDaemonHost {
   }
 
   Future<void> _json(HttpRequest request, int status, Object? body) async {
-    request.response.statusCode = status;
-    request.response.headers.contentType = ContentType.json;
-    request.response.write(jsonEncode(body));
-    await request.response.close();
+    try {
+      request.response.statusCode = status;
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode(body));
+      await request.response.close();
+    } on Object {
+      await _abortResponse(request.response);
+    }
+  }
+
+  Future<void> _abortResponse(HttpResponse response) async {
+    try {
+      final socket = await response.detachSocket(writeHeaders: false);
+      socket.destroy();
+    } on Object {
+      try {
+        await response.close();
+      } on Object {
+        // Response or socket is already closed.
+      }
+    }
   }
 
   Future<void> _error(
@@ -316,12 +337,11 @@ final class CockpitDaemonHost {
 }
 
 bool _constantTimeEquals(String actual, String expected) {
-  var difference = actual.length ^ expected.length;
-  final length = actual.length < expected.length
-      ? actual.length
-      : expected.length;
-  for (var index = 0; index < length; index += 1) {
-    difference |= actual.codeUnitAt(index) ^ expected.codeUnitAt(index);
+  final actualDigest = sha256.convert(utf8.encode(actual)).bytes;
+  final expectedDigest = sha256.convert(utf8.encode(expected)).bytes;
+  var difference = 0;
+  for (var index = 0; index < expectedDigest.length; index += 1) {
+    difference |= actualDigest[index] ^ expectedDigest[index];
   }
   return difference == 0;
 }

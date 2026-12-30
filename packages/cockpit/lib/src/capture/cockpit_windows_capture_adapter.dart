@@ -62,12 +62,12 @@ final class CockpitWindowsCaptureAdapter implements CockpitHostCaptureAdapter {
     final outputFile = await _tempFileFactory(
       cockpitCaptureFileName(request.name),
     );
-    outputFile.parent.createSync(recursive: true);
-    if (outputFile.existsSync()) {
-      outputFile.deleteSync();
-    }
-
+    var succeeded = false;
     try {
+      outputFile.parent.createSync(recursive: true);
+      if (outputFile.existsSync()) {
+        outputFile.deleteSync();
+      }
       final windowTarget = await _windowResolver(
         appId: _appId,
         processId: _processId,
@@ -80,7 +80,7 @@ final class CockpitWindowsCaptureAdapter implements CockpitHostCaptureAdapter {
         timeout: remainingTimeout(),
       ).timeout(remainingTimeout());
       stopwatch.stop();
-      return await cockpitValidateHostCaptureOutput(
+      final execution = await cockpitValidateHostCaptureOutput(
         command: command,
         artifact: artifact,
         durationMs: stopwatch.elapsedMilliseconds,
@@ -91,6 +91,8 @@ final class CockpitWindowsCaptureAdapter implements CockpitHostCaptureAdapter {
           'processId': windowTarget.processId,
         },
       );
+      succeeded = execution.result.success;
+      return execution;
     } on TimeoutException {
       stopwatch.stop();
       return cockpitFailedCaptureExecution(
@@ -139,6 +141,10 @@ final class CockpitWindowsCaptureAdapter implements CockpitHostCaptureAdapter {
         message: 'Windows host screenshot threw an unexpected error.',
         details: <String, Object?>{'appId': _appId, 'error': error.toString()},
       );
+    } finally {
+      if (!succeeded) {
+        await cockpitDeleteCaptureTempFile(outputFile);
+      }
     }
   }
 }

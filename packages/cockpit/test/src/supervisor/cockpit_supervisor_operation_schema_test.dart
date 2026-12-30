@@ -277,6 +277,7 @@ void main() {
           'recorder.pause',
           'recorder.resume',
           'recorder.stop',
+          'recorder.export',
         }.contains(kind),
         reason: kind,
       );

@@ -1,7 +1,9 @@
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 
+import '../remote/cockpit_app_session_client.dart';
 import '../remote/cockpit_remote_session_client.dart';
 import 'cockpit_app_reference_resolver.dart';
+import 'cockpit_interactive_session_lock.dart';
 import 'cockpit_session_registry.dart';
 
 typedef CockpitReadNetworkSnapshotReader =
@@ -15,6 +17,7 @@ final class CockpitReadNetworkRequest {
     this.appId,
     this.appHandlePath,
     this.baseUri,
+    this.authToken = '',
     this.androidDeviceId,
     this.maxEntries = 8,
     this.maxEndpointSummaries = 8,
@@ -25,11 +28,13 @@ final class CockpitReadNetworkRequest {
     this.uriContains,
     this.onlyFailures = false,
     this.statusCodeAtLeast,
+    this.cancellation,
   });
 
   final String? appId;
   final String? appHandlePath;
   final Uri? baseUri;
+  final String authToken;
   final String? androidDeviceId;
   final int maxEntries;
   final int maxEndpointSummaries;
@@ -40,6 +45,7 @@ final class CockpitReadNetworkRequest {
   final String? uriContains;
   final bool onlyFailures;
   final int? statusCodeAtLeast;
+  final Future<void>? cancellation;
 
   CockpitNetworkQuery get networkQuery => CockpitNetworkQuery(
     id: id,
@@ -130,17 +136,16 @@ final class CockpitReadNetworkService {
     required CockpitSessionRegistry registry,
     CockpitAppReferenceResolver? appReferenceResolver,
     CockpitReadNetworkSnapshotReader? readSnapshot,
+    CockpitInteractiveSessionLock? sessionLock,
   }) : _appReferenceResolver =
            appReferenceResolver ??
            CockpitAppReferenceResolver(registry: registry),
-       _readSnapshot =
-           readSnapshot ??
-           ((baseUri, options) => CockpitRemoteSessionClient(
-             baseUri: baseUri,
-           ).readSnapshotDetailed(options: options));
+       _readSnapshot = readSnapshot,
+       _sessionLock = sessionLock ?? CockpitInteractiveSessionLock();
 
   final CockpitAppReferenceResolver _appReferenceResolver;
-  final CockpitReadNetworkSnapshotReader _readSnapshot;
+  final CockpitReadNetworkSnapshotReader? _readSnapshot;
+  final CockpitInteractiveSessionLock _sessionLock;
 
   Future<CockpitReadNetworkResult> read(
     CockpitReadNetworkRequest request,
@@ -149,11 +154,28 @@ final class CockpitReadNetworkService {
       appId: request.appId,
       appHandlePath: request.appHandlePath,
       baseUri: request.baseUri,
+      authToken: request.authToken,
       androidDeviceId: request.androidDeviceId,
     );
+    cockpitEnsureHttpRemoteBaseUri(resolved.baseUri);
     final effectiveAppId = resolved.app?.appId ?? request.appId ?? 'unknown';
-    final snapshot = (await _readSnapshot(
-      resolved.baseUri,
+    final readSnapshot = _readSnapshot;
+    final reader = readSnapshot == null
+        ? (() {
+            final client = CockpitAppSessionClient(
+              baseUri: resolved.baseUri,
+              authToken: resolved.authToken,
+              sessionLock: _sessionLock,
+            );
+            return (CockpitSnapshotOptions options) =>
+                client.readSnapshotDetailed(
+                  options: options,
+                  cancellation: request.cancellation,
+                );
+          })()
+        : (CockpitSnapshotOptions options) =>
+              readSnapshot(resolved.baseUri, options);
+    final snapshot = (await reader(
       CockpitSnapshotOptions(
         includeNetworkActivity: true,
         maxNetworkEntries: _sanitizeMax(request.maxEntries, fallback: 8),
@@ -191,7 +213,7 @@ final class CockpitReadNetworkService {
         ? network.endpointSummaries.sublist(0, maxEndpointSummaries)
         : network.endpointSummaries;
     final recentFailures = await _loadRecentFailures(
-      baseUri: resolved.baseUri,
+      reader: reader,
       request: request,
       snapshot: snapshot,
     );
@@ -223,7 +245,10 @@ final class CockpitReadNetworkService {
   }
 
   Future<List<CockpitNetworkEntry>> _loadRecentFailures({
-    required Uri baseUri,
+    required Future<CockpitRemoteSnapshotResponse> Function(
+      CockpitSnapshotOptions options,
+    )
+    reader,
     required CockpitReadNetworkRequest request,
     required CockpitSnapshot snapshot,
   }) async {
@@ -241,8 +266,7 @@ final class CockpitReadNetworkService {
       return List<CockpitNetworkEntry>.unmodifiable(visibleFailures);
     }
 
-    final failureSnapshot = (await _readSnapshot(
-      baseUri,
+    final failureSnapshot = (await reader(
       CockpitSnapshotOptions(
         includeNetworkActivity: true,
         maxNetworkEntries: _sanitizeMax(request.maxEntries, fallback: 8),

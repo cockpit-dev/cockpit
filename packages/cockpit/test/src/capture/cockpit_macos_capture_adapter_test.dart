@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:cockpit/src/capture/cockpit_host_capture_adapter.dart';
 import 'package:cockpit/src/capture/cockpit_macos_capture_adapter.dart';
 import 'package:cockpit/src/platform/macos/cockpit_macos_window_target.dart';
 import 'package:path/path.dart' as p;
@@ -91,6 +92,7 @@ cp "$script_dir/opaque.png" "$last_arg"
       );
       expect(execution.artifactSourcePaths, isNotEmpty);
       final sourcePath = execution.artifactSourcePaths.values.single;
+      addTearDown(() => cockpitDeleteOwnedCaptureTempDir(File(sourcePath)));
       expect(File(sourcePath).readAsBytesSync(), _opaquePng);
       final log = File(
         p.join(tempDir.path, 'macos-capture.log'),
@@ -263,6 +265,45 @@ cp "$script_dir/opaque.png" "$last_arg"
     expect(execution.result.error?.details['permission'], 'screenRecording');
     expect(execution.result.error?.message, contains('Screen & System Audio'));
     expect(invocations, hasLength(3));
+  });
+
+  test('macos capture failure deletes owned capture temp directory', () async {
+    late File createdFile;
+    final adapter = CockpitMacosCaptureAdapter(
+      appId: 'dev.cockpit.cockpitDemo',
+      processId: 89688,
+      tempFileFactory: (name) async {
+        createdFile = await cockpitCreateCaptureTempFile(name);
+        return createdFile;
+      },
+      windowTargetResolver:
+          ({
+            required appId,
+            required processId,
+            required osascriptExecutable,
+            required processRunner,
+            required timeout,
+            required activationSettleDelay,
+          }) async {
+            throw StateError('No visible macOS window was found.');
+          },
+      activationSettleDelay: Duration.zero,
+    );
+    addTearDown(() => cockpitDeleteOwnedCaptureTempDir(createdFile));
+
+    final execution = await adapter.capture(
+      CockpitCommand(
+        commandId: 'capture-cleanup',
+        commandType: CockpitCommandType.captureScreenshot,
+        screenshotRequest: const CockpitScreenshotRequest(
+          reason: CockpitScreenshotReason.acceptance,
+          name: 'macos-cleanup',
+        ),
+      ),
+    );
+
+    expect(execution.result.success, isFalse);
+    expect(createdFile.parent.existsSync(), isFalse);
   });
 }
 

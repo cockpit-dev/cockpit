@@ -40,4 +40,35 @@ void main() {
       ),
     );
   });
+
+  test('rejects traversal, symlinks, and oversized scenario files', () async {
+    final outside = await Directory.systemTemp.createTemp('cockpit-mock-out-');
+    addTearDown(() => outside.delete(recursive: true));
+    final secret = File(p.join(outside.path, 'secret.yaml'))
+      ..writeAsStringSync('scenario: leaked\n');
+    Link(p.join(workspace.path, 'linked.yaml')).createSync(secret.path);
+    File(p.join(workspace.path, 'oversized.yaml')).writeAsStringSync('a' * 128);
+
+    final boundedRead = cockpitWorkspaceScenarioFileReader(
+      workspace.path,
+      maxBytes: 32,
+    );
+    for (final file in <String>[
+      '../secret.yaml',
+      'linked.yaml',
+      'oversized.yaml',
+    ]) {
+      expect(
+        () => boundedRead(file),
+        throwsA(
+          isA<CockpitTestScenarioFileException>().having(
+            (error) => error.message,
+            'message',
+            contains('is rejected:'),
+          ),
+        ),
+        reason: 'Expected rejection for "$file"',
+      );
+    }
+  });
 }

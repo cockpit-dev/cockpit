@@ -30,19 +30,37 @@ final class CockpitMcpServer {
     CockpitMcpClientProvider? clientProvider,
     CockpitMcpFeatureConfiguration featureConfiguration =
         const CockpitMcpFeatureConfiguration(),
+    CockpitMcpRootsTracker? rootsTracker,
     String serverName = 'cockpit',
     String serverVersion = cockpitVersion,
   }) {
     final create = clientProvider ?? createCockpitSupervisorApiClient;
     Future<CockpitSupervisorApiClient>? cached;
-    Future<CockpitSupervisorApiClient> client() => cached ??= create();
+    Future<CockpitSupervisorApiClient> client() {
+      final existing = cached;
+      if (existing != null) return existing;
+      final next = Future<CockpitSupervisorApiClient>.sync(create);
+      cached = next;
+      unawaited(
+        next.then<void>(
+          (_) {},
+          onError: (Object _) {
+            if (identical(cached, next)) cached = null;
+          },
+        ),
+      );
+      return next;
+    }
+
+    final effectiveRootsTracker = rootsTracker ?? CockpitMcpRootsTracker();
     return CockpitMcpServer(
       tools: <CockpitMcpTool>[
-        ...cockpitMcpApiTools(client),
+        ...cockpitMcpApiTools(client, rootsTracker: effectiveRootsTracker),
         ...cockpitMcpDevelopmentTools(client),
       ],
       resources: cockpitMcpApiResources(client),
       featureConfiguration: featureConfiguration,
+      rootsTracker: effectiveRootsTracker,
       serverName: serverName,
       serverVersion: serverVersion,
     );

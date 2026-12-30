@@ -491,6 +491,7 @@ final class CockpitWorkerInteractiveOperations {
       operation: () => _readLogs.read(
         CockpitReadLogsRequest(
           baseUri: pair.binding.remoteHandle.baseUri,
+          authToken: pair.binding.remoteHandle.authToken,
           maxLines:
               pair.input.optionalInteger(
                 'maxLines',
@@ -539,6 +540,7 @@ final class CockpitWorkerInteractiveOperations {
       operation: () => _readNetwork.read(
         CockpitReadNetworkRequest(
           baseUri: pair.binding.remoteHandle.baseUri,
+          authToken: pair.binding.remoteHandle.authToken,
           maxEntries:
               pair.input.optionalInteger(
                 'maxEntries',
@@ -626,6 +628,7 @@ final class CockpitWorkerInteractiveOperations {
         CockpitReadNetworkBodyRequest(
           sessionId: pair.binding.sessionId,
           baseUri: pair.binding.remoteHandle.baseUri,
+          authToken: pair.binding.remoteHandle.authToken,
           vmServiceUri: vmServiceUri,
           requestId: requestId,
           parts: parts,
@@ -650,6 +653,7 @@ final class CockpitWorkerInteractiveOperations {
       operation: () => _readErrors.read(
         CockpitReadErrorsRequest(
           baseUri: pair.binding.remoteHandle.baseUri,
+          authToken: pair.binding.remoteHandle.authToken,
           maxErrors:
               pair.input.optionalInteger(
                 'maxErrors',

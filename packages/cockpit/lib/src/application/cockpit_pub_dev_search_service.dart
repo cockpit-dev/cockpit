@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'cockpit_application_service_exception.dart';
@@ -178,25 +179,26 @@ final class CockpitPubDevSearchService {
     );
   }
 
+  Future<void> close({bool force = false}) => _httpClient.close(force: force);
+
   Future<String> _read(Uri uri, {required Duration timeout}) {
     return _readWithFallback(uri, timeout: timeout);
   }
 
   Future<String> _readWithFallback(Uri uri, {required Duration timeout}) async {
     try {
-      return await _httpClient
-          .read(uri)
-          .timeout(
-            timeout,
-            onTimeout: () => throw CockpitApplicationServiceException(
-              code: 'pubDevSearchTimedOut',
-              message: 'pub.dev request timed out.',
-              details: <String, Object?>{
-                'uri': uri.toString(),
-                'timeoutMs': timeout.inMilliseconds,
-              },
-            ),
-          );
+      try {
+        return await _httpClient.read(uri, timeout: timeout).timeout(timeout);
+      } on TimeoutException {
+        throw CockpitApplicationServiceException(
+          code: 'pubDevSearchTimedOut',
+          message: 'pub.dev request timed out.',
+          details: <String, Object?>{
+            'uri': uri.toString(),
+            'timeoutMs': timeout.inMilliseconds,
+          },
+        );
+      }
     } on Object catch (primaryError) {
       if (!_enableProcessFallback) {
         rethrow;

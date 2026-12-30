@@ -1,7 +1,7 @@
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 
 import 'cockpit_application_service_exception.dart';
-import '../remote/cockpit_remote_session_client.dart';
+import '../remote/cockpit_app_session_client.dart';
 import 'cockpit_app_reference_resolver.dart';
 import 'cockpit_session_registry.dart';
 
@@ -37,6 +37,7 @@ final class CockpitReadRuntimeErrorsRequest {
     this.appId,
     this.appHandlePath,
     this.baseUri,
+    this.authToken = '',
     this.androidDeviceId,
     this.maxErrors = 20,
     this.includeSessions,
@@ -45,6 +46,7 @@ final class CockpitReadRuntimeErrorsRequest {
   final String? appId;
   final String? appHandlePath;
   final Uri? baseUri;
+  final String authToken;
   final String? androidDeviceId;
   final int maxErrors;
   final bool? includeSessions;
@@ -92,11 +94,7 @@ final class CockpitReadRuntimeErrorsService {
        _appReferenceResolver =
            appReferenceResolver ??
            CockpitAppReferenceResolver(registry: registry),
-       _readSnapshot =
-           readSnapshot ??
-           ((baseUri, options) => CockpitRemoteSessionClient(
-             baseUri: baseUri,
-           ).readSnapshotDetailed(options: options)),
+       _readSnapshot = readSnapshot,
        _maxSnapshotReadAttempts = maxSnapshotReadAttempts < 1
            ? 1
            : maxSnapshotReadAttempts,
@@ -104,7 +102,7 @@ final class CockpitReadRuntimeErrorsService {
 
   final CockpitSessionRegistry _registry;
   final CockpitAppReferenceResolver _appReferenceResolver;
-  final CockpitReadRuntimeErrorsSnapshotReader _readSnapshot;
+  final CockpitReadRuntimeErrorsSnapshotReader? _readSnapshot;
   final int _maxSnapshotReadAttempts;
   final Duration _retryDelay;
 
@@ -120,12 +118,14 @@ final class CockpitReadRuntimeErrorsService {
         appId: request.appId,
         appHandlePath: request.appHandlePath,
         baseUri: request.baseUri,
+        authToken: request.authToken,
         androidDeviceId: request.androidDeviceId,
       );
       appId = resolved.app?.appId ?? request.appId;
       source = 'app_snapshot';
       final snapshot = (await _readSnapshotWithRetry(
         resolved.baseUri,
+        resolved.authToken,
         CockpitSnapshotOptions(
           profile: CockpitSnapshotProfile.investigate,
           includeRuntimeActivity: true,
@@ -192,11 +192,18 @@ final class CockpitReadRuntimeErrorsService {
 
   Future<CockpitRemoteSnapshotResponse> _readSnapshotWithRetry(
     Uri baseUri,
+    String authToken,
     CockpitSnapshotOptions options,
   ) async {
+    final readSnapshot = _readSnapshot;
+    final client = readSnapshot != null
+        ? null
+        : CockpitAppSessionClient(baseUri: baseUri, authToken: authToken);
     for (var attempt = 0; attempt < _maxSnapshotReadAttempts; attempt += 1) {
       try {
-        return await _readSnapshot(baseUri, options);
+        return readSnapshot != null
+            ? await readSnapshot(baseUri, options)
+            : await client!.readSnapshotDetailed(options: options);
       } on CockpitApplicationServiceException catch (error) {
         final shouldRetry =
             attempt + 1 < _maxSnapshotReadAttempts &&

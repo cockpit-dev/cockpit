@@ -91,6 +91,54 @@ void main() {
     );
     expect(execution.artifactSourcePaths, isEmpty);
   });
+
+  test(
+    'validation failure deletes owned systemTemp capture directory',
+    () async {
+      final missingFile = await cockpitCreateCaptureTempFile('missing.png');
+      addTearDown(() => cockpitDeleteOwnedCaptureTempDir(missingFile));
+      expect(missingFile.parent.existsSync(), isTrue);
+
+      final execution = await cockpitValidateHostCaptureOutput(
+        command: _captureCommand(),
+        artifact: const CockpitArtifactRef(
+          role: 'screenshot',
+          relativePath: 'screenshots/missing.png',
+        ),
+        durationMs: 4,
+        outputFile: missingFile,
+        captureDescription: 'test capture',
+      );
+
+      expect(execution.result.success, isFalse);
+      expect(missingFile.parent.existsSync(), isFalse);
+    },
+  );
+
+  test(
+    'cockpitDeleteOwnedCaptureTempDir refuses directories outside systemTemp',
+    () async {
+      final sandbox = await Directory.systemTemp.createTemp(
+        'cockpit_user_sandbox_',
+      );
+      addTearDown(() async {
+        if (sandbox.existsSync()) {
+          await sandbox.delete(recursive: true);
+        }
+      });
+      final userDir = await Directory(
+        '${sandbox.path}/${cockpitCaptureTempDirPrefix}keep',
+      ).create();
+      final userFile = File('${userDir.path}/keep.png')
+        ..writeAsBytesSync(const <int>[1, 2, 3]);
+
+      final deleted = await cockpitDeleteOwnedCaptureTempDir(userFile);
+
+      expect(deleted, isFalse);
+      expect(userDir.existsSync(), isTrue);
+      expect(userFile.existsSync(), isTrue);
+    },
+  );
 }
 
 CockpitCommand _captureCommand() => CockpitCommand(

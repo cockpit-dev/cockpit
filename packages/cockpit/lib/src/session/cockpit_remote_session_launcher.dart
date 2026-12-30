@@ -10,6 +10,7 @@ import '../infrastructure/cockpit_process_manager.dart';
 import '../platform/ios/cockpit_ios_device_connection.dart';
 import '../remote/cockpit_remote_session_client.dart';
 import 'cockpit_android_remote_session_launcher.dart';
+import 'cockpit_flutter_launch_configuration.dart';
 import 'cockpit_ios_physical_remote_session_launcher.dart';
 import 'cockpit_ios_simulator_remote_session_launcher.dart';
 import 'cockpit_linux_remote_session_launcher.dart';
@@ -218,6 +219,7 @@ Future<String> cockpitReadFlutterVersionForCommand(
   List<String> flutterCommand, {
   CockpitFlutterCommandRunner? processRunner,
   String? workingDirectory,
+  bool allowUnsafeFlutterCommand = false,
 }) async {
   if (flutterCommand.isEmpty) {
     throw ArgumentError.value(
@@ -226,6 +228,10 @@ Future<String> cockpitReadFlutterVersionForCommand(
       'Flutter command cannot be empty.',
     );
   }
+  cockpitValidateFlutterCommand(
+    flutterCommand,
+    allowUnsafe: allowUnsafeFlutterCommand,
+  );
   final arguments = <String>[
     ...flutterCommand.skip(1),
     '--version',

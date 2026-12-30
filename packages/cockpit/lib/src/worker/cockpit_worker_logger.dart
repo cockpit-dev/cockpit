@@ -73,34 +73,60 @@ final class CockpitBoundedUtf8LineFramer
 final class CockpitWorkerLogRedactor {
   CockpitWorkerLogRedactor({
     Iterable<String> sensitiveValues = const <String>[],
-  }) : _sensitiveValues = <String>{
+  }) : this._(sensitiveValues: sensitiveValues);
+
+  CockpitWorkerLogRedactor._({
+    Iterable<String> sensitiveValues = const <String>[],
+    CockpitWorkerLogRedactor? parent,
+  }) : _parent = parent,
+       _sensitiveValues = <String>{
          for (final value in sensitiveValues)
-           if (value.isNotEmpty) value,
+           if (value.length >= minimumSensitiveValueLength) value,
        };
 
   static const String redacted = '[REDACTED]';
+  static const int minimumSensitiveValueLength = 6;
   static final RegExp _sensitiveKey = RegExp(
-    r'(?:authorization|bearer|cookie|password|secret|token|api[_-]?key|private[_-]?key)',
+    r'(?:authorization|bearer|cookie|password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key|signature|hmac|csrf|xsrf|credential|jwt)',
     caseSensitive: false,
   );
   static final RegExp _inlineCredential = RegExp(
-    r'(bearer\s+|(?:password|secret|token|api[_-]?key)\s*[=:]\s*)([^\s,;]+)',
+    r'(bearer\s+|(?:password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key|signature|hmac|csrf|xsrf|credential|jwt)\s*[=:]\s*)([^\s,;]+)',
     caseSensitive: false,
   );
+  static final RegExp _tokenValue = RegExp(
+    r'\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b',
+  );
 
+  final CockpitWorkerLogRedactor? _parent;
   final Set<String> _sensitiveValues;
 
+  CockpitWorkerLogRedactor fork({
+    Iterable<String> sensitiveValues = const <String>[],
+  }) => CockpitWorkerLogRedactor._(
+    sensitiveValues: sensitiveValues,
+    parent: this,
+  );
+
   void registerSensitiveValue(String value) {
-    if (value.isNotEmpty) _sensitiveValues.add(value);
+    if (value.length >= minimumSensitiveValueLength) {
+      _sensitiveValues.add(value);
+    }
   }
 
   String redactText(String value) => _redactString(value);
 
   bool containsSensitiveValue(String value) =>
-      _sensitiveValues.any(value.contains);
+      _effectiveSensitiveValues().any(value.contains);
 
   CockpitSensitiveByteScanner sensitiveByteScanner() =>
-      CockpitSensitiveByteScanner(_sensitiveValues);
+      CockpitSensitiveByteScanner(_effectiveSensitiveValues());
+
+  Set<String> _effectiveSensitiveValues() {
+    final parent = _parent;
+    if (parent == null) return _sensitiveValues;
+    return <String>{...parent._effectiveSensitiveValues(), ..._sensitiveValues};
+  }
 
   Object? redact(Object? value, {String? key}) {
     if (key != null &&
@@ -124,7 +150,11 @@ final class CockpitWorkerLogRedactor {
       _inlineCredential,
       (match) => '${match.group(1)}$redacted',
     );
-    final sensitive = _sensitiveValues.toList()
+    result = result.replaceAll(_tokenValue, redacted);
+    if (_sensitiveValues.isEmpty && _parent == null) return result;
+    final allSensitive = _effectiveSensitiveValues();
+    if (allSensitive.isEmpty) return result;
+    final sensitive = allSensitive.toList()
       ..sort((left, right) => right.length.compareTo(left.length));
     for (final item in sensitive) {
       result = result.replaceAll(item, redacted);

@@ -16,6 +16,7 @@ import '../foundation/cockpit_locked_json_store.dart';
 import '../foundation/cockpit_permissions.dart';
 import '../foundation/cockpit_storage_key.dart';
 import '../foundation/cockpit_version.dart';
+import '../infrastructure/cockpit_http_client.dart';
 import '../infrastructure/cockpit_process_manager.dart';
 import '../registry/cockpit_registry_models.dart';
 import '../registry/cockpit_workspace_registry.dart';
@@ -97,12 +98,14 @@ final class CockpitSupervisorRuntime
     required CockpitSystemControlService systemControl,
     required CockpitCreateProjectService createProject,
     required CockpitPubDevSearchService packageSearch,
+    CockpitHttpClient? httpClient,
     required this.runAdmissions,
     required Map<String, CockpitSupervisorRunProjection> projections,
   }) : _listLaunchTargets = listLaunchTargets,
        _systemControl = systemControl,
        _createProject = createProject,
        _packageSearch = packageSearch,
+       _httpClient = httpClient,
        _projections = projections;
 
   final CockpitSupervisorResourceRegistry resources;
@@ -114,6 +117,7 @@ final class CockpitSupervisorRuntime
   final CockpitSystemControlService _systemControl;
   final CockpitCreateProjectService _createProject;
   final CockpitPubDevSearchService _packageSearch;
+  final CockpitHttpClient? _httpClient;
   final CockpitSupervisorRunAdmissionStore runAdmissions;
   final Map<String, CockpitSupervisorRunProjection> _projections;
   final Map<String, Future<void>> _workerInitialization = {};
@@ -197,6 +201,7 @@ final class CockpitSupervisorRuntime
       ),
       allowedEnvironmentSecretNames: policy.allowedEnvironmentSecretNames,
     );
+    final httpClient = DefaultCockpitHttpClient();
     return CockpitSupervisorRuntime._(
       resources: resources,
       workerPool: CockpitWorkerPool(launcher: launcher),
@@ -206,7 +211,11 @@ final class CockpitSupervisorRuntime
       listLaunchTargets: CockpitListLaunchTargetsService(),
       systemControl: CockpitSystemControlService(),
       createProject: CockpitCreateProjectService(),
-      packageSearch: CockpitPubDevSearchService(),
+      packageSearch: CockpitPubDevSearchService(
+        httpClient: httpClient,
+        enableProcessFallback: true,
+      ),
+      httpClient: httpClient,
       runAdmissions: runAdmissions,
       projections: projections,
     );
@@ -1478,6 +1487,11 @@ final class CockpitSupervisorRuntime
     await workerPool.close(
       grace: emergency ? Duration.zero : const Duration(seconds: 10),
     );
+    try {
+      await _httpClient?.close(force: emergency);
+    } on Object {
+      // Shutdown continues so supervisor teardown cannot be blocked by HTTP close.
+    }
   }
 
   Future<CockpitWorkspaceWorkerSpec> _workerSpec(String workspaceId) async {

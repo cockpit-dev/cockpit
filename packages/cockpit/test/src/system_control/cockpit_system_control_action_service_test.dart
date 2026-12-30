@@ -10,6 +10,8 @@ import 'package:cockpit/src/system_control/cockpit_android_ui_automation_client.
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:cockpit/src/adapters/cockpit_capture_adapter.dart';
 import 'package:cockpit/src/adapters/cockpit_recording_adapter.dart';
+import 'package:cockpit/src/capture/cockpit_host_capture_adapter.dart';
+import 'package:cockpit/src/recording/cockpit_host_recording_adapter.dart';
 import 'package:cockpit/src/system_control/cockpit_ios_webdriver_agent_client.dart';
 import 'package:cockpit/src/system_control/cockpit_linux_at_spi_tree.dart';
 import 'package:cockpit/src/system_control/cockpit_macos_accessibility_tree.dart';
@@ -4555,6 +4557,88 @@ void main() {
   );
 
   test(
+    'captureScreenshot deletes owned systemTemp capture dir after copy and keeps user dirs',
+    () async {
+      final ownedSource = await cockpitCreateCaptureTempFile('capture.png');
+      await ownedSource.writeAsBytes(<int>[137, 80, 78, 71]);
+      addTearDown(() => cockpitDeleteOwnedCaptureTempDir(ownedSource));
+
+      final sandbox = await Directory.systemTemp.createTemp(
+        'cockpit_system_capture_sandbox_',
+      );
+      addTearDown(() async {
+        if (sandbox.existsSync()) {
+          await sandbox.delete(recursive: true);
+        }
+      });
+      final copiedOutput = File('${sandbox.path}/copied.png');
+      final service = _actionServiceWithReachableAndroid(
+        captureAdapterFactory: (_) => _FakeCaptureAdapter(ownedSource),
+      );
+
+      final ownedResult = await service.run(
+        CockpitSystemControlActionRequest(
+          platform: 'android',
+          deviceId: 'emulator-5554',
+          action: CockpitSystemControlAction.captureScreenshot,
+          parameters: <String, Object?>{'outputPath': copiedOutput.path},
+        ),
+      );
+
+      expect(ownedResult.success, isTrue);
+      expect(await copiedOutput.readAsBytes(), <int>[137, 80, 78, 71]);
+      expect(ownedSource.parent.existsSync(), isFalse);
+
+      // A user-owned directory with the same prefix outside systemTemp must stay intact.
+      final userDir = await Directory(
+        '${sandbox.path}/${cockpitCaptureTempDirPrefix}user',
+      ).create();
+      final userSource = File('${userDir.path}/user.png')
+        ..writeAsBytesSync(<int>[1, 2, 3]);
+      final userCopy = File('${sandbox.path}/user-copied.png');
+      final userService = _actionServiceWithReachableAndroid(
+        captureAdapterFactory: (_) => _FakeCaptureAdapter(userSource),
+      );
+
+      final userResult = await userService.run(
+        CockpitSystemControlActionRequest(
+          platform: 'android',
+          deviceId: 'emulator-5554',
+          action: CockpitSystemControlAction.captureScreenshot,
+          parameters: <String, Object?>{'outputPath': userCopy.path},
+        ),
+      );
+
+      expect(userResult.success, isTrue);
+      expect(await userCopy.readAsBytes(), <int>[1, 2, 3]);
+      expect(userDir.existsSync(), isTrue);
+      expect(userSource.existsSync(), isTrue);
+
+      // Destination inside the owned capture temp dir must not be deleted.
+      final insideSource = await cockpitCreateCaptureTempFile('src.png');
+      await insideSource.writeAsBytes(<int>[4, 5, 6]);
+      addTearDown(() => cockpitDeleteOwnedCaptureTempDir(insideSource));
+      final insideOutput = File('${insideSource.parent.path}/dest.png');
+      final insideService = _actionServiceWithReachableAndroid(
+        captureAdapterFactory: (_) => _FakeCaptureAdapter(insideSource),
+      );
+
+      final insideResult = await insideService.run(
+        CockpitSystemControlActionRequest(
+          platform: 'android',
+          deviceId: 'emulator-5554',
+          action: CockpitSystemControlAction.captureScreenshot,
+          parameters: <String, Object?>{'outputPath': insideOutput.path},
+        ),
+      );
+
+      expect(insideResult.success, isTrue);
+      expect(insideOutput.existsSync(), isTrue);
+      expect(await insideOutput.readAsBytes(), <int>[4, 5, 6]);
+    },
+  );
+
+  test(
     'captureScreenshot rejects non-string name before adapter capture',
     () async {
       final captureAdapter = _CountingCaptureAdapter();
@@ -4893,6 +4977,41 @@ void main() {
         121,
         112,
       ]);
+    },
+  );
+
+  test(
+    'stopRecording deletes owned systemTemp recording dir after copy',
+    () async {
+      final ownedSource = await cockpitCreateRecordingTempFile('flow.mp4');
+      await ownedSource.writeAsBytes(<int>[0, 0, 0, 24, 102, 116, 121, 112]);
+      addTearDown(() => cockpitDeleteOwnedRecordingTempDir(ownedSource));
+      final sandbox = await Directory.systemTemp.createTemp(
+        'cockpit_system_recording_cleanup_',
+      );
+      addTearDown(() async {
+        if (sandbox.existsSync()) {
+          await sandbox.delete(recursive: true);
+        }
+      });
+      final outputFile = File('${sandbox.path}/flow.mp4');
+      final service = _actionServiceWithReachableAndroid(
+        recordingAdapterFactory: (_) =>
+            _FakeRecordingAdapter(sourceFilePath: ownedSource.path),
+      );
+
+      final result = await service.run(
+        CockpitSystemControlActionRequest(
+          platform: 'android',
+          deviceId: 'emulator-5554',
+          action: CockpitSystemControlAction.stopRecording,
+          parameters: <String, Object?>{'outputPath': outputFile.path},
+        ),
+      );
+
+      expect(result.success, isTrue);
+      expect(outputFile.existsSync(), isTrue);
+      expect(ownedSource.parent.existsSync(), isFalse);
     },
   );
 

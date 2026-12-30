@@ -120,11 +120,13 @@ final class CockpitSupervisorHttpApi {
           return;
         }
         if (request.method == 'POST') {
-          final result = await runtime.executeSupervisorOperation(
-            CockpitOperationInvocation.fromJson(
-              await support.readJson(request),
-            ),
+          final invocation = CockpitOperationInvocation.fromJson(
+            await support.readJson(request),
           );
+          if (invocation.kind == 'target.register') {
+            cockpitValidateTargetRegistrationUrls(invocation.input);
+          }
+          final result = await runtime.executeSupervisorOperation(invocation);
           await support.json(request, HttpStatus.ok, result.toJson());
           return;
         }
@@ -186,17 +188,14 @@ final class CockpitSupervisorHttpApi {
         path[5],
         path[7],
       );
-      request.response.statusCode = HttpStatus.ok;
-      request.response.headers
-        ..contentType = ContentType.parse(artifact.mediaType)
-        ..contentLength = artifact.sizeBytes
-        ..set('Digest', 'sha-256=${artifact.sha256}')
-        ..set(
-          'Content-Disposition',
-          'attachment; filename="${artifact.artifactId}"',
-        );
-      await request.response.addStream(artifact.file.openRead());
-      await request.response.close();
+      await _streamArtifact(
+        request,
+        file: artifact.file,
+        mediaType: artifact.mediaType,
+        sizeBytes: artifact.sizeBytes,
+        sha256: artifact.sha256,
+        artifactId: artifact.artifactId,
+      );
       return;
     }
     if (path.length == 4) {
@@ -376,6 +375,9 @@ final class CockpitSupervisorHttpApi {
         final invocation = CockpitOperationInvocation.fromJson(
           await support.readJson(request),
         );
+        if (invocation.kind == 'target.register') {
+          cockpitValidateTargetRegistrationUrls(invocation.input);
+        }
         final result = await runtime.executeWorkspaceOperation(
           workspaceId,
           invocation,
@@ -541,20 +543,45 @@ final class CockpitSupervisorHttpApi {
         return _methodNotAllowed(request, const <String>['GET']);
       }
       final artifact = await runtime.artifactFile(runId, path[5]);
-      request.response.statusCode = HttpStatus.ok;
-      request.response.headers
-        ..contentType = ContentType.parse(artifact.resource.mediaType)
-        ..contentLength = artifact.resource.sizeBytes
-        ..set('Digest', 'sha-256=${artifact.resource.sha256}')
-        ..set(
-          'Content-Disposition',
-          'attachment; filename="${artifact.resource.artifactId}"',
-        );
-      await request.response.addStream(artifact.file.openRead());
-      await request.response.close();
+      await _streamArtifact(
+        request,
+        file: artifact.file,
+        mediaType: artifact.resource.mediaType,
+        sizeBytes: artifact.resource.sizeBytes,
+        sha256: artifact.resource.sha256,
+        artifactId: artifact.resource.artifactId,
+      );
       return;
     }
     await _notFound(request);
+  }
+
+  Future<void> _streamArtifact(
+    HttpRequest request, {
+    required File file,
+    required String mediaType,
+    required int sizeBytes,
+    required String sha256,
+    required String artifactId,
+  }) async {
+    var headersCommitted = false;
+    try {
+      request.response.statusCode = HttpStatus.ok;
+      request.response.headers
+        ..contentType = ContentType.parse(mediaType)
+        ..contentLength = sizeBytes
+        ..set('Digest', 'sha-256=$sha256')
+        ..set('Content-Disposition', 'attachment; filename="$artifactId"');
+      headersCommitted = true;
+      await request.response.addStream(file.openRead());
+      await request.response.close();
+    } on Object catch (error, stackTrace) {
+      if (!headersCommitted) rethrow;
+      if (error is! SocketException && error is! HttpException) {
+        support.onInternalError?.call(request, error, stackTrace);
+      }
+      await cockpitAbortHttpResponse(request.response);
+    }
   }
 
   Future<void> _notFound(HttpRequest request) => support.error(

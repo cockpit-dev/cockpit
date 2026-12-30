@@ -3,12 +3,16 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../infrastructure/cockpit_process_manager.dart';
+import '../infrastructure/cockpit_process_output_collector.dart';
 import 'cockpit_json_rpc_peer.dart';
+
+const int cockpitDefaultWorkerMaxOutputBytes = 4 * 1024 * 1024;
 
 final class CockpitWorkerProcessManager implements CockpitProcessManager {
   CockpitWorkerProcessManager({
     CockpitProcessManager? delegate,
     Map<String, String>? environment,
+    this.maxOutputBytes = cockpitDefaultWorkerMaxOutputBytes,
   }) : _delegate = delegate ?? const LocalCockpitProcessManager(),
        _environment = Map<String, String>.unmodifiable(
          cockpitMinimumChildEnvironment(environment: environment),
@@ -16,6 +20,7 @@ final class CockpitWorkerProcessManager implements CockpitProcessManager {
 
   final CockpitProcessManager _delegate;
   final Map<String, String> _environment;
+  final int maxOutputBytes;
   final Object _scopeKey = Object();
 
   Future<T> runScoped<T>(
@@ -55,12 +60,27 @@ final class CockpitWorkerProcessManager implements CockpitProcessManager {
       includeParentEnvironment: includeParentEnvironment,
       runInShell: runInShell,
     );
-    final stdoutFuture = _collect(process.stdout, stdoutEncoding);
-    final stderrFuture = _collect(process.stderr, stderrEncoding);
-    final exitCode = await process.exitCode;
+    final stdoutCollector = CockpitProcessOutputCollector(
+      process.stdout,
+      maxBytes: maxOutputBytes,
+    );
+    final stderrCollector = CockpitProcessOutputCollector(
+      process.stderr,
+      maxBytes: maxOutputBytes,
+    );
+    final int exitCode;
+    try {
+      exitCode = await process.exitCode;
+    } on Object {
+      await Future.wait<void>(<Future<void>>[
+        stdoutCollector.cancel(),
+        stderrCollector.cancel(),
+      ]);
+      rethrow;
+    }
     final output = await Future.wait<Object>(<Future<Object>>[
-      stdoutFuture,
-      stderrFuture,
+      _collectOutput(stdoutCollector, stdoutEncoding),
+      _collectOutput(stderrCollector, stderrEncoding),
     ]);
     final scope = Zone.current[_scopeKey] as _WorkerProcessScope?;
     scope?.cancellation.throwIfCancelled();
@@ -93,15 +113,22 @@ final class CockpitWorkerProcessManager implements CockpitProcessManager {
   }
 }
 
-Future<Object> _collect(Stream<List<int>> stream, Encoding? encoding) async {
+Future<Object> _collectOutput(
+  CockpitProcessOutputCollector collector,
+  Encoding? encoding,
+) async {
+  final bytes = await collector.collectBytes();
   if (encoding == null) {
-    final bytes = <int>[];
-    await for (final chunk in stream) {
-      bytes.addAll(chunk);
-    }
     return bytes;
   }
-  return stream.transform(encoding.decoder).join();
+  if (identical(encoding, utf8)) {
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+  try {
+    return encoding.decode(bytes);
+  } on FormatException {
+    return utf8.decode(bytes, allowMalformed: true);
+  }
 }
 
 final class _WorkerProcessScope {

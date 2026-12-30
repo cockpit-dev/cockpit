@@ -3,10 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:path/path.dart' as p;
 
 import '../adapters/cockpit_capture_adapter.dart';
 import '../adapters/cockpit_recording_adapter.dart';
 import '../capture/cockpit_adb_capture_adapter.dart';
+import '../capture/cockpit_host_capture_adapter.dart';
 import '../capture/cockpit_linux_capture_adapter.dart';
 import '../capture/cockpit_macos_capture_adapter.dart';
 import '../capture/cockpit_simctl_capture_adapter.dart';
@@ -17,6 +19,7 @@ import '../platform/windows/cockpit_windows_native_input.dart';
 import '../platform/windows/cockpit_windows_window_target.dart';
 import '../platform/macos/cockpit_macos_application_activation.dart';
 import '../recording/cockpit_adb_recording_adapter.dart';
+import '../recording/cockpit_host_recording_adapter.dart';
 import '../recording/cockpit_linux_recording_adapter.dart';
 import '../recording/cockpit_macos_recording_adapter.dart';
 import '../recording/cockpit_simctl_recording_adapter.dart';
@@ -3035,11 +3038,49 @@ Future<String> _copyArtifactToOutputPath({
   final outputFile = File(outputPath);
   await outputFile.parent.create(recursive: true);
   final sourceFile = File(sourcePath);
-  if (sourceFile.absolute.path == outputFile.absolute.path) {
+  final normalizedSource = p.normalize(sourceFile.absolute.path);
+  final normalizedOutput = p.normalize(outputFile.absolute.path);
+  if (normalizedSource == normalizedOutput) {
     return outputFile.path;
   }
   await sourceFile.copy(outputFile.path);
+  await _deleteOwnedSystemTempArtifact(
+    sourceFile: sourceFile,
+    outputFile: outputFile,
+  );
   return outputFile.path;
+}
+
+Future<void> _deleteOwnedSystemTempArtifact({
+  required File sourceFile,
+  required File outputFile,
+}) async {
+  final sourceParent = sourceFile.parent;
+  final parentName = p.basename(sourceParent.path);
+  final isCaptureTemp = parentName.startsWith(cockpitCaptureTempDirPrefix);
+  final isRecordingTemp = parentName.startsWith(cockpitRecordingTempDirPrefix);
+  if (!isCaptureTemp && !isRecordingTemp) {
+    return;
+  }
+  try {
+    final canonicalParent = p.normalize(
+      await sourceParent.resolveSymbolicLinks(),
+    );
+    final canonicalOutput = p.normalize(
+      await outputFile.resolveSymbolicLinks(),
+    );
+    if (p.equals(canonicalParent, canonicalOutput) ||
+        p.isWithin(canonicalParent, canonicalOutput)) {
+      return;
+    }
+  } on Object {
+    return;
+  }
+  if (isCaptureTemp) {
+    await cockpitDeleteOwnedCaptureTempDir(sourceFile);
+  } else {
+    await cockpitDeleteOwnedRecordingTempDir(sourceFile);
+  }
 }
 
 String _describeSystemControlError(Object error) {

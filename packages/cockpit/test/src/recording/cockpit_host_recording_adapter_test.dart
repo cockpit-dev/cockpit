@@ -29,4 +29,34 @@ void main() {
     },
     skip: Platform.isWindows ? 'Unix process probing only.' : false,
   );
+
+  test(
+    'cockpitDeleteOwnedRecordingTempDir deletes owned temp dir and refuses user dirs',
+    () async {
+      final ownedFile = await cockpitCreateRecordingTempFile('flow.mp4');
+      addTearDown(() => cockpitDeleteOwnedRecordingTempDir(ownedFile));
+      expect(ownedFile.parent.existsSync(), isTrue);
+
+      expect(await cockpitDeleteOwnedRecordingTempDir(ownedFile), isTrue);
+      expect(ownedFile.parent.existsSync(), isFalse);
+
+      final sandbox = await Directory.systemTemp.createTemp(
+        'cockpit_user_recording_sandbox_',
+      );
+      addTearDown(() async {
+        if (sandbox.existsSync()) {
+          await sandbox.delete(recursive: true);
+        }
+      });
+      final userDir = await Directory(
+        '${sandbox.path}/${cockpitRecordingTempDirPrefix}keep',
+      ).create();
+      final userFile = File('${userDir.path}/keep.mp4')
+        ..writeAsBytesSync(const <int>[1, 2, 3]);
+
+      expect(await cockpitDeleteOwnedRecordingTempDir(userFile), isFalse);
+      expect(userDir.existsSync(), isTrue);
+      expect(userFile.existsSync(), isTrue);
+    },
+  );
 }

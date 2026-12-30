@@ -46,12 +46,12 @@ final class CockpitSimctlCaptureAdapter implements CockpitHostCaptureAdapter {
     final outputFile = await _tempFileFactory(
       cockpitCaptureFileName(request.name),
     );
-    outputFile.parent.createSync(recursive: true);
-    if (outputFile.existsSync()) {
-      outputFile.deleteSync();
-    }
-
+    var succeeded = false;
     try {
+      outputFile.parent.createSync(recursive: true);
+      if (outputFile.existsSync()) {
+        outputFile.deleteSync();
+      }
       final result = await _runProcess(_executable, <String>[
         'simctl',
         'io',
@@ -73,7 +73,7 @@ final class CockpitSimctlCaptureAdapter implements CockpitHostCaptureAdapter {
           },
         );
       }
-      return await cockpitValidateHostCaptureOutput(
+      final execution = await cockpitValidateHostCaptureOutput(
         command: command,
         artifact: artifact,
         durationMs: stopwatch.elapsedMilliseconds,
@@ -81,6 +81,8 @@ final class CockpitSimctlCaptureAdapter implements CockpitHostCaptureAdapter {
         captureDescription: 'simctl screenshot',
         details: <String, Object?>{'deviceId': _deviceId},
       );
+      succeeded = execution.result.success;
+      return execution;
     } on TimeoutException {
       stopwatch.stop();
       return cockpitFailedCaptureExecution(
@@ -100,6 +102,10 @@ final class CockpitSimctlCaptureAdapter implements CockpitHostCaptureAdapter {
           'error': error.toString(),
         },
       );
+    } finally {
+      if (!succeeded) {
+        await cockpitDeleteCaptureTempFile(outputFile);
+      }
     }
   }
 

@@ -239,6 +239,7 @@ final class CockpitDevelopmentSessionMachineLauncher {
   }) async {
     final flutterCommand =
         request.flutterCommand ?? <String>[cockpitFlutterExecutable()];
+    cockpitValidateFlutterCommand(flutterCommand);
     final result = await _recoveryProcessRunner(
       flutterCommand.first,
       <String>[...flutterCommand.skip(1), 'clean'],
@@ -264,6 +265,9 @@ final class CockpitDevelopmentSessionMachineLauncher {
         timeout: _capTimeout(request.launchTimeout, const Duration(seconds: 8)),
         processRunner: androidDeviceProbeRunner,
       );
+    }
+    if (request.flutterCommand case final command?) {
+      cockpitValidateFlutterCommand(command);
     }
     return _machineClientStarter(
       projectDir: request.projectDir,

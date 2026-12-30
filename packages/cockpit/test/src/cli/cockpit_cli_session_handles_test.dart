@@ -232,6 +232,8 @@ void main() {
         p.join(temporaryDirectory.path, 'sessions.json'),
       ).readAsString();
       expect(persisted, contains('cockpit.cli-sessions/v6'));
+      expect(persisted, isNot(contains('authToken')));
+      expect(persisted, isNot(contains('stored-dev-auth-token')));
       expect(persisted, isNot(contains('secret-value')));
       expect(persisted, isNot(contains('launchConfiguration')));
 
@@ -247,7 +249,7 @@ void main() {
       expect(rebound.handleId, handle.handleId);
       expect(rebound.recoverable, isFalse);
       expect(rebound.authenticationEnabled, isTrue);
-      expect(rebound.authToken, 'stored-dev-auth-token');
+      expect(rebound.authToken, isEmpty);
       expect(rebound.launchTimeoutMilliseconds, 123456);
     },
   );
@@ -378,7 +380,13 @@ void main() {
       authToken: 'stored-dev-auth-token',
     );
     final stateFile = File(p.join(temporaryDirectory.path, 'sessions.json'));
-    final pristine = await stateFile.readAsString();
+    final seeded =
+        jsonDecode(await stateFile.readAsString()) as Map<String, Object?>;
+    ((seeded['handles']! as List<Object?>).single!
+            as Map<String, Object?>)['authToken'] =
+        'stored-dev-auth-token';
+    final pristine = '${jsonEncode(seeded)}\n';
+    await stateFile.writeAsString(pristine, flush: true);
 
     Future<Object?> reopenTampered(
       void Function(Map<String, Object?> handle) tamper,
@@ -423,9 +431,9 @@ void main() {
     }
   });
 
-  test('the stored token survives reopening the store', () async {
+  test('auth token is never persisted in plaintext across reopen', () async {
     final checkout = p.normalize(temporaryDirectory.path);
-    await store.bindDevelopment(
+    final created = await store.bindDevelopment(
       checkoutIdentity: 'b' * 64,
       checkoutPath: checkout,
       projectPath: checkout,
@@ -439,6 +447,13 @@ void main() {
       authenticationEnabled: true,
       authToken: 'stored-dev-auth-token',
     );
+    expect(created.authToken, 'stored-dev-auth-token');
+    final persisted = await File(
+      p.join(temporaryDirectory.path, 'sessions.json'),
+    ).readAsString();
+    expect(persisted, isNot(contains('authToken')));
+    expect(persisted, isNot(contains('stored-dev-auth-token')));
+
     final reopened = CockpitCliSessionHandleStore.file(
       path: p.join(temporaryDirectory.path, 'sessions.json'),
       permissionHardener: const _NoopPermissionHardener(),
@@ -447,7 +462,7 @@ void main() {
 
     final handle = (await reopened.list()).single;
     expect(handle.authenticationEnabled, isTrue);
-    expect(handle.authToken, 'stored-dev-auth-token');
+    expect(handle.authToken, isEmpty);
   });
 
   test('keeps implicit selection isolated across checkouts', () async {

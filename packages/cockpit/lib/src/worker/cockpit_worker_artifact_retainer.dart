@@ -568,6 +568,10 @@ final class CockpitWorkerArtifactRetainer {
       await staging.rename(target.path);
       renamed = true;
       await _directorySyncer.sync(parent.path);
+      await _deleteOwnedProducerTempSource(
+        canonicalSource,
+        producerRoot: producerRoot,
+      );
       return p.normalize(target.path);
     } catch (_) {
       try {
@@ -578,6 +582,31 @@ final class CockpitWorkerArtifactRetainer {
         if (renamed && await target.exists()) await target.delete();
       }
       rethrow;
+    }
+  }
+
+  Future<void> _deleteOwnedProducerTempSource(
+    String canonicalSource, {
+    required String producerRoot,
+  }) async {
+    final sourceParent = File(canonicalSource).parent;
+    final tmpRoot = p.normalize(p.join(producerRoot, 'tmp'));
+    final parentName = p.basename(sourceParent.path);
+    const prefixes = <String>[
+      'flutter_cockpit_capture_',
+      'flutter_cockpit_recording_',
+      'interactive_artifact_',
+    ];
+    if (!p.equals(p.dirname(sourceParent.path), tmpRoot) ||
+        !prefixes.any(parentName.startsWith)) {
+      return;
+    }
+    try {
+      if (await sourceParent.exists()) {
+        await sourceParent.delete(recursive: true);
+      }
+    } on Object {
+      // The retained copy is already durable; temp cleanup is best-effort.
     }
   }
 

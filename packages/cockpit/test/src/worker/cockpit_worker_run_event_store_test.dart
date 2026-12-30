@@ -364,7 +364,213 @@ void main() {
     expect(publisher.events['runA'], hasLength(300));
     expect(await _store(stateRoot).eventsForRun('runA'), hasLength(300));
   });
+
+  test(
+    'evicts supervisor-terminalized runs from memory while replaying from disk',
+    () async {
+      final publisher = _TerminalPublisher();
+      final store = _store(stateRoot, publisher: publisher);
+      await store.append(
+        'runA',
+        CockpitWorkerEventDraft(
+          kind: 'artifact.attached',
+          entityKind: CockpitRunEventEntityKind.step,
+          caseId: 'caseA',
+          attemptId: 'attemptA',
+          stepExecutionId: 'main/step0',
+          stepStatus: CockpitTestStepStatus.passed,
+          artifacts: <CockpitArtifactReference>[
+            CockpitArtifactReference(artifactId: 'artifactA', runId: 'runA'),
+          ],
+        ),
+      );
+
+      expect(store.cachedRunCount, 0);
+      expect(store.cachedEventCount, 0);
+      expect(store.cachedEventIdCount, 0);
+      expect(publisher.calls, hasLength(1));
+
+      final replay = await store.replay(
+        CockpitWorkerReplayEventsRequest(
+          protocolVersion: cockpitWorkerProtocolVersion,
+          workspaceId: 'workspaceA',
+          requestId: 'replay-evicted-terminal',
+          deadline: DateTime.now().toUtc().add(const Duration(minutes: 1)),
+          idempotencyKey: 'replay-evicted-terminal',
+          runId: 'runA',
+          afterSequence: 0,
+        ),
+      );
+      expect(replay.events, hasLength(1));
+      expect(replay.events.single.kind, 'artifact.attached');
+      expect(await store.eventsForRun('runA'), hasLength(1));
+      expect(await store.containsArtifact('runA', 'artifactA'), isTrue);
+      expect(await store.containsArtifact('runA', 'missing'), isFalse);
+
+      await store.publishRun('runA');
+      expect(publisher.calls, hasLength(1));
+    },
+  );
+
+  test(
+    'enforces LRU run cap and falls back to events.ndjson for evicted runs',
+    () async {
+      final store = _store(
+        stateRoot,
+        maximumCachedRuns: 2,
+        maximumCachedEventsPerRun: 4,
+        maximumCachedEvents: 8,
+      );
+      for (final runId in <String>['runA', 'runB', 'runC']) {
+        await store.appendBatch(runId, <CockpitWorkerEventDraft>[
+          for (var i = 0; i < 3; i += 1) _stepDraft('step$i'),
+        ], publishImmediately: false);
+      }
+
+      expect(store.cachedRunCount, 2);
+      expect(store.cachedEventCount, 6);
+      expect(store.cachedEventIdCount, 6);
+
+      final replayedA = await store.replay(
+        CockpitWorkerReplayEventsRequest(
+          protocolVersion: cockpitWorkerProtocolVersion,
+          workspaceId: 'workspaceA',
+          requestId: 'replay-runA',
+          deadline: DateTime.now().toUtc().add(const Duration(minutes: 1)),
+          idempotencyKey: 'replay-runA',
+          runId: 'runA',
+          afterSequence: 1,
+        ),
+      );
+      expect(
+        replayedA.events.map((e) => e.sequence),
+        orderedEquals(<int>[2, 3]),
+      );
+      expect(
+        (await store.eventsForRun('runA')).map((e) => e.sequence),
+        orderedEquals(<int>[1, 2, 3]),
+      );
+
+      final publishCheck = await store.publish(
+        CockpitWorkerPublishEventBatchRequest(
+          protocolVersion: cockpitWorkerProtocolVersion,
+          workspaceId: 'workspaceA',
+          requestId: 'publish-evicted-check',
+          deadline: DateTime.now().toUtc().add(const Duration(minutes: 1)),
+          idempotencyKey: 'publish-evicted-check',
+          runId: 'runA',
+          afterSequence: 0,
+          events: await store.eventsForRun('runA'),
+        ),
+      );
+      expect(publishCheck.highestContiguousSequence, 3);
+      expect(publishCheck.hasGap, isFalse);
+    },
+  );
+
+  test(
+    'trims per-run in-memory window while replaying tail and trimmed prefix accurately',
+    () async {
+      final store = _store(
+        stateRoot,
+        maximumCachedRuns: 2,
+        maximumCachedEventsPerRun: 3,
+        maximumCachedEvents: 6,
+      );
+      await store.appendBatch('runA', <CockpitWorkerEventDraft>[
+        for (var i = 0; i < 10; i += 1) _stepDraft('step$i'),
+      ], publishImmediately: false);
+
+      expect(store.cachedRunCount, 1);
+      expect(store.cachedEventCount, 3);
+      expect(store.cachedEventIdCount, 3);
+
+      final tailReplay = await store.replay(
+        CockpitWorkerReplayEventsRequest(
+          protocolVersion: cockpitWorkerProtocolVersion,
+          workspaceId: 'workspaceA',
+          requestId: 'replay-tail',
+          deadline: DateTime.now().toUtc().add(const Duration(minutes: 1)),
+          idempotencyKey: 'replay-tail',
+          runId: 'runA',
+          afterSequence: 7,
+        ),
+      );
+      expect(
+        tailReplay.events.map((e) => e.sequence),
+        orderedEquals(<int>[8, 9, 10]),
+      );
+
+      final prefixReplay = await store.replay(
+        CockpitWorkerReplayEventsRequest(
+          protocolVersion: cockpitWorkerProtocolVersion,
+          workspaceId: 'workspaceA',
+          requestId: 'replay-prefix',
+          deadline: DateTime.now().toUtc().add(const Duration(minutes: 1)),
+          idempotencyKey: 'replay-prefix',
+          runId: 'runA',
+          afterSequence: 1,
+        ),
+      );
+      expect(
+        prefixReplay.events.map((e) => e.sequence),
+        orderedEquals(<int>[2, 3, 4, 5, 6, 7, 8, 9, 10]),
+      );
+      expect(
+        (await store.eventsForRun('runA')).map((e) => e.sequence),
+        orderedEquals(<int>[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+      );
+
+      final publisher = _RecordingPublisher();
+      final restarted = _store(
+        stateRoot,
+        publisher: publisher,
+        maximumCachedRuns: 1,
+        maximumCachedEventsPerRun: 2,
+        maximumCachedEvents: 2,
+      );
+      await restarted.initialize();
+      await restarted.resume();
+      expect(publisher.events['runA'], hasLength(10));
+    },
+  );
+
+  test(
+    'resumes unacknowledged historical runs evicted during initialization',
+    () async {
+      final seed = _store(stateRoot);
+      for (final runId in <String>['runA', 'runB', 'runC']) {
+        await seed.append(runId, _terminalDraft(), publishImmediately: false);
+      }
+
+      final publisher = _RecordingPublisher();
+      final restarted = _store(
+        stateRoot,
+        publisher: publisher,
+        maximumCachedRuns: 1,
+        maximumCachedEventsPerRun: 2,
+        maximumCachedEvents: 2,
+      );
+      await restarted.initialize();
+      expect(restarted.cachedRunCount, 1);
+
+      await restarted.resume();
+      expect(
+        publisher.events.keys,
+        containsAll(<String>['runA', 'runB', 'runC']),
+      );
+    },
+  );
 }
+
+CockpitWorkerEventDraft _stepDraft(String stepId) => CockpitWorkerEventDraft(
+  kind: 'step.passed',
+  entityKind: CockpitRunEventEntityKind.step,
+  caseId: 'caseA',
+  attemptId: 'attemptA',
+  stepExecutionId: 'main/$stepId',
+  stepStatus: CockpitTestStepStatus.passed,
+);
 
 CockpitWorkerRunEventStore _store(
   String stateRoot, {
@@ -372,6 +578,9 @@ CockpitWorkerRunEventStore _store(
   CockpitWorkerEventRedactor? redactor,
   CockpitTokenGenerator? tokenGenerator,
   CockpitWorkerCaseCompletionObserver? completionObserver,
+  int maximumCachedRuns = 32,
+  int maximumCachedEventsPerRun = 1024,
+  int maximumCachedEvents = 16384,
 }) => CockpitWorkerRunEventStore(
   projectId: 'projectA',
   workspaceId: 'workspaceA',
@@ -382,6 +591,9 @@ CockpitWorkerRunEventStore _store(
   publisher: publisher,
   tokenGenerator: tokenGenerator,
   completionObserver: completionObserver,
+  maximumCachedRuns: maximumCachedRuns,
+  maximumCachedEventsPerRun: maximumCachedEventsPerRun,
+  maximumCachedEvents: maximumCachedEvents,
 );
 
 List<CockpitWorkerEventDraft> _completionDrafts(String attemptId) =>

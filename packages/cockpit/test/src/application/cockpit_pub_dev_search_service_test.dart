@@ -143,6 +143,14 @@ void main() {
       isTrue,
     );
   });
+
+  test('close forwards force flag to the underlying HTTP client', () async {
+    final client = _RecordingCloseHttpClient();
+    final service = CockpitPubDevSearchService(httpClient: client);
+
+    await service.close(force: true);
+    expect(client.forceFlags, <bool>[true]);
+  });
 }
 
 final class _FakeHttpClient implements CockpitHttpClient {
@@ -155,10 +163,10 @@ final class _FakeHttpClient implements CockpitHttpClient {
   final Set<String> failingUris;
 
   @override
-  Future<void> close() async {}
+  Future<void> close({bool force = false}) async {}
 
   @override
-  Future<String> read(Uri uri) async {
+  Future<String> read(Uri uri, {Duration? timeout}) async {
     if (failingUris.contains(uri.toString())) {
       throw StateError('network failed');
     }
@@ -166,33 +174,53 @@ final class _FakeHttpClient implements CockpitHttpClient {
   }
 
   @override
-  Future<List<int>> readBytes(Uri uri) async => throw UnimplementedError();
+  Future<List<int>> readBytes(Uri uri, {Duration? timeout}) async =>
+      throw UnimplementedError();
 }
 
 final class _HangingHttpClient implements CockpitHttpClient {
   @override
-  Future<void> close() async {}
+  Future<void> close({bool force = false}) async {}
 
   @override
-  Future<String> read(Uri uri) => Completer<String>().future;
+  Future<String> read(Uri uri, {Duration? timeout}) =>
+      Completer<String>().future;
 
   @override
-  Future<List<int>> readBytes(Uri uri) => Completer<List<int>>().future;
+  Future<List<int>> readBytes(Uri uri, {Duration? timeout}) =>
+      Completer<List<int>>().future;
 }
 
 final class _AlwaysFailingHttpClient implements CockpitHttpClient {
   @override
-  Future<void> close() async {}
+  Future<void> close({bool force = false}) async {}
 
   @override
-  Future<String> read(Uri uri) async {
+  Future<String> read(Uri uri, {Duration? timeout}) async {
     throw const HandshakeException('terminated during handshake');
   }
 
   @override
-  Future<List<int>> readBytes(Uri uri) async {
+  Future<List<int>> readBytes(Uri uri, {Duration? timeout}) async {
     throw const HandshakeException('terminated during handshake');
   }
+}
+
+final class _RecordingCloseHttpClient implements CockpitHttpClient {
+  final List<bool> forceFlags = <bool>[];
+
+  @override
+  Future<void> close({bool force = false}) async {
+    forceFlags.add(force);
+  }
+
+  @override
+  Future<String> read(Uri uri, {Duration? timeout}) async =>
+      throw UnimplementedError();
+
+  @override
+  Future<List<int>> readBytes(Uri uri, {Duration? timeout}) async =>
+      throw UnimplementedError();
 }
 
 final class _FakeFetchProcessManager implements CockpitProcessManager {

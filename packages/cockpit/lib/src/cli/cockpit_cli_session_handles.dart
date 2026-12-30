@@ -114,7 +114,6 @@ final class CockpitCliSessionHandle {
     'lifecycle': lifecycle,
     'recoverable': recoverable,
     'authenticationEnabled': authenticationEnabled,
-    if (authToken.isNotEmpty) 'authToken': authToken,
     'launchTimeoutMilliseconds': launchTimeoutMilliseconds,
     'updatedAt': updatedAt.toUtc().toIso8601String(),
   };
@@ -736,7 +735,7 @@ final class _SessionHandleStateCodec
           lifecycle: lifecycle,
           recoverable: recoverable,
           authenticationEnabled: authenticationEnabled,
-          authToken: authToken,
+          authToken: '',
           launchTimeoutMilliseconds: launchTimeoutMilliseconds,
           updatedAt: updatedAt,
         ),

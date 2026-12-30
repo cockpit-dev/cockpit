@@ -52,7 +52,7 @@ void main() {
 
       final handle = await harness.requireActiveHandle();
       expect(handle.authenticationEnabled, isTrue);
-      expect(handle.authToken, 'integration-first-token');
+      expect(handle.authToken, isEmpty);
       expect(handle.sessionId, 'session-launched');
       expect(handle.lifecycle, 'ready');
       expect(result.allOutput, isNot(contains('integration-first-token')));
@@ -60,26 +60,24 @@ void main() {
   );
 
   test(
-    'relaunch without flags inherits the stored authentication pair',
+    'relaunch of an authenticated session without --auth fails closed',
     () async {
       await harness.bindStoppedSession(
         authenticationEnabled: true,
         authToken: 'inherited-stored-token',
       );
 
-      final result = await harness.start(const CockpitDevStartRequest());
-
-      expect(result.exitCode, cockpitSuccessExitCode);
-      final launch = harness.stub.launchInputs.single;
-      expect(launch['authenticationEnabled'], isTrue);
-      expect(launch['authToken'], 'inherited-stored-token');
-      expect(result.envelope['changed'], 'relaunched');
-
-      final handle = await harness.requireActiveHandle();
-      expect(handle.authenticationEnabled, isTrue);
-      expect(handle.authToken, 'inherited-stored-token');
-      expect(handle.sessionId, 'session-launched');
-      expect(result.allOutput, isNot(contains('inherited-stored-token')));
+      await expectLater(
+        harness.start(const CockpitDevStartRequest()),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message,
+            'message',
+            contains('pass --auth <token> to set one'),
+          ),
+        ),
+      );
+      expect(harness.stub.launchInputs, isEmpty);
     },
   );
 
@@ -125,7 +123,8 @@ void main() {
       expect(launch['authToken'], 'rotated-incoming-token');
 
       final handle = await harness.requireActiveHandle();
-      expect(handle.authToken, 'rotated-incoming-token');
+      expect(handle.authenticationEnabled, isTrue);
+      expect(handle.authToken, isEmpty);
       expect(result.allOutput, isNot(contains('rotated-away-token')));
       expect(result.allOutput, isNot(contains('rotated-incoming-token')));
     },
@@ -147,21 +146,29 @@ void main() {
   });
 
   test(
-    'a stored enabled pair survives an enabling relaunch without flags',
+    'an enabling relaunch without --auth fails closed when no token is persisted',
     () async {
       await harness.bindStoppedSession(
         authenticationEnabled: true,
         authToken: 'stored-pair-token',
       );
 
-      final result = await harness.start(
-        const CockpitDevStartRequest(authenticationEnabled: true),
+      await expectLater(
+        harness.start(
+          const CockpitDevStartRequest(authenticationEnabled: true),
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message,
+            'message',
+            contains('pass --auth <token> to set one'),
+          ),
+        ),
       );
-
-      expect(result.exitCode, cockpitSuccessExitCode);
-      final launch = harness.stub.launchInputs.single;
-      expect(launch['authenticationEnabled'], isTrue);
-      expect(launch['authToken'], 'stored-pair-token');
+      expect(harness.stub.launchInputs, isEmpty);
+      final handle = await harness.requireActiveHandle();
+      expect(handle.authenticationEnabled, isTrue);
+      expect(handle.authToken, isEmpty);
     },
   );
 
@@ -205,12 +212,17 @@ void main() {
       );
       harness.stub.failLaunch = true;
 
-      final result = await harness.start(const CockpitDevStartRequest());
+      final result = await harness.start(
+        const CockpitDevStartRequest(
+          authenticationEnabled: true,
+          authToken: 'bound-session-token',
+        ),
+      );
 
       expect(result.exitCode, cockpitDataExitCode);
       expect(
         result.envelope['next'],
-        'cockpit dev start --session ${bound.handleId}',
+        'cockpit dev start --session ${bound.handleId} --auth <token>',
       );
       expect(result.allOutput, isNot(contains('bound-session-token')));
     },

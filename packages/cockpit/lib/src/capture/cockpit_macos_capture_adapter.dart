@@ -56,12 +56,12 @@ final class CockpitMacosCaptureAdapter implements CockpitHostCaptureAdapter {
     final outputFile = await _tempFileFactory(
       cockpitCaptureFileName(request.name),
     );
-    outputFile.parent.createSync(recursive: true);
-    if (outputFile.existsSync()) {
-      outputFile.deleteSync();
-    }
-
+    var succeeded = false;
     try {
+      outputFile.parent.createSync(recursive: true);
+      if (outputFile.existsSync()) {
+        outputFile.deleteSync();
+      }
       final windowTarget = await _windowTargetResolver(
         appId: _appId,
         processId: _processId,
@@ -127,7 +127,7 @@ final class CockpitMacosCaptureAdapter implements CockpitHostCaptureAdapter {
         );
       }
       stopwatch.stop();
-      return await cockpitValidateHostCaptureOutput(
+      final execution = await cockpitValidateHostCaptureOutput(
         command: command,
         artifact: artifact,
         durationMs: stopwatch.elapsedMilliseconds,
@@ -140,6 +140,8 @@ final class CockpitMacosCaptureAdapter implements CockpitHostCaptureAdapter {
           if (windowFailure != null) 'windowId': windowId,
         },
       );
+      succeeded = execution.result.success;
+      return execution;
     } on TimeoutException {
       stopwatch.stop();
       return cockpitFailedCaptureExecution(
@@ -164,6 +166,10 @@ final class CockpitMacosCaptureAdapter implements CockpitHostCaptureAdapter {
         message: 'macOS screencapture threw an unexpected error.',
         details: <String, Object?>{'appId': _appId, 'error': error.toString()},
       );
+    } finally {
+      if (!succeeded) {
+        await cockpitDeleteCaptureTempFile(outputFile);
+      }
     }
   }
 

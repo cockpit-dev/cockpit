@@ -494,10 +494,9 @@ void main() {
     expect(launchInput?['authToken'], 'stored-dev-auth-token');
     expect(resolved.session.authenticationEnabled, isTrue);
     expect(resolved.session.authToken, 'stored-dev-auth-token');
-    expect(
-      (await runtime.resolveDevelopmentSession(session.handleId)).authToken,
-      'stored-dev-auth-token',
-    );
+    final persisted = await runtime.resolveDevelopmentSession(session.handleId);
+    expect(persisted.authenticationEnabled, isTrue);
+    expect(persisted.authToken, isEmpty);
   });
 
   test('automatic relaunch reports a missing stored token', () async {

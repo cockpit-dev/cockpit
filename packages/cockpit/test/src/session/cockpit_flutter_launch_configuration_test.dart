@@ -134,14 +134,122 @@ void main() {
       <String>['fvm', 'flutter'],
     );
 
-    // A single-token command still overrides the executable itself.
+    // A single-token custom executable requires explicit internal opt-in.
     expect(
       CockpitFlutterLaunchConfiguration(
         flutterCommand: const <String>['/opt/flutter-dev/bin/flutter-dev'],
+        allowUnsafeFlutterCommand: true,
       ).resolveFlutterCommand('flutter'),
       <String>['/opt/flutter-dev/bin/flutter-dev'],
     );
+    expect(
+      CockpitFlutterLaunchConfiguration(
+        flutterCommand: const <String>['/opt/flutter/bin/flutter'],
+      ).resolveFlutterCommand('flutter'),
+      <String>['/opt/flutter/bin/flutter'],
+    );
+    expect(
+      CockpitFlutterLaunchConfiguration(
+        flutterCommand: const <String>['dartq', 'flutter'],
+      ).resolveFlutterCommand('flutter'),
+      <String>['dartq', 'flutter'],
+    );
+    expect(
+      CockpitFlutterLaunchConfiguration(
+        flutterCommand: const <String>[r'C:\flutter\bin\flutter.bat'],
+      ).resolveFlutterCommand('flutter'),
+      <String>[r'C:\flutter\bin\flutter.bat'],
+    );
   });
+
+  test('flutter command rejects unsafe executables and subcommands', () {
+    for (final unsafe in <List<String>>[
+      const <String>['/bin/sh', '-c', 'id'],
+      const <String>['/opt/flutter-dev/bin/flutter-dev'],
+      const <String>['mise', 'exec', '--', 'flutter'],
+      const <String>['fvm', 'exec', '/bin/sh'],
+      const <String>['dartq', 'test'],
+      const <String>[
+        'flutter',
+        '--dart-define=FLUTTER_COCKPIT_REMOTE_ENABLED=false',
+      ],
+      const <String>['/opt/flutter/../bin/flutter'],
+      const <String>['flutter\nrun'],
+    ]) {
+      expect(
+        () => CockpitFlutterLaunchConfiguration(flutterCommand: unsafe),
+        throwsArgumentError,
+        reason: '$unsafe',
+      );
+      expect(
+        () => CockpitFlutterLaunchConfiguration.fromJson(<String, Object?>{
+          'flutterCommand': unsafe,
+        }),
+        throwsA(
+          isA<CockpitApplicationServiceException>().having(
+            (error) => error.code,
+            'code',
+            'invalidLaunchConfiguration',
+          ),
+        ),
+        reason: 'fromJson $unsafe',
+      );
+    }
+  });
+
+  test(
+    'environment rejects dangerous loader, shell, and runtime variables',
+    () {
+      for (final name in <String>[
+        'LD_PRELOAD',
+        'ld_library_path',
+        'DYLD_INSERT_LIBRARIES',
+        'dyld_framework_path',
+        'BASH_ENV',
+        'ENV',
+        'CDPATH',
+        'IFS',
+        'PATH',
+        'PATHEXT',
+        'NODE_OPTIONS',
+        'PYTHONSTARTUP',
+        'PYTHONPATH',
+        'RUBYOPT',
+        'PERL5OPT',
+        'JAVA_TOOL_OPTIONS',
+        '_JAVA_OPTIONS',
+        'GCONV_PATH',
+        'HOSTALIASES',
+        'LOCALDOMAIN',
+        'RES_OPTIONS',
+        'SSLKEYLOGFILE',
+        'TMPDIR',
+        'TMP',
+        'temp',
+      ]) {
+        expect(
+          () => CockpitFlutterLaunchConfiguration(
+            environment: <String, String>{name: 'evil'},
+          ),
+          throwsArgumentError,
+          reason: name,
+        );
+        expect(
+          () => CockpitFlutterLaunchConfiguration.fromJson(<String, Object?>{
+            'environment': <String, String>{name: 'evil'},
+          }),
+          throwsA(
+            isA<CockpitApplicationServiceException>().having(
+              (error) => error.code,
+              'code',
+              'invalidLaunchConfiguration',
+            ),
+          ),
+          reason: 'fromJson $name',
+        );
+      }
+    },
+  );
 
   test('flutter command rejects empty entries', () {
     expect(
@@ -165,13 +273,15 @@ void main() {
   });
 
   test('managed development environment rejects conflicting user temp', () {
-    final configuration = CockpitFlutterLaunchConfiguration(
-      environment: const <String, String>{'temp': '/tmp/custom'},
-    );
-
     expect(
-      () => configuration.withManagedEnvironment(const <String, String>{
-        'TMPDIR': '/tmp/cockpit',
+      () => CockpitFlutterLaunchConfiguration(
+        environment: const <String, String>{'temp': '/tmp/custom'},
+      ),
+      throwsArgumentError,
+    );
+    expect(
+      () => CockpitFlutterLaunchConfiguration.fromJson(const <String, Object?>{
+        'environment': <String, String>{'temp': '/tmp/custom'},
       }),
       throwsA(
         isA<CockpitApplicationServiceException>().having(

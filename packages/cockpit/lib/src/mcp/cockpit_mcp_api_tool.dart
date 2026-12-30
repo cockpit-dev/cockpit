@@ -97,27 +97,55 @@ String cockpitMcpCompactToolSummary(
   String toolName,
   Map<String, Object?> value,
 ) {
+  const maxLength = 512;
+  String clip(String text, int limit) =>
+      text.length <= limit ? text : '${text.substring(0, limit - 3)}...';
+
   final facts = <String>[];
   void add(String key, Object? candidate) {
-    if (candidate is String || candidate is num || candidate is bool) {
+    if (candidate is String) {
+      facts.add('$key=${clip(candidate, 80)}');
+    } else if (candidate is num || candidate is bool) {
       facts.add('$key=$candidate');
+    } else if (candidate is List<Object?>) {
+      facts.add('$key=${candidate.length}');
     }
   }
 
   for (final key in const <String>[
     'outcome',
     'status',
+    'phase',
+    'valid',
+    'lifecycle',
     'runId',
     'operationId',
+    'rootId',
     'workspaceId',
     'targetId',
     'sessionId',
+    'appId',
+    'documentId',
+    'artifactId',
     'path',
+    'format',
+    'stepCount',
     'sizeBytes',
+    'totalCount',
+    'afterSequence',
+    'complete',
+    'receiving',
     'truncated',
   ]) {
     add(key, value[key]);
-    if (facts.length >= 5) break;
+    if (facts.length >= 6) break;
+  }
+
+  if (value['items'] is List<Object?> && facts.length < 7) {
+    add('items', value['items']);
+  }
+  if (value['diagnostics'] is List<Object?> && facts.length < 7) {
+    add('diagnostics', value['diagnostics']);
   }
 
   final output = value['output'];
@@ -132,7 +160,7 @@ String cockpitMcpCompactToolSummary(
       'truncated',
     ]) {
       add(key, output[key]);
-      if (facts.length >= 7) break;
+      if (facts.length >= 8) break;
     }
   }
 
@@ -145,7 +173,11 @@ String cockpitMcpCompactToolSummary(
     }
   }
 
-  return facts.isEmpty
-      ? '$toolName completed.'
-      : '$toolName: ${facts.join(' ')}';
+  if (facts.isNotEmpty) {
+    return clip('$toolName: ${facts.join(' ')}', maxLength);
+  }
+  if (value.isEmpty) {
+    return '$toolName completed.';
+  }
+  return clip('$toolName: ${jsonEncode(value)}', maxLength);
 }

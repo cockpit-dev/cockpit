@@ -1283,6 +1283,7 @@ final class CockpitWorkerRuntimeRegistry
     for (final candidate in candidates) {
       final client = CockpitRemoteSessionClient(
         baseUri: candidate.remoteHandle.baseUri,
+        authToken: candidate.remoteHandle.authToken,
       );
       try {
         if (!await client.ping() || !await client.ready()) continue;

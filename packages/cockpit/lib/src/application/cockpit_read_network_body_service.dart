@@ -6,7 +6,7 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:path/path.dart' as p;
 
 import '../development/cockpit_vm_network_profiler.dart';
-import '../remote/cockpit_remote_session_client.dart';
+import '../remote/cockpit_app_session_client.dart';
 import 'cockpit_application_service_exception.dart';
 
 enum CockpitNetworkBodyPart { request, response }
@@ -31,6 +31,7 @@ final class CockpitReadNetworkBodyRequest {
     required this.vmServiceUri,
     required this.requestId,
     required this.parts,
+    this.authToken = '',
     this.raw = false,
   });
 
@@ -39,6 +40,7 @@ final class CockpitReadNetworkBodyRequest {
   final Uri vmServiceUri;
   final String requestId;
   final Set<CockpitNetworkBodyPart> parts;
+  final String authToken;
   final bool raw;
 }
 
@@ -97,15 +99,11 @@ final class CockpitReadNetworkBodyService {
     CockpitNetworkBodySnapshotReader? readSnapshot,
   }) : _readBodies = readBodies,
        _fileFactory = fileFactory,
-       _readSnapshot =
-           readSnapshot ??
-           ((baseUri, options) => CockpitRemoteSessionClient(
-             baseUri: baseUri,
-           ).readSnapshotDetailed(options: options));
+       _readSnapshot = readSnapshot;
 
   final CockpitVmNetworkBodyReader _readBodies;
   final CockpitNetworkBodyFileFactory _fileFactory;
-  final CockpitNetworkBodySnapshotReader _readSnapshot;
+  final CockpitNetworkBodySnapshotReader? _readSnapshot;
   static const CockpitNetworkRedactor _redactor = CockpitNetworkRedactor();
 
   Future<CockpitReadNetworkBodyResult> read(
@@ -116,14 +114,20 @@ final class CockpitReadNetworkBodyService {
         'At least one network body part is required.',
       );
     }
-    final snapshot = (await _readSnapshot(
-      request.baseUri,
-      const CockpitSnapshotOptions(
-        profile: CockpitSnapshotProfile.live,
-        includeNetworkActivity: true,
-        maxNetworkEntries: 1000,
-      ),
-    )).snapshot;
+    const options = CockpitSnapshotOptions(
+      profile: CockpitSnapshotProfile.live,
+      includeNetworkActivity: true,
+      maxNetworkEntries: 1000,
+    );
+    final readSnapshot = _readSnapshot;
+    final snapshot =
+        (readSnapshot != null
+                ? await readSnapshot(request.baseUri, options)
+                : await CockpitAppSessionClient(
+                    baseUri: request.baseUri,
+                    authToken: request.authToken,
+                  ).readSnapshotDetailed(options: options))
+            .snapshot;
     final matches =
         snapshot.network?.entries
             .where((entry) => entry.requestId == request.requestId)

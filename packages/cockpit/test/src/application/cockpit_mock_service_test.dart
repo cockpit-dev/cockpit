@@ -1,7 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:cockpit/src/application/cockpit_app_handle.dart';
+import 'package:cockpit/src/application/cockpit_application_service_exception.dart';
 import 'package:cockpit/src/application/cockpit_mock_service.dart';
+import 'package:cockpit/src/remote/cockpit_remote_session_client.dart';
+import 'package:cockpit/src/session/cockpit_remote_session_handle.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:test/test.dart';
 
@@ -150,4 +155,117 @@ void main() {
     await clearing;
     expect(order, <String>['apply relay-degraded', 'clear']);
   });
+
+  test(
+    'default path forwards authToken, JSON Content-Type, and cancellation',
+    () async {
+      final seen = <({String path, String? token, String? contentType})>[];
+      final hang = Completer<void>();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        final token = request.headers.value('x-cockpit-token');
+        final contentType = request.headers.contentType?.toString();
+        seen.add((
+          path: request.uri.path,
+          token: token,
+          contentType: contentType,
+        ));
+        if (request.uri.path == '/mock/clear') {
+          if (!hang.isCompleted) {
+            hang.complete();
+          }
+          await Future<void>.delayed(const Duration(seconds: 5));
+          return;
+        }
+        request.response.headers.contentType = ContentType.json;
+        if (token != 'mock-secret') {
+          request.response.statusCode = HttpStatus.unauthorized;
+          request.response.write('{"error":"unauthorized","message":"denied"}');
+          await request.response.close();
+          return;
+        }
+        await utf8.decoder.bind(request).join();
+        request.response.write(
+          jsonEncode(_result(true, scenario: 'offline').toJson()),
+        );
+        await request.response.close();
+      });
+
+      final app = _app.copyWith(
+        baseUrl: 'http://127.0.0.1:${server.port}',
+        remoteSession: CockpitRemoteSessionHandle(
+          platform: 'macos',
+          deviceId: 'macos',
+          projectDir: '/tmp/project',
+          target: 'lib/main.dart',
+          appId: 'app-1',
+          host: '127.0.0.1',
+          hostPort: server.port,
+          devicePort: server.port,
+          baseUrl: 'http://127.0.0.1:${server.port}',
+          launchedAt: DateTime.utc(2026, 8, 4),
+          authToken: 'mock-secret',
+        ),
+      );
+      final service = CockpitMockService();
+
+      final result = await service.apply(
+        CockpitMockApplyRequest(
+          app: app,
+          scenario: _scenario,
+          timeout: const Duration(seconds: 5),
+        ),
+      );
+      expect(result.changed, isTrue);
+
+      final cancel = Completer<void>();
+      final clearing = service.clear(
+        CockpitMockClearRequest(
+          app: app,
+          timeout: const Duration(seconds: 5),
+          cancellation: cancel.future,
+        ),
+      );
+      await hang.future;
+      cancel.complete();
+      await expectLater(
+        clearing,
+        throwsA(isA<CockpitRemoteCommandCancelledException>()),
+      );
+
+      expect(seen.map((entry) => entry.path), <String>[
+        '/mock/apply',
+        '/mock/clear',
+      ]);
+      for (final entry in seen) {
+        expect(entry.token, 'mock-secret');
+        expect(entry.contentType, 'application/json; charset=utf-8');
+      }
+    },
+  );
+
+  test(
+    'rejects cockpit-system app handles with unsupportedCapability',
+    () async {
+      final service = CockpitMockService();
+      final systemApp = _app.copyWith(baseUrl: 'cockpit-system:///target-1');
+      await expectLater(
+        service.apply(
+          CockpitMockApplyRequest(
+            app: systemApp,
+            scenario: _scenario,
+            timeout: const Duration(seconds: 5),
+          ),
+        ),
+        throwsA(
+          isA<CockpitApplicationServiceException>().having(
+            (error) => error.code,
+            'code',
+            'unsupportedCapability',
+          ),
+        ),
+      );
+    },
+  );
 }

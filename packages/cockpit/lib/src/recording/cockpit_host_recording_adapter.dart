@@ -227,11 +227,51 @@ CockpitHostRecordingSessionPaths cockpitHostRecordingSessionPaths(String key) {
   );
 }
 
+const String cockpitRecordingTempDirPrefix = 'flutter_cockpit_recording_';
+
 Future<File> cockpitCreateRecordingTempFile(String basename) async {
   final directory = await Directory.systemTemp.createTemp(
-    'flutter_cockpit_recording_',
+    cockpitRecordingTempDirPrefix,
   );
   return File(p.join(directory.path, basename));
+}
+
+Future<bool> cockpitDeleteOwnedRecordingTempDir(File file) async {
+  try {
+    final parent = file.parent;
+    if (!p.basename(parent.path).startsWith(cockpitRecordingTempDirPrefix)) {
+      return false;
+    }
+    if (!await parent.exists()) {
+      return true;
+    }
+    final systemTemp = p.normalize(
+      await Directory.systemTemp.resolveSymbolicLinks(),
+    );
+    final parentContainer = p.normalize(
+      await parent.parent.resolveSymbolicLinks(),
+    );
+    if (!p.equals(parentContainer, systemTemp)) {
+      return false;
+    }
+    await parent.delete(recursive: true);
+    return true;
+  } on Object {
+    return false;
+  }
+}
+
+Future<void> cockpitDeleteRecordingTempFile(File file) async {
+  if (await cockpitDeleteOwnedRecordingTempDir(file)) {
+    return;
+  }
+  try {
+    if (await file.exists()) {
+      await file.delete();
+    }
+  } on Object {
+    // Recording failure remains authoritative if cleanup also fails.
+  }
 }
 
 Future<Process> cockpitStartDetachedRecordingProcess(

@@ -71,12 +71,12 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
     final outputFile = await _tempFileFactory(
       cockpitCaptureFileName(request.name),
     );
-    outputFile.parent.createSync(recursive: true);
-    if (outputFile.existsSync()) {
-      outputFile.deleteSync();
-    }
-
+    var succeeded = false;
     try {
+      outputFile.parent.createSync(recursive: true);
+      if (outputFile.existsSync()) {
+        outputFile.deleteSync();
+      }
       final windowTarget = await _tryResolveWindowTarget();
       await _bestEffortActivate(windowTarget);
       final result = await _capture(outputFile.path, windowTarget);
@@ -95,7 +95,7 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
           },
         );
       }
-      return await cockpitValidateHostCaptureOutput(
+      final execution = await cockpitValidateHostCaptureOutput(
         command: command,
         artifact: artifact,
         durationMs: stopwatch.elapsedMilliseconds,
@@ -103,6 +103,8 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
         captureDescription: 'Linux host screenshot',
         details: <String, Object?>{'appId': _appId},
       );
+      succeeded = execution.result.success;
+      return execution;
     } on TimeoutException {
       stopwatch.stop();
       return cockpitFailedCaptureExecution(
@@ -139,6 +141,10 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
         message: 'Linux host screenshot threw an unexpected error.',
         details: <String, Object?>{'appId': _appId, 'error': error.toString()},
       );
+    } finally {
+      if (!succeeded) {
+        await cockpitDeleteCaptureTempFile(outputFile);
+      }
     }
   }
 

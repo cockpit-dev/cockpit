@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:cockpit/src/capture/cockpit_adb_capture_adapter.dart';
+import 'package:cockpit/src/capture/cockpit_host_capture_adapter.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -105,6 +106,29 @@ void main() {
     );
     expect(execution.artifactSourcePaths, isEmpty);
   });
+
+  test(
+    'adb capture deletes owned capture temp directory when processStarter throws',
+    () async {
+      late File createdFile;
+      final adapter = CockpitAdbCaptureAdapter(
+        deviceId: 'emulator-5554',
+        processStarter: (_, _) async {
+          throw const ProcessException('adb', <String>[], 'missing', 127);
+        },
+        tempFileFactory: (name) async {
+          createdFile = await cockpitCreateCaptureTempFile(name);
+          return createdFile;
+        },
+      );
+      addTearDown(() => cockpitDeleteOwnedCaptureTempDir(createdFile));
+
+      final execution = await adapter.capture(_captureCommand());
+
+      expect(execution.result.success, isFalse);
+      expect(createdFile.parent.existsSync(), isFalse);
+    },
+  );
 
   for (final scenario
       in <

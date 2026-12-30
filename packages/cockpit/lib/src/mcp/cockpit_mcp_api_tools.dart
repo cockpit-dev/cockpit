@@ -9,6 +9,7 @@ import 'cockpit_mcp_api_resources.dart';
 import 'cockpit_mcp_api_tool.dart';
 import 'cockpit_mcp_error.dart';
 import 'cockpit_mcp_tool.dart';
+import 'core/cockpit_mcp_roots_tracker.dart';
 
 const _mcpReadOnly = CockpitMcpToolAnnotations(
   readOnly: true,
@@ -56,8 +57,9 @@ const _mcpFileWrite = CockpitMcpToolAnnotations(
 );
 
 List<CockpitMcpTool> cockpitMcpApiTools(
-  CockpitMcpClientProvider client,
-) => <CockpitMcpTool>[
+  CockpitMcpClientProvider client, {
+  CockpitMcpRootsTracker? rootsTracker,
+}) => <CockpitMcpTool>[
   CockpitMcpApiTool(
     client: client,
     name: 'root_register',
@@ -69,9 +71,13 @@ List<CockpitMcpTool> cockpitMcpApiTools(
     ),
     action: (api, arguments) async {
       _only(arguments, const <String>{'path', 'label'});
+      final path = await _validateRootPath(
+        _requiredString(arguments, 'path'),
+        rootsTracker,
+      );
       return (await api.registerRoot(
         CockpitRootRegistration(
-          path: _requiredString(arguments, 'path'),
+          path: path,
           label: _optionalString(arguments, 'label'),
         ),
       )).toJson();
@@ -112,10 +118,14 @@ List<CockpitMcpTool> cockpitMcpApiTools(
     ),
     action: (api, arguments) async {
       _only(arguments, const <String>{'rootId', 'path'});
+      final path = await _validateRootPath(
+        _requiredString(arguments, 'path'),
+        rootsTracker,
+      );
       return (await api.registerWorkspace(
         CockpitWorkspaceRegistration(
           rootId: _requiredString(arguments, 'rootId'),
-          path: _requiredString(arguments, 'path'),
+          path: path,
         ),
       )).toJson();
     },
@@ -178,7 +188,7 @@ List<CockpitMcpTool> cockpitMcpApiTools(
   ),
   ..._executionTools(client),
   ..._suiteTools(client),
-  ..._runTools(client),
+  ..._runTools(client, rootsTracker: rootsTracker),
 ];
 
 List<CockpitMcpTool> _executionTools(
@@ -542,9 +552,7 @@ List<CockpitMcpTool> _executionTools(
       return (await api.validateCaseDocument(
         _requiredString(arguments, 'workspaceId'),
         CockpitDocumentValidationRequest(
-          format: CockpitDocumentFormat.values.byName(
-            _requiredString(arguments, 'format'),
-          ),
+          format: _documentFormat(_requiredString(arguments, 'format')),
           sourceText: _requiredString(arguments, 'sourceText'),
           relativePath: _optionalString(arguments, 'relativePath'),
         ),
@@ -610,8 +618,9 @@ List<CockpitMcpTool> _executionTools(
 ];
 
 List<CockpitMcpTool> _runTools(
-  CockpitMcpClientProvider client,
-) => <CockpitMcpTool>[
+  CockpitMcpClientProvider client, {
+  CockpitMcpRootsTracker? rootsTracker,
+}) => <CockpitMcpTool>[
   CockpitMcpApiTool(
     client: client,
     name: 'run_list',
@@ -790,7 +799,18 @@ List<CockpitMcpTool> _runTools(
       final artifactId = _requiredString(arguments, 'artifactId');
       final outputPath = _requiredString(arguments, 'outputPath');
       if (!p.isAbsolute(outputPath)) {
-        throw const FormatException('outputPath must be absolute.');
+        throw CockpitMcpError.invalidArguments('outputPath must be absolute.');
+      }
+      final canonicalOutput = await _resolveCanonicalPath(outputPath);
+      final allowedRoots = <String>[
+        ...?await _advertisedRootPaths(rootsTracker),
+        for (final workspace in await api.workspaces())
+          await _resolveCanonicalPath(workspace.canonicalPath),
+      ];
+      if (!allowedRoots.any((root) => p.isWithin(root, canonicalOutput))) {
+        throw CockpitMcpError.invalidArguments(
+          'outputPath must lie within an active MCP root or registered workspace root.',
+        );
       }
       final matches = (await api.artifacts(runId))
           .where((artifact) => artifact.artifactId == artifactId)
@@ -803,7 +823,7 @@ List<CockpitMcpTool> _runTools(
       }
       final receipt = await api.downloadArtifactToFile(
         artifact: matches.single,
-        destination: File(p.normalize(outputPath)),
+        destination: File(canonicalOutput),
       );
       return <String, Object?>{
         'path': receipt.file.path,
@@ -847,9 +867,7 @@ List<CockpitMcpTool> _suiteTools(
       return (await api.validateCaseDocument(
         _requiredString(arguments, 'workspaceId'),
         CockpitDocumentValidationRequest(
-          format: CockpitDocumentFormat.values.byName(
-            _requiredString(arguments, 'format'),
-          ),
+          format: _documentFormat(_requiredString(arguments, 'format')),
           sourceText: _requiredString(arguments, 'sourceText'),
           relativePath: _optionalString(arguments, 'relativePath'),
         ),
@@ -1112,3 +1130,97 @@ Map<String, Object?> _streamItem(CockpitRunStreamItem item) => switch (item) {
     'afterSequence': item.afterSequence,
   },
 };
+
+CockpitDocumentFormat _documentFormat(String value) {
+  for (final format in CockpitDocumentFormat.values) {
+    if (format.name == value) return format;
+  }
+  throw CockpitMcpError.invalidArguments(
+    'Unsupported document format "$value". Expected one of '
+    '${CockpitDocumentFormat.values.map((f) => f.name).join(', ')}.',
+  );
+}
+
+Future<String> _validateRootPath(
+  String rawPath,
+  CockpitMcpRootsTracker? rootsTracker,
+) async {
+  if (!p.isAbsolute(rawPath)) {
+    throw CockpitMcpError.invalidArguments('path must be absolute.');
+  }
+  final canonicalPath = await _resolveCanonicalPath(rawPath);
+  final advertisedRoots = await _advertisedRootPaths(rootsTracker);
+  if (advertisedRoots != null &&
+      !advertisedRoots.any(
+        (root) =>
+            p.equals(canonicalPath, root) || p.isWithin(root, canonicalPath),
+      )) {
+    throw CockpitMcpError.invalidArguments(
+      'path must lie within an advertised MCP root.',
+    );
+  }
+  return canonicalPath;
+}
+
+Future<List<String>?> _advertisedRootPaths(
+  CockpitMcpRootsTracker? rootsTracker,
+) async {
+  if (rootsTracker == null || rootsTracker.effectiveRoots.isEmpty) {
+    return null;
+  }
+  final resolved = <String>[];
+  for (final root in rootsTracker.effectiveRoots) {
+    final uri = Uri.tryParse(root.uri);
+    if (uri == null || uri.scheme != 'file') continue;
+    resolved.add(await _resolveCanonicalPath(uri.toFilePath()));
+  }
+  return resolved;
+}
+
+Future<String> _resolveCanonicalPath(String rawPath) async {
+  if (rawPath.contains('\u0000') || !p.isAbsolute(rawPath)) {
+    throw CockpitMcpError.invalidArguments('Path must be absolute.');
+  }
+  var current = p.normalize(rawPath);
+  final tail = <String>[];
+  while (true) {
+    final type = await FileSystemEntity.type(current, followLinks: false);
+    switch (type) {
+      case FileSystemEntityType.notFound:
+        final parent = p.dirname(current);
+        if (parent == current) {
+          return tail.isEmpty
+              ? current
+              : p.normalize(p.joinAll(<String>[current, ...tail.reversed]));
+        }
+        tail.add(p.basename(current));
+        current = parent;
+      case FileSystemEntityType.directory:
+        current = p.normalize(await Directory(current).resolveSymbolicLinks());
+        return tail.isEmpty
+            ? current
+            : p.normalize(p.joinAll(<String>[current, ...tail.reversed]));
+      case FileSystemEntityType.file:
+        current = p.normalize(await File(current).resolveSymbolicLinks());
+        return tail.isEmpty
+            ? current
+            : p.normalize(p.joinAll(<String>[current, ...tail.reversed]));
+      case FileSystemEntityType.link:
+        try {
+          current = p.normalize(await Link(current).resolveSymbolicLinks());
+        } on FileSystemException {
+          throw CockpitMcpError.invalidArguments(
+            'Path contains an unresolvable symbolic link.',
+          );
+        }
+        return tail.isEmpty
+            ? current
+            : p.normalize(p.joinAll(<String>[current, ...tail.reversed]));
+      case FileSystemEntityType.pipe:
+      case FileSystemEntityType.unixDomainSock:
+        throw CockpitMcpError.invalidArguments(
+          'Path references an unsupported filesystem entity.',
+        );
+    }
+  }
+}
