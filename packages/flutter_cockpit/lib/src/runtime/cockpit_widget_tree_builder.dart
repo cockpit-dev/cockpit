@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart' show CupertinoTextField;
 import 'package:flutter/material.dart';
 
 import 'cockpit_runtime_tree_visibility.dart';
@@ -15,57 +16,138 @@ final class CockpitWidgetTreeBuilder {
   }) {
     final targetsByElement = _targetsByElement(targets);
     final rawNodes = <_RawWidgetNode>[];
-    final viewport = _boundsFor(root)?.rect;
+    final maxDepth = options.depth;
+    final maxNodes = options.maxNodes;
+    final profile = options.profile;
+    final canPruneTraversalByMaxNodes =
+        profile == CockpitWidgetTreeProfile.full ||
+        profile == CockpitWidgetTreeProfile.standard;
+    final includedDuringWalk = canPruneTraversalByMaxNodes
+        ? Set<_RawWidgetNode>.identity()
+        : null;
+    final rootOffstage = _isOffstage(root);
+    final rootAncestorHidden = !cockpitIsVisibleInRuntimeTree(root);
     var nextNode = 0;
+    var truncatedDuringWalk = false;
 
     void visit(
       Element element, {
       required _RawWidgetNode? parent,
       required int depth,
       required int? scroll,
+      required bool ancestorOffstage,
+      required bool ancestorHidden,
+      required String? inheritedSecret,
     }) {
-      if (!element.mounted) return;
-      final nodeId = nextNode++;
+      if (truncatedDuringWalk || !element.mounted) return;
+      if (maxDepth != null && depth > maxDepth) return;
+
+      final widget = element.widget;
+      final type = widget.runtimeType.toString();
+      final isPublic = _isPublicStructureWidget(widget, type);
+      final target = targetsByElement[element];
+      final obscuredInfo = _obscuredTextInfoForWidget(widget, target);
+      final activeSecret = obscuredInfo.secret ?? inheritedSecret;
+      final offstage =
+          ancestorOffstage || (widget is Offstage && widget.offstage);
       final isScrollable =
           element is StatefulElement && element.state is ScrollableState;
+
+      if (includedDuringWalk != null) {
+        final qualifies = profile == CockpitWidgetTreeProfile.full || isPublic;
+        if (qualifies && includedDuringWalk.length >= maxNodes) {
+          truncatedDuringWalk = true;
+          return;
+        }
+      }
+
+      final nodeId = nextNode++;
       final node = _RawWidgetNode(
         node: nodeId,
         element: element,
         parent: parent,
         depth: depth,
-        target: targetsByElement[element],
+        target: target,
         scroll: isScrollable ? nodeId : scroll,
         route: route,
-        viewport: viewport,
+        type: type,
+        isPublicStructure: isPublic,
+        offstage: offstage,
+        ancestorHidden: ancestorHidden,
+        obscuresOwnValue: obscuredInfo.obscuresOwnValue,
+        obscuredSecret: activeSecret,
       );
       rawNodes.add(node);
+      if (includedDuringWalk != null &&
+          (profile == CockpitWidgetTreeProfile.full || isPublic)) {
+        includedDuringWalk.add(node);
+      }
+
+      if (maxDepth != null && depth >= maxDepth) return;
+
+      final childAncestorHidden =
+          ancestorHidden || cockpitHidesRuntimeSubtree(element);
       element.visitChildElements((child) {
-        visit(child, parent: node, depth: depth + 1, scroll: node.scroll);
+        if (truncatedDuringWalk) return;
+        visit(
+          child,
+          parent: node,
+          depth: depth + 1,
+          scroll: node.scroll,
+          ancestorOffstage: offstage,
+          ancestorHidden: childAncestorHidden,
+          inheritedSecret: activeSecret,
+        );
       });
     }
 
-    visit(root, parent: null, depth: 0, scroll: null);
+    visit(
+      root,
+      parent: null,
+      depth: 0,
+      scroll: null,
+      ancestorOffstage: rootOffstage,
+      ancestorHidden: rootAncestorHidden,
+      inheritedSecret: null,
+    );
 
-    final included = _includedNodes(rawNodes, options);
-    final emitted = <CockpitWidgetNode>[];
+    final included = includedDuringWalk ?? _includedNodes(rawNodes, options);
+    final selected = <_RawWidgetNode>[];
     for (final raw in rawNodes) {
-      if (!included.contains(raw) || emitted.length >= options.maxNodes) {
-        continue;
+      if (!included.contains(raw)) continue;
+      if (selected.length >= maxNodes) break;
+      selected.add(raw);
+    }
+
+    final viewport = selected.isEmpty ? null : _boundsFor(root)?.rect;
+    final emitted = <CockpitWidgetNode>[];
+    var visibleCount = 0;
+    for (final raw in selected) {
+      final bounds = _boundsFor(raw.element);
+      final visible = _isVisibleFromBounds(
+        ancestorHidden: raw.ancestorHidden,
+        bounds: bounds,
+        viewport: viewport,
+      );
+      if (visible) {
+        visibleCount += 1;
       }
       emitted.add(
         raw.toNode(
-          profile: options.profile,
+          profile: profile,
           maxProps: options.maxProps,
           included: included,
+          bounds: bounds,
+          visible: visible,
         ),
       );
     }
 
     return CockpitWidgetTree(
-      profile: options.profile,
+      profile: profile,
       total: rawNodes.length,
-      visible: rawNodes.where((node) => node.visible).length,
-      truncated: included.length > emitted.length,
+      visible: visibleCount,
+      truncated: truncatedDuringWalk || included.length > emitted.length,
       under: options.under,
       depth: options.depth,
       nodes: emitted,
@@ -90,26 +172,12 @@ final class CockpitWidgetTreeBuilder {
     List<_RawWidgetNode> nodes,
     CockpitWidgetTreeOptions options,
   ) {
-    final scopedNodes = options.depth == null
-        ? nodes
-        : nodes.where((node) => node.depth <= options.depth!).toList();
-    final profile = options.profile;
-    if (profile == CockpitWidgetTreeProfile.full) {
-      return Set<_RawWidgetNode>.identity()..addAll(scopedNodes);
-    }
-    if (profile == CockpitWidgetTreeProfile.standard) {
-      return Set<_RawWidgetNode>.identity()
-        ..addAll(scopedNodes.where((node) => node.isPublicStructure));
-    }
-
     final included = Set<_RawWidgetNode>.identity();
-    for (final node in scopedNodes.where(
-      (candidate) => candidate.isMeaningful,
-    )) {
+    for (final node in nodes.where((candidate) => candidate.isMeaningful)) {
       _includePublicChain(node, included);
     }
-    if (scopedNodes.isNotEmpty && included.isEmpty) {
-      _includePublicChain(scopedNodes.first, included);
+    if (nodes.isNotEmpty && included.isEmpty) {
+      _includePublicChain(nodes.first, included);
     }
     return included;
   }
@@ -134,14 +202,15 @@ final class _RawWidgetNode {
     required this.target,
     required this.scroll,
     required this.route,
-    required Rect? viewport,
-  }) : type = element.widget.runtimeType.toString(),
-       key = _stableKeyValue(element.widget.key),
+    required this.type,
+    required this.isPublicStructure,
+    required this.offstage,
+    required this.ancestorHidden,
+    required this.obscuresOwnValue,
+    required this.obscuredSecret,
+  }) : key = _stableKeyValue(element.widget.key),
        directText = _directText(element.widget),
-       directTip = _directTip(element.widget),
-       offstage = _isOffstage(element),
-       bounds = _boundsFor(element),
-       visible = _isVisible(element, viewport);
+       directTip = _directTip(element.widget);
 
   final int node;
   final Element element;
@@ -151,18 +220,14 @@ final class _RawWidgetNode {
   final int? scroll;
   final String? route;
   final String type;
+  final bool isPublicStructure;
   final String? key;
   final String? directText;
   final String? directTip;
   final bool offstage;
-  final _NodeBounds? bounds;
-  final bool visible;
-
-  bool get isPublicStructure {
-    if (type.startsWith('_')) return false;
-    final widget = element.widget;
-    return widget is! InheritedWidget && widget is! ParentDataWidget;
-  }
+  final bool ancestorHidden;
+  final bool obscuresOwnValue;
+  final String? obscuredSecret;
 
   bool get isMeaningful {
     return target?.supportedCommands.isNotEmpty == true ||
@@ -179,6 +244,8 @@ final class _RawWidgetNode {
     required CockpitWidgetTreeProfile profile,
     required int maxProps,
     required Set<_RawWidgetNode> included,
+    required _NodeBounds? bounds,
+    required bool visible,
   }) {
     _RawWidgetNode? emittedParent = parent;
     while (emittedParent != null && !included.contains(emittedParent)) {
@@ -187,6 +254,12 @@ final class _RawWidgetNode {
     final renderObject = element.findRenderObject();
     final full = profile == CockpitWidgetTreeProfile.full;
     final standard = profile != CockpitWidgetTreeProfile.minimal;
+    final resolvedText = _sanitizedNodeText(
+      rawText: directText ?? target?.text,
+      widget: element.widget,
+      obscuresOwnValue: obscuresOwnValue,
+      obscuredSecret: obscuredSecret,
+    );
     return CockpitWidgetNode(
       node: node,
       loc: target?.path,
@@ -201,7 +274,7 @@ final class _RawWidgetNode {
       cockpitId: target?.cockpitId,
       semanticId: target?.semanticId,
       key: target?.keyValue ?? key,
-      text: directText ?? target?.text,
+      text: resolvedText,
       tip: directTip ?? target?.tooltip,
       route: route,
       visible: visible,
@@ -211,7 +284,14 @@ final class _RawWidgetNode {
       actions:
           target?.supportedCommands.toList(growable: false) ??
           const <CockpitCommandType>[],
-      props: full ? _propertiesFor(element, maxProps: maxProps) : const [],
+      props: full
+          ? _propertiesFor(
+              element,
+              maxProps: maxProps,
+              obscuresOwnValue: obscuresOwnValue,
+              obscuredSecret: obscuredSecret,
+            )
+          : const <CockpitWidgetProperty>[],
     );
   }
 }
@@ -231,6 +311,97 @@ final class _NodeBounds {
       constraints: includeConstraints ? constraints : null,
     );
   }
+}
+
+bool _isPublicStructureWidget(Widget widget, String type) {
+  if (type.startsWith('_')) return false;
+  return widget is! InheritedWidget && widget is! ParentDataWidget;
+}
+
+({bool obscuresOwnValue, String? secret}) _obscuredTextInfoForWidget(
+  Widget widget,
+  CockpitTarget? target,
+) {
+  if (widget is EditableText && widget.obscureText) {
+    final text = widget.controller.text;
+    return (obscuresOwnValue: true, secret: text.isEmpty ? null : text);
+  }
+  if (widget is TextField && widget.obscureText) {
+    final text = widget.controller?.text;
+    return (
+      obscuresOwnValue: true,
+      secret: text == null || text.isEmpty ? null : text,
+    );
+  }
+  if (widget is CupertinoTextField && widget.obscureText) {
+    final text = widget.controller?.text;
+    return (
+      obscuresOwnValue: true,
+      secret: text == null || text.isEmpty ? null : text,
+    );
+  }
+  if (target?.control?.obscured == true) {
+    return (obscuresOwnValue: true, secret: null);
+  }
+  return (obscuresOwnValue: false, secret: null);
+}
+
+String? _sanitizedNodeText({
+  required String? rawText,
+  required Widget widget,
+  required bool obscuresOwnValue,
+  required String? obscuredSecret,
+}) {
+  if (widget is EditableText && widget.obscureText) {
+    return CockpitNetworkRedactor.masked;
+  }
+  if (rawText == null) return null;
+  if (obscuredSecret != null && obscuredSecret.isNotEmpty) {
+    final redacted = _redactSecret(
+      rawText,
+      secret: obscuredSecret,
+      normalizedSecret: _normalize(obscuredSecret),
+    );
+    if (redacted != rawText) {
+      return redacted;
+    }
+  }
+  if (obscuresOwnValue &&
+      widget is! TextField &&
+      widget is! CupertinoTextField) {
+    return CockpitNetworkRedactor.masked;
+  }
+  return rawText;
+}
+
+String _redactSecret(
+  String value, {
+  required String secret,
+  required String? normalizedSecret,
+}) {
+  if (value == secret ||
+      (normalizedSecret != null && value == normalizedSecret)) {
+    return CockpitNetworkRedactor.masked;
+  }
+  // Avoid mangling unrelated descendant labels or diagnostic strings (e.g.
+  // "Password" or "flex: 1") when a short 1-3 character secret is typed.
+  if (secret.length < 4 &&
+      (normalizedSecret == null || normalizedSecret.length < 4)) {
+    return value;
+  }
+  var redacted = value;
+  if (secret.length >= 4 && redacted.contains(secret)) {
+    redacted = redacted.replaceAll(secret, CockpitNetworkRedactor.masked);
+  }
+  if (normalizedSecret != null &&
+      normalizedSecret.length >= 4 &&
+      redacted.contains(normalizedSecret)) {
+    redacted = redacted.replaceAll(
+      normalizedSecret,
+      CockpitNetworkRedactor.masked,
+    );
+  }
+  return redacted;
 }
 
 _NodeBounds? _boundsFor(Element element) {
@@ -259,11 +430,15 @@ _NodeBounds? _boundsFor(Element element) {
   }
 }
 
-bool _isVisible(Element element, Rect? viewport) {
-  if (!cockpitIsVisibleInRuntimeTree(element)) return false;
-  final bounds = _boundsFor(element)?.rect;
-  if (bounds == null || bounds.isEmpty) return false;
-  return viewport == null || bounds.overlaps(viewport);
+bool _isVisibleFromBounds({
+  required bool ancestorHidden,
+  required _NodeBounds? bounds,
+  required Rect? viewport,
+}) {
+  if (ancestorHidden) return false;
+  final rect = bounds?.rect;
+  if (rect == null || rect.isEmpty) return false;
+  return viewport == null || rect.overlaps(viewport);
 }
 
 bool _isOffstage(Element element) {
@@ -311,18 +486,49 @@ String? _directTip(Widget widget) {
   return _normalize(widget.message ?? widget.richMessage?.toPlainText());
 }
 
+const Set<String> _obscuredSensitivePropertyNames = <String>{
+  'controller',
+  'text',
+  'value',
+  'initialValue',
+};
+
 List<CockpitWidgetProperty> _propertiesFor(
   Element element, {
   required int maxProps,
+  required bool obscuresOwnValue,
+  required String? obscuredSecret,
 }) {
   if (maxProps <= 0) return const <CockpitWidgetProperty>[];
   final result = <CockpitWidgetProperty>[];
   final seen = <String>{};
+  final normalizedSecret = obscuredSecret == null
+      ? null
+      : _normalize(obscuredSecret);
   try {
     for (final property in element.toDiagnosticsNode().getProperties()) {
       final name = _normalize(property.name);
-      final value = _normalize(property.toDescription(), maxLength: 240);
-      if (name == null || value == null || !seen.add(name)) continue;
+      if (name == null || !seen.add(name)) continue;
+      final String? value;
+      if (obscuresOwnValue &&
+          (_obscuredSensitivePropertyNames.contains(name) ||
+              property.value is TextEditingController ||
+              property.value is TextEditingValue)) {
+        value = CockpitNetworkRedactor.masked;
+      } else {
+        var description = _normalize(property.toDescription(), maxLength: 240);
+        if (description != null &&
+            obscuredSecret != null &&
+            obscuredSecret.isNotEmpty) {
+          description = _redactSecret(
+            description,
+            secret: obscuredSecret,
+            normalizedSecret: normalizedSecret,
+          );
+        }
+        value = description;
+      }
+      if (value == null) continue;
       result.add(CockpitWidgetProperty(name: name, value: value));
       if (result.length >= maxProps) break;
     }

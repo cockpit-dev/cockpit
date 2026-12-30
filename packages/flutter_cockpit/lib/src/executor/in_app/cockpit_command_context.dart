@@ -15,6 +15,7 @@ import '../../runtime/cockpit_snapshot.dart';
 import '../../runtime/cockpit_snapshot_options.dart';
 import '../../runtime/cockpit_target.dart';
 import '../../runtime/cockpit_target_registry.dart';
+import '../cockpit_execution_cancellation_token.dart';
 
 typedef CockpitCaptureHandler =
     Future<CockpitCaptureResult> Function(CockpitScreenshotRequest request);
@@ -106,6 +107,7 @@ final class CockpitInAppCommandContext {
     required CockpitRouteNameSynchronizer? routeNameSynchronizer,
     required String platform,
     required String transportType,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) {
     final callbacks = _CockpitSerializedCallbacks(
       postActionSettler: postActionSettler,
@@ -134,6 +136,7 @@ final class CockpitInAppCommandContext {
       routeNameSynchronizer: routeNameSynchronizer,
       platform: platform,
       transportType: transportType,
+      cancellationToken: cancellationToken,
     );
   }
 
@@ -160,6 +163,7 @@ final class CockpitInAppCommandContext {
     required this.routeNameSynchronizer,
     required this.platform,
     required this.transportType,
+    this.cancellationToken,
   });
 
   final CockpitTargetRegistry registry;
@@ -184,6 +188,7 @@ final class CockpitInAppCommandContext {
   final CockpitRouteNameSynchronizer? routeNameSynchronizer;
   final String platform;
   final String transportType;
+  CockpitExecutionCancellationToken? cancellationToken;
 
   CockpitSnapshot liveSnapshot() {
     return snapshotProvider(options: const CockpitSnapshotOptions.live());

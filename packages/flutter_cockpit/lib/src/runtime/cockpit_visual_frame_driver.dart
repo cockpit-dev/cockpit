@@ -123,17 +123,13 @@ Future<bool> _driveSyntheticFrames(
   final timeOrigin = binding.currentSystemFrameTimeStamp;
   var driven = 0;
 
-  try {
-    for (final offset in offsets) {
-      if (binding.schedulerPhase != SchedulerPhase.idle) break;
-      binding.handleBeginFrame(timeOrigin + offset);
-      await Future<void>.microtask(() {});
-      binding.handleDrawFrame();
-      await Future<void>.microtask(() {});
-      driven += 1;
-    }
-  } finally {
-    if (driven > 0) binding.resetEpoch();
+  for (final offset in offsets) {
+    if (binding.schedulerPhase != SchedulerPhase.idle) break;
+    binding.handleBeginFrame(timeOrigin + offset);
+    await Future<void>.microtask(() {});
+    binding.handleDrawFrame();
+    await Future<void>.microtask(() {});
+    driven += 1;
   }
   return driven > 0;
 }

@@ -99,13 +99,43 @@ bool? cockpitVisibilityForWidget(Widget widget) {
   }
 }
 
+/// Whether [child] is an offstage entry covered by an opaque [OverlayEntry]
+/// inside Flutter's internal overlay `_Theater`.
+bool cockpitIsChildHiddenByOpaqueOverlay(Element parent, Element child) {
+  final widget = parent.widget;
+  if (widget is! MultiChildRenderObjectWidget ||
+      widget.runtimeType.toString() != '_Theater') {
+    return false;
+  }
+  try {
+    final dynamic theater = widget;
+    final skipCount = theater.skipCount;
+    if (skipCount is! int || skipCount <= 0) {
+      return false;
+    }
+    final children = widget.children;
+    final limit = skipCount < children.length ? skipCount : children.length;
+    for (var index = 0; index < limit; index += 1) {
+      if (identical(children[index], child.widget)) {
+        return true;
+      }
+    }
+  } on Object {
+    return false;
+  }
+  return false;
+}
+
 bool _isVisibleInAncestorTree(Element element) {
   var isVisible = true;
+  var currentChild = element;
   element.visitAncestorElements((ancestor) {
-    if (cockpitHidesRuntimeSubtree(ancestor)) {
+    if (cockpitHidesRuntimeSubtree(ancestor) ||
+        cockpitIsChildHiddenByOpaqueOverlay(ancestor, currentChild)) {
       isVisible = false;
       return false;
     }
+    currentChild = ancestor;
     return true;
   });
   return isVisible;

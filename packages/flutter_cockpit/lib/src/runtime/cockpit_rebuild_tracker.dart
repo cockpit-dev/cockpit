@@ -1,5 +1,6 @@
 // ignore_for_file: deprecated_member_use
 
+import 'package:flutter/cupertino.dart' show CupertinoTextField;
 import 'package:flutter/material.dart' show TextField;
 import 'package:flutter/widgets.dart'
     show
@@ -153,13 +154,39 @@ final class CockpitRebuildTracker {
       return _normalizeText(widget.text.toPlainText());
     }
     if (widget is EditableText) {
+      if (widget.obscureText) {
+        return widget.controller.text.isEmpty
+            ? null
+            : CockpitNetworkRedactor.masked;
+      }
       return _normalizeText(widget.controller.text);
     }
     if (widget is TextField) {
+      if (widget.obscureText) {
+        return _normalizeText(
+              widget.decoration?.labelText ?? widget.decoration?.hintText,
+            ) ??
+            (widget.controller?.text.isNotEmpty == true
+                ? CockpitNetworkRedactor.masked
+                : null);
+      }
       return _normalizeText(
         widget.controller?.text.isNotEmpty == true
             ? widget.controller?.text
             : widget.decoration?.labelText ?? widget.decoration?.hintText,
+      );
+    }
+    if (widget is CupertinoTextField) {
+      if (widget.obscureText) {
+        return _normalizeText(widget.placeholder) ??
+            (widget.controller?.text.isNotEmpty == true
+                ? CockpitNetworkRedactor.masked
+                : null);
+      }
+      return _normalizeText(
+        widget.controller?.text.isNotEmpty == true
+            ? widget.controller?.text
+            : widget.placeholder,
       );
     }
     return null;

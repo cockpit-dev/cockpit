@@ -85,8 +85,13 @@ final class CockpitRemoteSessionBridgeClient {
       return;
     }
     final response = await _protocol.handleRawMessage('$message');
-    if (identical(_channel, originChannel)) {
+    if (!identical(_channel, originChannel) || _closing) {
+      return;
+    }
+    try {
       originChannel.sink.add(response);
+    } on Object {
+      await _handleChannelFailure(originChannel);
     }
   }
 
@@ -105,7 +110,11 @@ final class CockpitRemoteSessionBridgeClient {
     try {
       await _subscription?.cancel();
       _subscription = null;
-      await _channel?.sink.close();
+      try {
+        await _channel?.sink.close();
+      } on Object {
+        // Closing a failed sink is best-effort before reconnecting.
+      }
       _channel = null;
       await _delay(_reconnectDelay);
       if (!_closing) {

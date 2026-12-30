@@ -35,7 +35,13 @@ abstract final class CockpitTargetGeometryResolver {
       return null;
     }
 
-    final origin = renderObject.localToGlobal(Offset.zero);
+    final rect = MatrixUtils.transformRect(
+      renderObject.getTransformTo(null),
+      Offset.zero & size,
+    );
+    if (!rect.isFinite || rect.isEmpty) {
+      return null;
+    }
     final view =
         View.maybeOf(element) ??
         WidgetsBinding.instance.platformDispatcher.implicitView;
@@ -45,10 +51,10 @@ abstract final class CockpitTargetGeometryResolver {
     final logicalViewSize = view.physicalSize / view.devicePixelRatio;
 
     return CockpitTargetGeometry(
-      left: origin.dx,
-      top: origin.dy,
-      width: size.width,
-      height: size.height,
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
       viewportLeft: 0,
       viewportTop: 0,
       viewportWidth: logicalViewSize.width,
@@ -69,8 +75,11 @@ abstract final class CockpitTargetGeometryResolver {
       return null;
     }
 
-    final origin = renderObject.localToGlobal(Offset.zero);
     final size = renderObject.size;
+    final rect = MatrixUtils.transformRect(
+      renderObject.getTransformTo(null),
+      Offset.zero & size,
+    );
     final view =
         View.maybeOf(element) ??
         WidgetsBinding.instance.platformDispatcher.implicitView;
@@ -79,14 +88,14 @@ abstract final class CockpitTargetGeometryResolver {
     }
 
     return CockpitTargetGeometry(
-      left: origin.dx,
-      top: origin.dy,
-      width: size.width,
-      height: size.height,
-      viewportLeft: origin.dx,
-      viewportTop: origin.dy,
-      viewportWidth: size.width,
-      viewportHeight: size.height,
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+      viewportLeft: rect.left,
+      viewportTop: rect.top,
+      viewportWidth: rect.width,
+      viewportHeight: rect.height,
       viewId: view.viewId,
     );
   }

@@ -63,18 +63,29 @@ abstract final class FlutterCockpit {
     widgets.Widget child, {
     FlutterCockpitConfig config = const FlutterCockpitConfig.production(),
   }) {
-    final binding = ensureInitialized(config);
+    final binding = bootstrap(config);
     final observer = binding.runtimeObserver;
 
     void mount() {
+      widgets.WidgetsFlutterBinding.ensureInitialized();
       widgets.runApp(FlutterCockpitRoot(child: child));
     }
 
-    if (observer case final CockpitFlutterRuntimeObserver runtimeObserver) {
+    if (observer case final CockpitFlutterRuntimeObserver runtimeObserver
+        when !_isWidgetsBindingInitialized()) {
       runtimeObserver.runWithDiagnosticsZone(mount);
       return;
     }
     mount();
+  }
+
+  static bool _isWidgetsBindingInitialized() {
+    try {
+      widgets.WidgetsBinding.instance;
+      return true;
+    } on Object {
+      return false;
+    }
   }
 
   static void dispose() {
@@ -97,6 +108,11 @@ abstract final class FlutterCockpit {
   /// navigator. Each Navigator must receive its own observer instance.
   static widgets.NavigatorObserver createNavigatorObserver() =>
       binding.createNavigatorObserver();
+
+  /// Unregisters a navigator observer previously created by
+  /// [createNavigatorObserver].
+  static bool unregisterNavigatorObserver(widgets.NavigatorObserver observer) =>
+      binding.unregisterNavigatorObserver(observer);
 
   /// Binds a public Flutter router provider, including providers exposed by
   /// go_router and other Router-based packages.

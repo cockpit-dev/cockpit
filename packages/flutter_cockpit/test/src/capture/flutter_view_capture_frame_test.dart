@@ -114,4 +114,46 @@ void main() {
     },
     timeout: const Timeout(Duration(seconds: 30)),
   );
+
+  testWidgets(
+    'view capture throws fallback exception when boundary still needs paint after timeout',
+    (tester) async {
+      final boundaryKey = GlobalKey();
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: RepaintBoundary(
+            key: boundaryKey,
+            child: const SizedBox(width: 32, height: 32),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Object? caught;
+      await tester.runAsync(() async {
+        final binding = tester.binding;
+        final boundary = boundaryKey.currentContext!.findRenderObject()!;
+        boundary.markNeedsPaint();
+        binding.handleBeginFrame(binding.currentSystemFrameTimeStamp);
+        try {
+          await const FlutterViewCapture().capture(
+            repaintBoundaryKey: boundaryKey,
+            request: const CockpitScreenshotRequest(
+              reason: CockpitScreenshotReason.afterAction,
+              name: 'needs-paint-timeout',
+            ),
+            frameWaitTimeout: const Duration(milliseconds: 20),
+          );
+        } on Object catch (error) {
+          caught = error;
+        } finally {
+          binding.handleDrawFrame();
+        }
+      });
+
+      expect(caught, isA<CockpitCaptureFallbackException>());
+    },
+    timeout: const Timeout(Duration(seconds: 30)),
+  );
 }

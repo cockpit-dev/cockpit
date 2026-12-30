@@ -12,6 +12,7 @@ import 'cockpit_runtime_tree_visibility.dart';
 import 'cockpit_semantics_bridge.dart';
 import 'cockpit_snapshot.dart';
 import 'cockpit_target.dart';
+import 'cockpit_target_geometry.dart';
 import 'cockpit_target_geometry_resolver.dart';
 import 'cockpit_text_input_request.dart';
 
@@ -65,7 +66,8 @@ final class CockpitNativeTargetDiscovery {
       // Routes covered by an overlay stay invisible to action resolution but
       // remain discoverable for surface snapshots: the page behind a dialog is
       // exactly the context callers need while deciding whether to dismiss it.
-      final coveredByOverlay = scope.routeScope?.isCurrent == false;
+      final coveredByOverlay =
+          scope.routeScope?.isCurrent == false || scope.coveredByOpaqueOverlay;
       if (!element.mounted ||
           policy.ignoresSubtree(element) ||
           scope.ancestorHidden ||
@@ -139,12 +141,16 @@ final class CockpitNativeTargetDiscovery {
       );
       var childIndex = 0;
       element.visitChildElements((child) {
+        final effectiveChildScope =
+            cockpitIsChildHiddenByOpaqueOverlay(element, child)
+            ? childScope.withCoveredByOpaqueOverlay()
+            : childScope;
         visit(
           child,
           element,
           '$path.$childIndex',
           createsActionableScope ? element : actionableOwner,
-          childScope,
+          effectiveChildScope,
         );
         childIndex += 1;
       });
@@ -184,7 +190,8 @@ final class CockpitNativeTargetDiscovery {
           policy.ignoresSubtree(element) ||
           scope.ancestorHidden ||
           (!allowInactiveRouteFallback &&
-              scope.routeScope?.isCurrent == false) ||
+              (scope.routeScope?.isCurrent == false ||
+                  scope.coveredByOpaqueOverlay)) ||
           _isControlTarget(explicitTarget)) {
         return;
       }
@@ -250,12 +257,16 @@ final class CockpitNativeTargetDiscovery {
       );
       var childIndex = 0;
       element.visitChildElements((child) {
+        final effectiveChildScope =
+            cockpitIsChildHiddenByOpaqueOverlay(element, child)
+            ? childScope.withCoveredByOpaqueOverlay()
+            : childScope;
         visit(
           child,
           element,
           '$path.$childIndex',
           createsActionableScope ? element : actionableOwner,
-          childScope,
+          effectiveChildScope,
         );
         childIndex += 1;
       });
@@ -452,29 +463,130 @@ final class CockpitNativeTargetDiscovery {
     List<CockpitTarget> targets,
   ) {
     final deduplicated = <CockpitTarget>[];
-    for (final target in targets) {
-      final duplicateIndex = deduplicated.indexWhere(
-        (existing) =>
-            _isDuplicatePassiveTarget(existing, target) ||
-            _isDuplicateCupertinoSegmentTarget(existing, target) ||
-            _isDuplicateWrappedControl(existing, target),
+    final bucketsByRoute = <String, Map<String, List<int>>>{};
+    final ancestry = _ElementAncestryCache();
+    final geometries = Map<CockpitTarget, CockpitTargetGeometry?>.identity();
+
+    void indexTarget(int index, CockpitTarget target) {
+      final routeBuckets = bucketsByRoute.putIfAbsent(
+        target.routeName,
+        () => <String, List<int>>{},
       );
+      for (final signal in _deduplicationSignals(target)) {
+        final indices = routeBuckets.putIfAbsent(signal, () => <int>[]);
+        if (indices.isEmpty || indices.last != index) {
+          indices.add(index);
+        }
+      }
+    }
+
+    int findDuplicateIndex(CockpitTarget target) {
+      final routeBuckets = bucketsByRoute[target.routeName];
+      if (routeBuckets == null) {
+        return -1;
+      }
+      final candidateIndices = <int>{};
+      for (final signal in _deduplicationSignals(target)) {
+        final indices = routeBuckets[signal];
+        if (indices != null) {
+          candidateIndices.addAll(indices);
+        }
+      }
+      if (candidateIndices.isEmpty) {
+        return -1;
+      }
+      final orderedIndices = candidateIndices.length == 1
+          ? candidateIndices
+          : (candidateIndices.toList()..sort());
+      for (final index in orderedIndices) {
+        final existing = deduplicated[index];
+        if (_isDuplicatePassiveTarget(
+              existing,
+              target,
+              ancestry: ancestry,
+              geometries: geometries,
+            ) ||
+            _isDuplicateCupertinoSegmentTarget(
+              existing,
+              target,
+              ancestry: ancestry,
+              geometries: geometries,
+            ) ||
+            _isDuplicateWrappedControl(
+              existing,
+              target,
+              ancestry: ancestry,
+              geometries: geometries,
+            )) {
+          return index;
+        }
+      }
+      return -1;
+    }
+
+    for (final target in targets) {
+      final duplicateIndex = findDuplicateIndex(target);
       if (duplicateIndex == -1) {
+        final index = deduplicated.length;
         deduplicated.add(target);
+        indexTarget(index, target);
         continue;
       }
-      deduplicated[duplicateIndex] = _preferredDuplicateTarget(
+      final preferred = _preferredDuplicateTarget(
         deduplicated[duplicateIndex],
         target,
       );
+      deduplicated[duplicateIndex] = preferred;
+      indexTarget(duplicateIndex, preferred);
     }
     return deduplicated;
   }
 
+  Iterable<String> _deduplicationSignals(CockpitTarget target) sync* {
+    final text = target.text;
+    if (text != null && text.isNotEmpty) yield text;
+    final tooltip = target.tooltip;
+    if (tooltip != null && tooltip.isNotEmpty && tooltip != text) {
+      yield tooltip;
+    }
+    final semanticId = target.semanticId;
+    if (semanticId != null &&
+        semanticId.isNotEmpty &&
+        semanticId != text &&
+        semanticId != tooltip) {
+      yield semanticId;
+    }
+    final cockpitId = target.cockpitId;
+    if (cockpitId != null &&
+        cockpitId.isNotEmpty &&
+        cockpitId != text &&
+        cockpitId != tooltip &&
+        cockpitId != semanticId) {
+      yield cockpitId;
+    }
+  }
+
+  CockpitTargetGeometry? _cachedGeometry(
+    CockpitTarget target,
+    Map<CockpitTarget, CockpitTargetGeometry?>? cache,
+  ) {
+    if (cache == null) {
+      return CockpitTargetGeometryResolver.maybeFromTarget(target);
+    }
+    if (cache.containsKey(target)) {
+      return cache[target];
+    }
+    final geometry = CockpitTargetGeometryResolver.maybeFromTarget(target);
+    cache[target] = geometry;
+    return geometry;
+  }
+
   bool _isDuplicateCupertinoSegmentTarget(
     CockpitTarget left,
-    CockpitTarget right,
-  ) {
+    CockpitTarget right, {
+    _ElementAncestryCache? ancestry,
+    Map<CockpitTarget, CockpitTargetGeometry?>? geometries,
+  }) {
     if (left.typeName != 'CupertinoSegment' ||
         right.typeName != 'CupertinoSegment' ||
         left.routeName != right.routeName ||
@@ -494,11 +606,12 @@ final class CockpitNativeTargetDiscovery {
     final rightElement = right.diagnosticNodeProvider?.call();
     if (leftElement is Element &&
         rightElement is Element &&
-        _areRelatedElements(leftElement, rightElement)) {
+        (ancestry?.areRelated(leftElement, rightElement) ??
+            _areRelatedElements(leftElement, rightElement))) {
       return true;
     }
-    final leftGeometry = CockpitTargetGeometryResolver.maybeFromTarget(left);
-    final rightGeometry = CockpitTargetGeometryResolver.maybeFromTarget(right);
+    final leftGeometry = _cachedGeometry(left, geometries);
+    final rightGeometry = _cachedGeometry(right, geometries);
     if (leftGeometry == null || rightGeometry == null) {
       return false;
     }
@@ -530,7 +643,12 @@ final class CockpitNativeTargetDiscovery {
     return intersection.width * intersection.height >= smallerArea * 0.9;
   }
 
-  bool _isDuplicateWrappedControl(CockpitTarget left, CockpitTarget right) {
+  bool _isDuplicateWrappedControl(
+    CockpitTarget left,
+    CockpitTarget right, {
+    _ElementAncestryCache? ancestry,
+    Map<CockpitTarget, CockpitTargetGeometry?>? geometries,
+  }) {
     if (!_isControlTarget(left) || !_isControlTarget(right)) {
       return false;
     }
@@ -564,12 +682,13 @@ final class CockpitNativeTargetDiscovery {
     final rightElement = right.diagnosticNodeProvider?.call();
     if (leftElement is! Element ||
         rightElement is! Element ||
-        !_areRelatedElements(leftElement, rightElement)) {
+        !(ancestry?.areRelated(leftElement, rightElement) ??
+            _areRelatedElements(leftElement, rightElement))) {
       return false;
     }
 
-    final leftGeometry = CockpitTargetGeometryResolver.maybeFromTarget(left);
-    final rightGeometry = CockpitTargetGeometryResolver.maybeFromTarget(right);
+    final leftGeometry = _cachedGeometry(left, geometries);
+    final rightGeometry = _cachedGeometry(right, geometries);
     if (leftGeometry == null || rightGeometry == null) {
       return false;
     }
@@ -617,7 +736,12 @@ final class CockpitNativeTargetDiscovery {
     return null;
   }
 
-  bool _isDuplicatePassiveTarget(CockpitTarget left, CockpitTarget right) {
+  bool _isDuplicatePassiveTarget(
+    CockpitTarget left,
+    CockpitTarget right, {
+    _ElementAncestryCache? ancestry,
+    Map<CockpitTarget, CockpitTargetGeometry?>? geometries,
+  }) {
     if (_isControlTarget(left) || _isControlTarget(right)) {
       return false;
     }
@@ -631,13 +755,14 @@ final class CockpitNativeTargetDiscovery {
     final leftElement = left.diagnosticNodeProvider?.call();
     final rightElement = right.diagnosticNodeProvider?.call();
     if (leftElement is Element && rightElement is Element) {
-      if (!_areRelatedElements(leftElement, rightElement)) {
+      if (!(ancestry?.areRelated(leftElement, rightElement) ??
+          _areRelatedElements(leftElement, rightElement))) {
         return false;
       }
     }
 
-    final leftGeometry = CockpitTargetGeometryResolver.maybeFromTarget(left);
-    final rightGeometry = CockpitTargetGeometryResolver.maybeFromTarget(right);
+    final leftGeometry = _cachedGeometry(left, geometries);
+    final rightGeometry = _cachedGeometry(right, geometries);
     if (leftGeometry == null || rightGeometry == null) {
       return true;
     }
@@ -1012,10 +1137,12 @@ final class CockpitNativeTargetDiscovery {
   }) {
     var ancestorHidden = false;
     var pointerBlocked = false;
+    var coveredByOpaqueOverlay = false;
     _CockpitRouteScope? routeScope;
     var effectiveViewport = rootViewport;
 
     if (rootElement.mounted) {
+      var prevChild = rootElement;
       rootElement.visitAncestorElements((ancestor) {
         final widget = ancestor.widget;
         if (widget is Offstage && widget.offstage) {
@@ -1023,6 +1150,9 @@ final class CockpitNativeTargetDiscovery {
         }
         if (cockpitVisibilityForWidget(widget) == false) {
           ancestorHidden = true;
+        }
+        if (cockpitIsChildHiddenByOpaqueOverlay(ancestor, prevChild)) {
+          coveredByOpaqueOverlay = true;
         }
         // A registered explicit target above the discovery root covers the
         // whole discovered subtree, matching the previous per-element
@@ -1039,6 +1169,7 @@ final class CockpitNativeTargetDiscovery {
             session,
           );
         }
+        prevChild = ancestor;
         return true;
       });
     }
@@ -1048,6 +1179,7 @@ final class CockpitNativeTargetDiscovery {
       pointerBlocked: pointerBlocked,
       effectiveViewport: effectiveViewport,
       routeScope: routeScope,
+      coveredByOpaqueOverlay: coveredByOpaqueOverlay,
     );
   }
 
@@ -3197,7 +3329,9 @@ final class CockpitNativeTargetDiscovery {
     if (textInputHandler == null) {
       return null;
     }
-    return (text) => textInputHandler(CockpitTextInputRequest(text: text));
+    return (text) => textInputHandler(
+      CockpitTextInputRequest(text: text, clearExisting: true),
+    );
   }
 
   CockpitTextInputHandler? _textInputHandlerForElement(Element element) {
@@ -3212,41 +3346,68 @@ final class CockpitNativeTargetDiscovery {
 
     final state = editableState;
     return (request) {
+      if (!state.mounted) {
+        return;
+      }
       if (request.requestFocus) {
         state.widget.focusNode.requestFocus();
       }
-      final currentValue = state.widget.controller.value;
-      final nextText = request.text ?? (request.clearExisting ? '' : null);
-      final resolvedText = nextText ?? currentValue.text;
-      final selectionBase = request.selectionBase;
-      final selectionExtent = request.selectionExtent ?? selectionBase;
-      final selection = selectionBase == null
-          ? (request.text != null || request.clearExisting
-                ? TextSelection.collapsed(offset: resolvedText.length)
-                : currentValue.selection)
-          : TextSelection(
-              baseOffset: selectionBase.clamp(0, resolvedText.length),
-              extentOffset: (selectionExtent ?? selectionBase).clamp(
-                0,
-                resolvedText.length,
-              ),
-            );
-      final composingBase = request.composingBase;
-      final composingExtent = request.composingExtent ?? composingBase;
-      final composing = composingBase == null
-          ? (request.text != null || request.clearExisting
-                ? TextRange.empty
-                : currentValue.composing)
-          : TextRange(
-              start: composingBase.clamp(0, resolvedText.length),
-              end: (composingExtent ?? composingBase).clamp(
-                0,
-                resolvedText.length,
-              ),
-            );
-      final shouldUpdateValue =
-          request.hasEditingMutation || request.requestFocus;
-      if (shouldUpdateValue) {
+      if (request.hasEditingMutation) {
+        final currentValue = state.widget.controller.value;
+        final requestedText = request.text;
+        String resolvedText;
+        int defaultCursorOffset;
+        if (requestedText == null) {
+          resolvedText = request.clearExisting ? '' : currentValue.text;
+          defaultCursorOffset = resolvedText.length;
+        } else if (request.clearExisting) {
+          resolvedText = requestedText;
+          defaultCursorOffset = requestedText.length;
+        } else if (currentValue.selection.isValid) {
+          final start = currentValue.selection.start.clamp(
+            0,
+            currentValue.text.length,
+          );
+          final end = currentValue.selection.end.clamp(
+            0,
+            currentValue.text.length,
+          );
+          resolvedText = currentValue.text.replaceRange(
+            start,
+            end,
+            requestedText,
+          );
+          defaultCursorOffset = start + requestedText.length;
+        } else {
+          resolvedText = currentValue.text + requestedText;
+          defaultCursorOffset = resolvedText.length;
+        }
+        final selectionBase = request.selectionBase;
+        final selectionExtent = request.selectionExtent ?? selectionBase;
+        final selection = selectionBase == null
+            ? (requestedText != null || request.clearExisting
+                  ? TextSelection.collapsed(offset: defaultCursorOffset)
+                  : currentValue.selection)
+            : TextSelection(
+                baseOffset: selectionBase.clamp(0, resolvedText.length),
+                extentOffset: (selectionExtent ?? selectionBase).clamp(
+                  0,
+                  resolvedText.length,
+                ),
+              );
+        final composingBase = request.composingBase;
+        final composingExtent = request.composingExtent ?? composingBase;
+        final composing = composingBase == null
+            ? (requestedText != null || request.clearExisting
+                  ? TextRange.empty
+                  : currentValue.composing)
+            : TextRange(
+                start: composingBase.clamp(0, resolvedText.length),
+                end: (composingExtent ?? composingBase).clamp(
+                  0,
+                  resolvedText.length,
+                ),
+              );
         final value = currentValue.copyWith(
           text: resolvedText,
           selection: selection,
@@ -3255,7 +3416,7 @@ final class CockpitNativeTargetDiscovery {
         state.userUpdateTextEditingValue(value, SelectionChangedCause.keyboard);
       }
       final action = request.inputAction;
-      if (action != null) {
+      if (action != null && state.mounted) {
         state.performAction(_mapTextInputAction(action));
       }
     };
@@ -3347,22 +3508,28 @@ final class CockpitNativeTargetDiscovery {
     return editableState;
   }
 
+  bool _isObscuredTextInput(Element element) =>
+      _editableTextStateForElement(element)?.widget.obscureText == true;
+
   _TargetMetadata _extractInteractiveMetadata(
     Element element, {
     required CockpitSemanticsTargetInfo? semantics,
     required bool isTextInput,
     required _DiscoverySession session,
   }) {
+    final obscured = isTextInput && _isObscuredTextInput(element);
     final inputLabel = _inputLabelForElement(element, session);
     final inputError = _inputErrorForElement(element, session);
-    final directText = _interactiveTextForElement(element, session);
+    final directText = obscured
+        ? null
+        : _interactiveTextForElement(element, session);
     final text = isTextInput && inputLabel != null
         ? _joinTextSignals(<String?>[inputLabel, inputError])
         : _firstNonEmpty(<String?>[
             policy.extractText?.call(element),
             directText,
             semantics?.label,
-            semantics?.value,
+            if (!obscured) semantics?.value,
             semantics?.hint,
             _passiveTextForElement(element),
             inputLabel,
@@ -3405,6 +3572,9 @@ final class CockpitNativeTargetDiscovery {
     Element element,
     _DiscoverySession session,
   ) {
+    if (_isObscuredTextInput(element)) {
+      return _inputLabelForElement(element, session);
+    }
     return _firstNonEmpty(<String?>[
       policy.extractText?.call(element),
       _textFromWidget(element.widget),
@@ -3414,21 +3584,22 @@ final class CockpitNativeTargetDiscovery {
   }
 
   String? _passiveTextForElement(Element element) {
+    final obscured = _isObscuredTextInput(element);
     return _firstNonEmpty(<String?>[
       policy.extractText?.call(element),
-      _textFromWidget(element.widget),
-      _textFromSemanticsWidget(element.widget),
+      if (!obscured) _textFromWidget(element.widget),
+      _textFromSemanticsWidget(element.widget, includeValue: !obscured),
       _inputLabelFromWidget(element.widget),
     ]);
   }
 
-  String? _textFromSemanticsWidget(Widget widget) {
+  String? _textFromSemanticsWidget(Widget widget, {bool includeValue = true}) {
     if (widget is! Semantics) {
       return null;
     }
     return _firstNonEmpty(<String?>[
       _normalizeText(widget.properties.label),
-      _normalizeText(widget.properties.value),
+      if (includeValue) _normalizeText(widget.properties.value),
       _normalizeText(widget.properties.hint),
     ]);
   }
@@ -3443,9 +3614,17 @@ final class CockpitNativeTargetDiscovery {
       return _normalizeReadableText(widget.text.toPlainText());
     }
     if (widget is EditableText) {
+      if (widget.obscureText) {
+        return null;
+      }
       return _normalizeReadableText(widget.controller.text);
     }
     if (widget is TextField) {
+      if (widget.obscureText) {
+        return _normalizeReadableText(
+          widget.decoration?.labelText ?? widget.decoration?.hintText,
+        );
+      }
       return _normalizeReadableText(
         widget.controller?.text.isNotEmpty == true
             ? widget.controller?.text
@@ -3461,6 +3640,9 @@ final class CockpitNativeTargetDiscovery {
       );
     }
     if (widget is CupertinoTextField) {
+      if (widget.obscureText) {
+        return _normalizeReadableText(widget.placeholder);
+      }
       return _normalizeReadableText(
         widget.controller?.text.isNotEmpty == true
             ? widget.controller?.text
@@ -3877,10 +4059,16 @@ final class CockpitNativeTargetDiscovery {
   }
 
   List<String> _collectDescendantTextParts(Element element) {
+    if (_isObscuredTextInput(element)) {
+      return const <String>[];
+    }
     final values = <String>{};
 
     void visit(Element child) {
       if (values.length >= 3) {
+        return;
+      }
+      if (_isObscuredTextInput(child)) {
         return;
       }
       final text = _textFromWidget(child.widget);
@@ -4169,12 +4357,81 @@ final class _ScrollableLocatorMetadata {
 }
 
 /// Offstage and viewport state inherited along the discovery DFS.
+final class _ElementAncestryCache {
+  final Map<Element, Element?> _parents = Map<Element, Element?>.identity();
+  final Map<Element, int> _depths = Map<Element, int>.identity();
+
+  int _depthOf(Element element) {
+    final cached = _depths[element];
+    if (cached != null) {
+      return cached;
+    }
+    final chain = <Element>[];
+    var current = element;
+    int baseDepth = 0;
+    while (true) {
+      final known = _depths[current];
+      if (known != null) {
+        baseDepth = known;
+        break;
+      }
+      chain.add(current);
+      Element? parent;
+      current.visitAncestorElements((ancestor) {
+        parent = ancestor;
+        return false;
+      });
+      _parents[current] = parent;
+      if (parent == null) {
+        baseDepth = -1;
+        break;
+      }
+      current = parent!;
+    }
+    for (var index = chain.length - 1; index >= 0; index -= 1) {
+      baseDepth += 1;
+      _depths[chain[index]] = baseDepth;
+    }
+    return _depths[element]!;
+  }
+
+  bool areRelated(Element left, Element right) {
+    if (identical(left, right)) {
+      return true;
+    }
+    var leftDepth = _depthOf(left);
+    var rightDepth = _depthOf(right);
+    var leftCursor = left;
+    var rightCursor = right;
+    if (leftDepth == rightDepth) {
+      return false;
+    }
+    if (leftDepth > rightDepth) {
+      while (leftDepth > rightDepth) {
+        final parent = _parents[leftCursor];
+        if (parent == null) return false;
+        leftCursor = parent;
+        leftDepth -= 1;
+      }
+      return identical(leftCursor, rightCursor);
+    }
+    while (rightDepth > leftDepth) {
+      final parent = _parents[rightCursor];
+      if (parent == null) return false;
+      rightCursor = parent;
+      rightDepth -= 1;
+    }
+    return identical(leftCursor, rightCursor);
+  }
+}
+
 final class _InheritedDiscoveryScope {
   const _InheritedDiscoveryScope({
     required this.ancestorHidden,
     required this.pointerBlocked,
     required this.effectiveViewport,
     this.routeScope,
+    this.coveredByOpaqueOverlay = false,
   });
 
   /// Whether any ancestor is an active Offstage (subtree invisible).
@@ -4188,6 +4445,22 @@ final class _InheritedDiscoveryScope {
 
   /// The nearest modal route reported by Flutter's public route state.
   final _CockpitRouteScope? routeScope;
+
+  /// Whether an opaque non-ModalRoute OverlayEntry occludes this subtree.
+  final bool coveredByOpaqueOverlay;
+
+  _InheritedDiscoveryScope withCoveredByOpaqueOverlay() {
+    if (coveredByOpaqueOverlay) {
+      return this;
+    }
+    return _InheritedDiscoveryScope(
+      ancestorHidden: ancestorHidden,
+      pointerBlocked: pointerBlocked,
+      effectiveViewport: effectiveViewport,
+      routeScope: routeScope,
+      coveredByOpaqueOverlay: true,
+    );
+  }
 
   _InheritedDiscoveryScope scopeForChildren(
     Element element, {
@@ -4212,6 +4485,7 @@ final class _InheritedDiscoveryScope {
       pointerBlocked: pointerBlocked,
       effectiveViewport: effectiveViewport,
       routeScope: routeScope,
+      coveredByOpaqueOverlay: coveredByOpaqueOverlay,
     );
   }
 }

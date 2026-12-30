@@ -65,6 +65,11 @@ class CockpitNativeRecording {
       payload = await _channel.invokeMethod<Object?>('cancelRecordingStart');
     } on MissingPluginException {
       return false;
+    } on PlatformException catch (error) {
+      if (error.code == 'unimplemented') {
+        return false;
+      }
+      rethrow;
     }
     if (payload is bool) return payload;
     if (payload is Map<Object?, Object?>) {

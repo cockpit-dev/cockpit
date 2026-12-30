@@ -11,6 +11,7 @@ import '../capture/cockpit_capture_profile.dart';
 import '../capture/cockpit_capture_fallback_exception.dart';
 import '../capture/cockpit_capture_result.dart';
 import '../control/cockpit_screenshot_request.dart';
+import '../executor/cockpit_execution_cancellation_token.dart';
 import '../executor/in_app/cockpit_command_context.dart';
 import '../executor/in_app_cockpit_command_executor.dart';
 import '../gesture/cockpit_gesture_action.dart';
@@ -36,7 +37,9 @@ import '../recorder/ui/cockpit_recorder_controller.dart';
 import '../recorder/ui/cockpit_recorder_host.dart';
 import '../recorder/ui/cockpit_recorder_scope.dart';
 import 'cockpit_target_geometry_resolver.dart';
+import 'cockpit_flutter_runtime_observer.dart';
 import 'flutter_cockpit.dart';
+import 'flutter_cockpit_binding.dart';
 import 'flutter_cockpit_recorder_config.dart';
 import 'cockpit_derived_app_state.dart';
 import 'cockpit_tap_feedback_overlay.dart';
@@ -121,7 +124,19 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
   final GlobalKey _surfaceKey = GlobalKey();
   CockpitRemoteSessionServer? _remoteSessionServer;
   CockpitRemoteSessionBridgeClient? _remoteSessionBridgeClient;
+  CockpitRemoteSessionEndpointHandler? _remoteSessionEndpointHandler;
   Future<void>? _remoteSessionStartFuture;
+  InAppCockpitCommandExecutor? _cachedRemoteCommandExecutor;
+  FlutterCockpitBinding? _cachedRemoteExecutorBinding;
+  int _cachedRemoteExecutorVersion = -1;
+  String? _cachedRemoteExecutorPlatform;
+  Set<String>? _cachedRemoteExecutorActionNames;
+  CockpitCapabilities? _cachedBaseCapabilities;
+  bool? _cachedSemanticPlaneEnabled;
+  int _remoteExecutorAllocationCount = 0;
+
+  @visibleForTesting
+  int get remoteExecutorAllocationCount => _remoteExecutorAllocationCount;
   CockpitTapFeedbackController? _tapFeedbackController;
   bool _tapFeedbackRouteListenerAttached = false;
   CockpitInteractionRecorder? _interactionRecorder;
@@ -605,6 +620,13 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
     _routeInformationUnbinders.clear();
     unawaited(_remoteSessionServer?.close());
     unawaited(_remoteSessionBridgeClient?.close());
+    unawaited(_remoteSessionEndpointHandler?.close());
+    _remoteSessionServer = null;
+    _remoteSessionBridgeClient = null;
+    _remoteSessionEndpointHandler = null;
+    _cachedRemoteCommandExecutor = null;
+    _cachedRemoteExecutorBinding = null;
+    _cachedBaseCapabilities = null;
     unawaited(_nativeSemantics.disable().catchError((_) {}));
     _semanticsHandle?.dispose();
     _tapFeedbackController?.dispose();
@@ -813,7 +835,8 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
     Future<void> Function(Duration duration)? waitTickHandler,
     CockpitGestureDelay? gestureDelay,
   }) {
-    return InAppCockpitCommandExecutor(
+    late final InAppCockpitCommandExecutor executor;
+    executor = InAppCockpitCommandExecutor(
       registry: FlutterCockpit.binding.registry,
       captureHandler: (request) =>
           captureScreenshot(request, waitForIdle: false),
@@ -858,6 +881,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
               gestureProfile: gestureProfile,
               continuous: continuous,
               postScrollEnsureVisible: postScrollEnsureVisible,
+              cancellationToken: executor.activeCancellationToken,
             );
             // Test bindings do not expose a live endOfFrame future. The
             // injected settler is the authoritative frame pump for lazy
@@ -894,7 +918,11 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
             StateError('FlutterCockpitRoot surface is not mounted.'),
           );
         }
-        return surfaceState.performGesture(action, delay: gestureDelay);
+        return surfaceState.performGesture(
+          action,
+          delay: gestureDelay,
+          cancellationToken: executor.activeCancellationToken,
+        );
       },
       clearNetworkActivityHandler:
           FlutterCockpit.binding.networkObserver == null
@@ -905,25 +933,39 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       waitForNetworkIdleHandler: FlutterCockpit.binding.networkObserver == null
           ? null
           : ({required quietWindow, required timeout}) {
-              return FlutterCockpit.binding.networkObserver!.waitForIdle(
-                quietWindow: quietWindow,
-                timeout: timeout,
-              );
+              return FlutterCockpit.binding.networkObserver?.waitForIdle(
+                    quietWindow: quietWindow,
+                    timeout: timeout,
+                  ) ??
+                  Future<bool>.value(true);
             },
       postActionSettler: postActionSettler,
       waitTickHandler:
-          waitTickHandler ?? FlutterCockpit.binding.configuration.gestureDelay,
+          waitTickHandler ??
+          (FlutterCockpit.binding.configuration.gestureDelay == null
+              ? null
+              : (duration) {
+                  final delay =
+                      FlutterCockpit.binding.configuration.gestureDelay;
+                  return delay != null
+                      ? delay(duration)
+                      : Future<void>.delayed(duration);
+                }),
       interactionPolicy: FlutterCockpit.binding.configuration.interactionPolicy,
       isRecordingActive: () =>
           FlutterCockpit.binding.activeRecordingSession != null,
       interactionRecorderActive: () =>
           _interactionRecorder?.phase == CockpitRecorderPhase.recording,
       backNavigationHandler: () async {
-        final navigator = FlutterCockpit.binding.navigatorObserver.navigator;
-        if (navigator != null && await navigator.maybePop()) {
+        if (mounted &&
+            await cockpitMaybePopCurrentNavigator(context as Element)) {
           return true;
         }
-        return cockpitMaybePopCurrentNavigator(context as Element);
+        final navigator = FlutterCockpit.binding.navigatorObserver.navigator;
+        if (navigator != null && navigator.mounted) {
+          return navigator.maybePop();
+        }
+        return false;
       },
       dismissActionResolver: () => _surfaceStateOrNull?.resolveDismissAction(),
       appStateProvider: _rootAppStateProvider,
@@ -931,6 +973,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       platform: platform,
       transportType: transportType,
     );
+    return executor;
   }
 
   /// Bridges the widget-level provider, which wants a [BuildContext], into the
@@ -970,6 +1013,51 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
     };
   }
 
+  InAppCockpitCommandExecutor _resolveRemoteCommandExecutor(String platform) {
+    final binding = FlutterCockpit.binding;
+    final version = binding.configurationVersion;
+    final currentActionNames = widget.appActions?.keys.toSet();
+    final existing = _cachedRemoteCommandExecutor;
+    if (existing != null &&
+        identical(_cachedRemoteExecutorBinding, binding) &&
+        _cachedRemoteExecutorVersion == version &&
+        _cachedRemoteExecutorPlatform == platform &&
+        setEquals(_cachedRemoteExecutorActionNames, currentActionNames)) {
+      return existing;
+    }
+    _remoteExecutorAllocationCount += 1;
+    final executor = _buildRemoteCommandExecutor(platform);
+    _cachedRemoteCommandExecutor = executor;
+    _cachedRemoteExecutorBinding = binding;
+    _cachedRemoteExecutorVersion = version;
+    _cachedRemoteExecutorPlatform = platform;
+    _cachedRemoteExecutorActionNames = currentActionNames;
+    _cachedBaseCapabilities = null;
+    _cachedSemanticPlaneEnabled = null;
+    return executor;
+  }
+
+  Future<CockpitCapabilities> _remoteBaseCapabilities(String platform) async {
+    final executor = _resolveRemoteCommandExecutor(platform);
+    final semanticsEnabled = kReleaseMode ? _isSemanticsEnabled() : true;
+    final cached = _cachedBaseCapabilities;
+    if (cached != null && _cachedSemanticPlaneEnabled == semanticsEnabled) {
+      return cached;
+    }
+    final capabilities = await executor.describeCapabilities();
+    _cachedBaseCapabilities = capabilities;
+    _cachedSemanticPlaneEnabled = semanticsEnabled;
+    return capabilities;
+  }
+
+  bool _isSemanticsEnabled() {
+    try {
+      return SemanticsBinding.instance.semanticsEnabled;
+    } on Object {
+      return false;
+    }
+  }
+
   Future<void> _startRemoteSessionIfEnabled() async {
     final configuration = FlutterCockpit.binding.configuration.remoteSession;
     if (configuration == null || !configuration.enabled) {
@@ -980,34 +1068,80 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
     }
 
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
-      await _nativeSemantics.enable();
-      _semanticsHandle ??= SemanticsBinding.instance.ensureSemantics();
+      try {
+        await _nativeSemantics.enable();
+      } on Object catch (error) {
+        final message =
+            'flutter_cockpit could not enable native macOS semantics: $error';
+        debugPrint(message);
+        final observer = FlutterCockpit.binding.runtimeObserver;
+        if (observer case final CockpitFlutterRuntimeObserver runtimeObserver) {
+          runtimeObserver.recordWarning(
+            message,
+            source: 'CockpitNativeSemantics',
+          );
+        }
+      }
+      try {
+        _semanticsHandle ??= SemanticsBinding.instance.ensureSemantics();
+      } on Object catch (error) {
+        final message =
+            'flutter_cockpit could not ensure Flutter semantics: $error';
+        debugPrint(message);
+        final observer = FlutterCockpit.binding.runtimeObserver;
+        if (observer case final CockpitFlutterRuntimeObserver runtimeObserver) {
+          runtimeObserver.recordWarning(
+            message,
+            source: 'CockpitNativeSemantics',
+          );
+        }
+      }
     }
 
-    final executor = _buildRemoteCommandExecutor(
-      resolveCockpitRemoteSessionPlatform(
+    CockpitExecutionCancellationToken? activeCommandCancellationToken;
+    Future<CockpitCommandExecution> executeRemoteCommand(
+      CockpitCommand command,
+    ) async {
+      final platform = resolveCockpitRemoteSessionPlatform(
         isWeb: kIsWeb,
         targetPlatform: defaultTargetPlatform,
-      ),
-    );
-    final endpointHandler = CockpitRemoteSessionEndpointHandler(
-      configuration: configuration,
-      statusProvider: _buildRemoteSessionStatus,
-      readyProvider: _buildRemoteSessionReady,
-      snapshotProvider: remoteSnapshot,
-      commandExecutor: executor.executeWithArtifacts,
-      viewportResizer: _resizeRemoteViewport,
-      runtimeStepDrainer: ({required clear}) {
-        return FlutterCockpit.drainRecordedSteps(clear: clear);
-      },
-      startRecording: startRecording,
-      stopRecording: stopRecording,
-      recorderProvider: () => _interactionRecorder,
-      mockControllerProvider: () => FlutterCockpit.binding.mockController,
-      startPerformance: startPerformance,
-      stopPerformance: stopPerformance,
-    );
+      );
+      final token = CockpitExecutionCancellationToken();
+      activeCommandCancellationToken = token;
+      try {
+        return await _resolveRemoteCommandExecutor(
+          platform,
+        ).executeWithArtifacts(command, cancellationToken: token);
+      } finally {
+        if (identical(activeCommandCancellationToken, token)) {
+          activeCommandCancellationToken = null;
+        }
+      }
+    }
+
+    void cancelActiveRemoteCommand(String reason) {
+      activeCommandCancellationToken?.cancel(reason);
+    }
+
     if (kIsWeb) {
+      final endpointHandler = CockpitRemoteSessionEndpointHandler(
+        configuration: configuration,
+        statusProvider: _buildRemoteSessionStatus,
+        readyProvider: _buildRemoteSessionReady,
+        snapshotProvider: remoteSnapshot,
+        commandExecutor: executeRemoteCommand,
+        viewportResizer: _resizeRemoteViewport,
+        runtimeStepDrainer: ({required clear}) {
+          return FlutterCockpit.drainRecordedSteps(clear: clear);
+        },
+        startRecording: startRecording,
+        stopRecording: stopRecording,
+        recorderProvider: () => _interactionRecorder,
+        mockControllerProvider: () => FlutterCockpit.binding.mockController,
+        startPerformance: startPerformance,
+        stopPerformance: stopPerformance,
+        onCommandTimeout: cancelActiveRemoteCommand,
+      );
       final bridgeClient = CockpitRemoteSessionBridgeClient(
         configuration: configuration,
         protocol: CockpitRemoteSessionBridgeProtocol(
@@ -1015,11 +1149,18 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
           binaryFileReader: cockpitRemoteBridgeBinaryFileReader(),
         ),
       );
-      await bridgeClient.start();
+      try {
+        await bridgeClient.start();
+      } on Object {
+        await endpointHandler.close();
+        rethrow;
+      }
       if (!mounted) {
         await bridgeClient.close();
+        await endpointHandler.close();
         return;
       }
+      _remoteSessionEndpointHandler = endpointHandler;
       _remoteSessionBridgeClient = bridgeClient;
       return;
     }
@@ -1028,7 +1169,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       statusProvider: _buildRemoteSessionStatus,
       readyProvider: _buildRemoteSessionReady,
       snapshotProvider: remoteSnapshot,
-      commandExecutor: executor.executeWithArtifacts,
+      commandExecutor: executeRemoteCommand,
       viewportResizer: _resizeRemoteViewport,
       runtimeStepDrainer: ({required clear}) {
         return FlutterCockpit.drainRecordedSteps(clear: clear);
@@ -1039,6 +1180,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       mockControllerProvider: () => FlutterCockpit.binding.mockController,
       startPerformance: startPerformance,
       stopPerformance: stopPerformance,
+      onCommandTimeout: cancelActiveRemoteCommand,
     );
     await server.start();
     if (!mounted) {
@@ -1072,19 +1214,27 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
     }
   }
 
-  Future<void> _ensureRemoteSessionStarted() {
+  Future<void> _ensureRemoteSessionStarted() async {
     final configuration = FlutterCockpit.binding.configuration.remoteSession;
     if (configuration == null || !configuration.enabled) {
-      return Future<void>.value();
+      return;
     }
     if (_remoteSessionStartError != null) {
-      return Future<void>.error(
+      Error.throwWithStackTrace(
         _remoteSessionStartError!,
-        _remoteSessionStartErrorStackTrace,
+        _remoteSessionStartErrorStackTrace ?? StackTrace.current,
       );
     }
 
-    return _remoteSessionStartFuture ??= _beginRemoteSessionStart();
+    final startFuture = _remoteSessionStartFuture ??=
+        _beginRemoteSessionStart();
+    await startFuture;
+    if (_remoteSessionStartError != null) {
+      Error.throwWithStackTrace(
+        _remoteSessionStartError!,
+        _remoteSessionStartErrorStackTrace ?? StackTrace.current,
+      );
+    }
   }
 
   Future<T> _withRemoteSessionStarted<T>(Future<T> Function() action) async {
@@ -1148,8 +1298,9 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       targetPlatform: defaultTargetPlatform,
     );
     final currentRouteName = FlutterCockpit.binding.currentRouteName.value;
-    final executor = _buildRemoteCommandExecutor(remoteSessionPlatform);
-    final baseCapabilities = await executor.describeCapabilities();
+    final baseCapabilities = await _remoteBaseCapabilities(
+      remoteSessionPlatform,
+    );
     final supportsNativeCapture = await FlutterCockpit.binding
         .queryNativeCaptureAvailability();
     final viewportAvailability = await _nativeViewport.queryAvailability(

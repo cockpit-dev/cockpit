@@ -45,15 +45,25 @@ final class CockpitFlutterRuntimeObserver implements CockpitRuntimeObserver {
   DebugPrintCallback? _previousDebugPrint;
   bool _disposed = false;
   bool _installedDebugPrintOverride = false;
+  int _suppressFlutterErrorRecordingDepth = 0;
 
   T runWithDiagnosticsZone<T>(
     T Function() body, {
     void Function(Object error, StackTrace stackTrace)? onError,
   }) {
     T? result;
+    var completed = false;
+    Object? syncError;
+    StackTrace? syncStackTrace;
     runZonedGuarded(
       () {
-        result = body();
+        try {
+          result = body();
+          completed = true;
+        } on Object catch (error, stackTrace) {
+          syncError = error;
+          syncStackTrace = stackTrace;
+        }
       },
       (error, stackTrace) {
         recordUnhandledError(error, stackTrace, source: 'Zone');
@@ -61,9 +71,14 @@ final class CockpitFlutterRuntimeObserver implements CockpitRuntimeObserver {
         if (handler != null) {
           handler(error, stackTrace);
         } else {
-          FlutterError.reportError(
-            FlutterErrorDetails(exception: error, stack: stackTrace),
-          );
+          _suppressFlutterErrorRecordingDepth += 1;
+          try {
+            FlutterError.reportError(
+              FlutterErrorDetails(exception: error, stack: stackTrace),
+            );
+          } finally {
+            _suppressFlutterErrorRecordingDepth -= 1;
+          }
         }
       },
       zoneSpecification: capturePrint
@@ -75,7 +90,17 @@ final class CockpitFlutterRuntimeObserver implements CockpitRuntimeObserver {
             )
           : null,
     );
+    if (!completed) {
+      Error.throwWithStackTrace(syncError!, syncStackTrace!);
+    }
     return result as T;
+  }
+
+  /// Summarizes all retained runtime errors, layout overflows, silent
+  /// framework diagnostics, and any mounted [ErrorWidget] instances under
+  /// [rootElement].
+  CockpitRuntimeErrorSummary summarizeRuntimeErrors({Element? rootElement}) {
+    return _summarizeRuntimeEvents(_events, rootElement: rootElement);
   }
 
   @override
@@ -150,6 +175,30 @@ final class CockpitFlutterRuntimeObserver implements CockpitRuntimeObserver {
     );
   }
 
+  /// Records a non-fatal diagnostic warning without triggering fatal error
+  /// callbacks or runtime error gates.
+  void recordWarning(
+    String? message, {
+    String? source,
+    Map<String, String> details = const <String, String>{},
+  }) {
+    if (message == null || message.isEmpty) {
+      return;
+    }
+    _record(
+      CockpitRuntimeEvent(
+        eventId: _nextEventId(),
+        kind: CockpitRuntimeEventKind.debugLog,
+        severity: CockpitRuntimeEventSeverity.warning,
+        message: _truncate(message, maxMessageLength),
+        recordedAt: DateTime.now().toUtc(),
+        routeName: _routeNameProvider(),
+        source: source ?? 'flutter_cockpit',
+        details: _boundedDetails(details),
+      ),
+    );
+  }
+
   @visibleForTesting
   void recordUnhandledError(
     Object error,
@@ -178,27 +227,39 @@ final class CockpitFlutterRuntimeObserver implements CockpitRuntimeObserver {
   }) {
     final exceptionMessage = details.exceptionAsString();
     final library = details.library;
-    _recordCritical(
-      CockpitRuntimeEvent(
-        eventId: _nextEventId(),
-        kind: CockpitRuntimeEventKind.flutterError,
-        severity: CockpitRuntimeEventSeverity.error,
-        message: _truncate(exceptionMessage, maxMessageLength),
-        recordedAt: DateTime.now().toUtc(),
-        routeName: _routeNameProvider(),
-        source: source ?? library ?? 'FlutterError.onError',
-        details: _boundedDetails(<String, String>{
-          if (library != null && library.isNotEmpty) 'library': library,
-          if (details.context != null) 'context': '${details.context}',
-        }),
-        stackTracePreview: details.stack == null
-            ? null
-            : _formatStackTrace(details.stack!),
-        stackTraceTruncated: details.stack == null
-            ? false
-            : _stackTraceWasTruncated(details.stack!),
-      ),
+    final isSilent = details.silent;
+    final isLayoutOverflow = _isLayoutOverflowError(exceptionMessage);
+    final event = CockpitRuntimeEvent(
+      eventId: _nextEventId(),
+      kind: CockpitRuntimeEventKind.flutterError,
+      severity: isSilent
+          ? CockpitRuntimeEventSeverity.warning
+          : CockpitRuntimeEventSeverity.error,
+      message: _truncate(exceptionMessage, maxMessageLength),
+      recordedAt: DateTime.now().toUtc(),
+      routeName: _routeNameProvider(),
+      source: source ?? library ?? 'FlutterError.onError',
+      details: _boundedDetails(<String, String>{
+        if (library != null && library.isNotEmpty) 'library': library,
+        if (details.context != null) 'context': '${details.context}',
+        if (isSilent) 'silent': 'true',
+        if (isLayoutOverflow) ...const <String, String>{
+          'isLayoutOverflow': 'true',
+          'category': 'layoutOverflow',
+        },
+      }),
+      stackTracePreview: details.stack == null
+          ? null
+          : _formatStackTrace(details.stack!),
+      stackTraceTruncated: details.stack == null
+          ? false
+          : _stackTraceWasTruncated(details.stack!),
     );
+    if (isSilent) {
+      _record(event);
+    } else {
+      _recordCritical(event);
+    }
   }
 
   void _install() {
@@ -214,7 +275,9 @@ final class CockpitFlutterRuntimeObserver implements CockpitRuntimeObserver {
   }
 
   void _handleFlutterError(FlutterErrorDetails details) {
-    recordFlutterFrameworkError(details);
+    if (_suppressFlutterErrorRecordingDepth == 0) {
+      recordFlutterFrameworkError(details);
+    }
     _previousFlutterErrorHandler?.call(details);
   }
 
@@ -310,5 +373,193 @@ final class CockpitFlutterRuntimeObserver implements CockpitRuntimeObserver {
       return false;
     }
     return binding.runtimeType.toString().contains('TestWidgetsFlutterBinding');
+  }
+}
+
+/// Describes a mounted [ErrorWidget] discovered in the live widget tree.
+final class CockpitMountedErrorWidget {
+  CockpitMountedErrorWidget({
+    required this.message,
+    this.bounds,
+    List<String> widgetPath = const <String>[],
+  }) : widgetPath = List<String>.unmodifiable(widgetPath);
+
+  final String message;
+  final Rect? bounds;
+  final List<String> widgetPath;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'message': message,
+    if (bounds != null)
+      'bounds': <String, Object?>{
+        'left': bounds!.left,
+        'top': bounds!.top,
+        'width': bounds!.width,
+        'height': bounds!.height,
+      },
+    if (widgetPath.isNotEmpty) 'widgetPath': widgetPath,
+  };
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        other is CockpitMountedErrorWidget &&
+            other.message == message &&
+            other.bounds == bounds &&
+            listEquals(other.widgetPath, widgetPath);
+  }
+
+  @override
+  int get hashCode => Object.hash(message, bounds, Object.hashAll(widgetPath));
+
+  @override
+  String toString() =>
+      'CockpitMountedErrorWidget(message: $message, bounds: $bounds, widgetPath: $widgetPath)';
+}
+
+/// Aggregated runtime error state used for runtime error gating.
+final class CockpitRuntimeErrorSummary {
+  CockpitRuntimeErrorSummary({
+    required this.errorCount,
+    required this.warningCount,
+    required this.silentErrorCount,
+    required this.layoutOverflowCount,
+    List<CockpitMountedErrorWidget> mountedErrorWidgets =
+        const <CockpitMountedErrorWidget>[],
+    List<CockpitRuntimeEvent> errors = const <CockpitRuntimeEvent>[],
+  }) : mountedErrorWidgets = List<CockpitMountedErrorWidget>.unmodifiable(
+         mountedErrorWidgets,
+       ),
+       errors = List<CockpitRuntimeEvent>.unmodifiable(errors);
+
+  final int errorCount;
+  final int warningCount;
+  final int silentErrorCount;
+  final int layoutOverflowCount;
+  final List<CockpitMountedErrorWidget> mountedErrorWidgets;
+  final List<CockpitRuntimeEvent> errors;
+
+  bool get hasFatalErrors => errorCount > 0 || mountedErrorWidgets.isNotEmpty;
+  bool get hasLayoutOverflow => layoutOverflowCount > 0;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'hasFatalErrors': hasFatalErrors,
+    'errorCount': errorCount,
+    'warningCount': warningCount,
+    'silentErrorCount': silentErrorCount,
+    'layoutOverflowCount': layoutOverflowCount,
+    'mountedErrorWidgetCount': mountedErrorWidgets.length,
+    if (mountedErrorWidgets.isNotEmpty)
+      'mountedErrorWidgets': mountedErrorWidgets
+          .map((widget) => widget.toJson())
+          .toList(growable: false),
+    if (errors.isNotEmpty)
+      'errors': errors.map((event) => event.toJson()).toList(growable: false),
+  };
+}
+
+/// Inspects the widget tree rooted at [root] and returns every mounted
+/// [ErrorWidget] instance with its message, global bounds, and widget path.
+List<CockpitMountedErrorWidget> inspectMountedErrorWidgets(Element? root) {
+  if (root == null || !root.mounted) {
+    return const <CockpitMountedErrorWidget>[];
+  }
+  final found = <CockpitMountedErrorWidget>[];
+  final path = <String>[];
+
+  void visit(Element element) {
+    if (!element.mounted) {
+      return;
+    }
+    final widget = element.widget;
+    path.add(widget.runtimeType.toString());
+    if (widget is ErrorWidget) {
+      found.add(
+        CockpitMountedErrorWidget(
+          message: widget.message,
+          bounds: _resolveElementBounds(element),
+          widgetPath: List<String>.of(path),
+        ),
+      );
+    }
+    element.visitChildElements(visit);
+    path.removeLast();
+  }
+
+  visit(root);
+  return List<CockpitMountedErrorWidget>.unmodifiable(found);
+}
+
+/// Builds a [CockpitRuntimeErrorSummary] from an active [observer], an
+/// explicit [runtimeSnapshot], and/or mounted [ErrorWidget] instances under
+/// [rootElement].
+CockpitRuntimeErrorSummary summarizeRuntimeErrors({
+  CockpitRuntimeObserver? observer,
+  CockpitRuntimeSnapshot? runtimeSnapshot,
+  Element? rootElement,
+}) {
+  if (observer case final CockpitFlutterRuntimeObserver flutterObserver) {
+    return flutterObserver.summarizeRuntimeErrors(rootElement: rootElement);
+  }
+  final snapshot = runtimeSnapshot ?? observer?.snapshot(maxEntries: 10000);
+  return _summarizeRuntimeEvents(
+    snapshot?.entries ?? const <CockpitRuntimeEvent>[],
+    rootElement: rootElement,
+  );
+}
+
+CockpitRuntimeErrorSummary _summarizeRuntimeEvents(
+  Iterable<CockpitRuntimeEvent> events, {
+  Element? rootElement,
+}) {
+  var errorCount = 0;
+  var warningCount = 0;
+  var silentErrorCount = 0;
+  var layoutOverflowCount = 0;
+  final fatalErrors = <CockpitRuntimeEvent>[];
+
+  for (final event in events) {
+    if (event.isError) {
+      errorCount += 1;
+      fatalErrors.add(event);
+    } else if (event.isWarning) {
+      warningCount += 1;
+    }
+    if (event.details['silent'] == 'true') {
+      silentErrorCount += 1;
+    }
+    if (event.details['isLayoutOverflow'] == 'true' ||
+        event.details['category'] == 'layoutOverflow') {
+      layoutOverflowCount += 1;
+    }
+  }
+
+  return CockpitRuntimeErrorSummary(
+    errorCount: errorCount,
+    warningCount: warningCount,
+    silentErrorCount: silentErrorCount,
+    layoutOverflowCount: layoutOverflowCount,
+    mountedErrorWidgets: inspectMountedErrorWidgets(rootElement),
+    errors: fatalErrors,
+  );
+}
+
+bool _isLayoutOverflowError(String message) {
+  return message.contains('A RenderFlex overflowed by') ||
+      message.contains('RenderFlex overflowed');
+}
+
+Rect? _resolveElementBounds(Element element) {
+  final renderObject = element.renderObject;
+  if (renderObject is! RenderBox ||
+      !renderObject.attached ||
+      !renderObject.hasSize) {
+    return null;
+  }
+  try {
+    final origin = renderObject.localToGlobal(Offset.zero);
+    return origin & renderObject.size;
+  } on Object {
+    return null;
   }
 }

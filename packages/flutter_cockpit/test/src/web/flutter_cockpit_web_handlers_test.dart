@@ -64,6 +64,13 @@ void main() {
     );
   });
 
+  test('web recording cancelRecordingStart returns false', () async {
+    final result = await cockpitWebHandleRecordingMethodCall(
+      const MethodCall('cancelRecordingStart'),
+    );
+    expect(result, isFalse);
+  });
+
   test('web recording stopRecording reports an inactive recording', () async {
     final payload =
         await cockpitWebHandleRecordingMethodCall(

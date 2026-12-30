@@ -7656,6 +7656,7 @@ void main() {
           selectionExtent: 3,
           inputAction: CockpitTextInputAction.search,
           requestFocus: false,
+          clearExisting: true,
         ),
       );
     },
@@ -7864,6 +7865,83 @@ void main() {
     expect(submitted, 1);
   });
 
+  testWidgets(
+    'enterText and setTextEditingValue preserve replace defaults and honor clearExisting: false',
+    (tester) async {
+      final registry = CockpitTargetRegistry(routeName: '/editor');
+      final controller = TextEditingController(text: 'Initial');
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CockpitSurface(
+            routeName: '/editor',
+            registry: registry,
+            child: Scaffold(
+              body: TextField(
+                key: const ValueKey<String>('editor'),
+                controller: controller,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final executor = InAppCockpitCommandExecutor(
+        registry: registry,
+        snapshotProvider: tester
+            .state<CockpitSurfaceState>(find.byType(CockpitSurface))
+            .snapshot,
+        postActionSettler: () async => tester.pump(),
+      );
+      const locator = CockpitLocator(key: 'editor');
+
+      final replacedByEnter = await executor.execute(
+        CockpitCommand(
+          commandId: 'enter-replace',
+          commandType: CockpitCommandType.enterText,
+          locator: locator,
+          parameters: const <String, Object?>{'text': 'Hello'},
+        ),
+      );
+      expect(replacedByEnter.success, isTrue);
+      expect(controller.text, 'Hello');
+
+      controller.selection = const TextSelection.collapsed(offset: 5);
+      final inserted = await executor.execute(
+        CockpitCommand(
+          commandId: 'enter-insert',
+          commandType: CockpitCommandType.enterText,
+          locator: locator,
+          parameters: const <String, Object?>{
+            'text': ' World',
+            'clearExisting': false,
+          },
+        ),
+      );
+      expect(inserted.success, isTrue);
+      expect(controller.text, 'Hello World');
+
+      final replacedBySet = await executor.execute(
+        CockpitCommand(
+          commandId: 'set-replace',
+          commandType: CockpitCommandType.setTextEditingValue,
+          locator: locator,
+          parameters: const <String, Object?>{
+            'text': 'Cockpit edited',
+            'selectionBase': 0,
+            'selectionExtent': 7,
+          },
+        ),
+      );
+      expect(replacedBySet.success, isTrue);
+      expect(controller.text, 'Cockpit edited');
+      expect(
+        controller.selection,
+        const TextSelection(baseOffset: 0, extentOffset: 7),
+      );
+    },
+  );
+
   testWidgets('copy, erase, and paste operate on a live Flutter text field', (
     tester,
   ) async {
@@ -7945,7 +8023,7 @@ void main() {
     expect(erased.success, isTrue);
     expect(pasted.success, isTrue);
     expect(clipboard, 'Cockpit edited');
-    expect(clipboardReads, 0);
+    expect(clipboardReads, 1);
     expect(erasedText, isEmpty);
     expect(controller.text, 'Cockpit edited');
   });

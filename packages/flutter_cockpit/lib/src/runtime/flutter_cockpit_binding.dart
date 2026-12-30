@@ -90,7 +90,9 @@ final class FlutterCockpitBinding {
             : null);
     _mockController = _createMockController();
     _installNetworkOverridesIfEnabled();
-    navigatorObserver = createNavigatorObserver();
+    final primaryObserver = createNavigatorObserver();
+    _primaryNavigatorObserver = primaryObserver;
+    navigatorObserver = primaryObserver;
     registry.routeName = _normalizeConfiguredRouteName(
       configuration.initialRouteName,
     );
@@ -109,6 +111,7 @@ final class FlutterCockpitBinding {
   final CockpitPerformancePluginRegistry performancePlugins;
   final ValueNotifier<String> currentRouteName;
   late final NavigatorObserver navigatorObserver;
+  NavigatorObserver? _primaryNavigatorObserver;
   final Set<_FlutterCockpitNavigatorObserver> _navigatorObservers =
       <_FlutterCockpitNavigatorObserver>{};
   final Map<_FlutterCockpitNavigatorObserver, int> _navigatorActivity =
@@ -120,21 +123,33 @@ final class FlutterCockpitBinding {
   CockpitRecordingSession? _activeRecordingSession;
   Future<CockpitRecordingResult>? _recordingStop;
   CockpitPerformanceCaptureSession? _activePerformanceSession;
+  CockpitPerformancePluginCapture? _activePerformancePluginCapture;
   bool _recordingStarting = false;
   bool _performanceStarting = false;
   bool _isDisposed = false;
   HttpOverrides? _previousHttpOverrides;
   bool _installedGlobalNetworkOverride = false;
   late final CockpitMockController _mockController;
+  int _configurationVersion = 0;
   int _routeNameUpdateGeneration = 0;
   bool _isRouteTransitioning = false;
   Route<dynamic>? _pendingNavigatorRoute;
   bool _hasPendingNavigatorRoute = false;
   bool _pendingNavigatorPublicationScheduled = false;
+  int _pendingNavigatorPublicationAttempts = 0;
   String? _lastRouteInformationName;
   String? _discoveredRouteName;
 
   bool get isRouteTransitioning => _isRouteTransitioning;
+
+  int get configurationVersion => _configurationVersion;
+
+  @visibleForTesting
+  int get trackedNavigatorObserverCount => _navigatorObservers.length;
+
+  @visibleForTesting
+  int get trackedRouteTransitionListenerCount =>
+      _routeTransitionListeners.length;
 
   FlutterCockpitConfiguration get configuration => _configuration;
 
@@ -256,6 +271,19 @@ final class FlutterCockpitBinding {
     _recordingStarting = true;
     try {
       final session = await nativeRecording.startRecording(request: request);
+      if (_isDisposed) {
+        if (session.state == CockpitRecordingState.recording) {
+          final recorder = nativeRecording;
+          unawaited(
+            Future<void>.sync(
+              () => recorder.stopRecording(session: session),
+            ).catchError((Object _, StackTrace _) {}),
+          );
+        }
+        throw StateError(
+          'FlutterCockpitBinding was disposed while starting recording.',
+        );
+      }
       _activeRecordingSession = session.state == CockpitRecordingState.recording
           ? session
           : null;
@@ -303,6 +331,9 @@ final class FlutterCockpitBinding {
   Future<CockpitPerformanceCaptureSession> startPerformance(
     CockpitPerformanceCaptureRequest request,
   ) async {
+    if (_isDisposed) {
+      throw StateError('FlutterCockpitBinding has been disposed.');
+    }
     if (_performanceStarting ||
         _recordingStarting ||
         _activePerformanceSession != null ||
@@ -315,20 +346,49 @@ final class FlutterCockpitBinding {
       );
     }
     _performanceStarting = true;
+    CockpitPerformancePluginCapture? pluginCapture;
     try {
+      if (performancePlugins.plugins.isNotEmpty) {
+        pluginCapture = performancePlugins.capture();
+        await pluginCapture.start();
+        if (_isDisposed) {
+          await pluginCapture.stop();
+          throw StateError(
+            'FlutterCockpitBinding was disposed while starting performance capture.',
+          );
+        }
+      }
       performanceCollector.start(mode: request.mode);
       final startedAt = performanceCollector.startedAt;
       if (startedAt == null) {
         performanceCollector.dispose();
+        if (pluginCapture != null) {
+          await pluginCapture.stop();
+        }
         throw StateError('Performance capture did not report a start time.');
       }
+      pluginCapture?.beginWindow();
       final session = CockpitPerformanceCaptureSession(
         request: request,
         startedAt: startedAt,
         buildMode: performanceCollector.buildMode,
       );
+      _activePerformancePluginCapture = pluginCapture;
       _activePerformanceSession = session;
       return session;
+    } on Object {
+      if (performanceCollector.isRunning) {
+        performanceCollector.dispose();
+      }
+      if (pluginCapture != null && pluginCapture.isRunning) {
+        try {
+          pluginCapture.endWindow();
+          await pluginCapture.stop();
+        } on Object {
+          // Best-effort plugin cleanup after failed startup.
+        }
+      }
+      rethrow;
     } finally {
       _performanceStarting = false;
     }
@@ -339,10 +399,30 @@ final class FlutterCockpitBinding {
     if (session == null || !performanceCollector.isRunning) {
       throw StateError('No performance capture is active.');
     }
+    final pluginCapture = _activePerformancePluginCapture;
+    _activePerformancePluginCapture = null;
     try {
-      return performanceCollector.stop(stepId: session.request.name);
+      performanceCollector.endWindow();
+      pluginCapture?.endWindow();
+      final pluginEvents = pluginCapture == null
+          ? const <CockpitPerformanceEvent>[]
+          : await pluginCapture.stop();
+      final pluginStats = pluginCapture == null
+          ? const <CockpitPerformancePluginStats>[]
+          : pluginCapture.stats();
+      final droppedEvents = pluginCapture?.retentionDrops ?? 0;
+      return performanceCollector.stop(
+        stepId: session.request.name,
+        events: pluginEvents,
+        plugins: pluginStats,
+        droppedEvents: droppedEvents,
+      );
     } finally {
       _activePerformanceSession = null;
+      _activePerformancePluginCapture = null;
+      if (performanceCollector.isRunning) {
+        performanceCollector.dispose();
+      }
     }
   }
 
@@ -361,6 +441,9 @@ final class FlutterCockpitBinding {
       _installedGlobalNetworkOverride = false;
     }
     currentRouteName.dispose();
+    for (final observer in _navigatorObservers) {
+      observer.detach();
+    }
     _navigatorObservers.clear();
     _navigatorActivity.clear();
     for (final entry in _routeTransitionListeners.entries) {
@@ -374,12 +457,34 @@ final class FlutterCockpitBinding {
     _pendingNavigatorRoute = null;
     _hasPendingNavigatorRoute = false;
     _pendingNavigatorPublicationScheduled = false;
+    _pendingNavigatorPublicationAttempts = 0;
     for (final binding in _routeInformationBindings.toList()) {
       binding.dispose();
     }
     _routeInformationBindings.clear();
+    final activeRecording = _activeRecordingSession;
+    final inFlightRecordingStop = _recordingStop;
     _activeRecordingSession = null;
     _recordingStop = null;
+    if (activeRecording != null && inFlightRecordingStop == null) {
+      final recorder = nativeRecording;
+      unawaited(
+        Future<void>.sync(
+          () => recorder.stopRecording(session: activeRecording),
+        ).catchError((Object _, StackTrace _) {}),
+      );
+    }
+    final activePluginCapture = _activePerformancePluginCapture;
+    _activePerformancePluginCapture = null;
+    if (activePluginCapture != null && activePluginCapture.isRunning) {
+      activePluginCapture.endWindow();
+      unawaited(
+        activePluginCapture.stop().then<void>(
+          (_) {},
+          onError: (Object _, StackTrace _) {},
+        ),
+      );
+    }
     _activePerformanceSession = null;
     rebuildTracker?.dispose();
     runtimeObserver?.dispose();
@@ -439,6 +544,7 @@ final class FlutterCockpitBinding {
       runtimeObserver: runtimeObserver,
       performanceCollector: performanceCollector,
     );
+    _configurationVersion += 1;
   }
 
   void _reconfigureRuntimeReferences(
@@ -653,15 +759,89 @@ final class FlutterCockpitBinding {
   }
 
   NavigatorObserver createNavigatorObserver() {
+    _pruneDisposedNavigatorObservers();
     final observer = _FlutterCockpitNavigatorObserver(
-      _handleNavigatorRouteChanged,
+      onRouteChanged: _handleNavigatorRouteChanged,
+      onRouteRemoved: _untrackRouteTransition,
     );
     _navigatorObservers.add(observer);
     _navigatorActivity[observer] = 0;
     return observer;
   }
 
+  /// Unregisters a nested observer created by [createNavigatorObserver],
+  /// removing any tracked routes and transition listeners owned by it.
+  bool unregisterNavigatorObserver(NavigatorObserver observer) {
+    if (observer is! _FlutterCockpitNavigatorObserver ||
+        identical(observer, navigatorObserver)) {
+      return false;
+    }
+    final removed = _navigatorObservers.remove(observer);
+    _navigatorActivity.remove(observer);
+    if (!removed) {
+      return false;
+    }
+    final routes = observer.detach();
+    for (final route in routes) {
+      _untrackRouteTransition(route);
+    }
+    _pruneDetachedRouteTransitions();
+    return true;
+  }
+
+  void _pruneDisposedNavigatorObservers() {
+    final disposedObservers = <_FlutterCockpitNavigatorObserver>[];
+    for (final observer in _navigatorObservers) {
+      if (_isPrimaryNavigatorObserver(observer)) {
+        continue;
+      }
+      if (observer.isNavigatorDisposed) {
+        disposedObservers.add(observer);
+      }
+    }
+    for (final observer in disposedObservers) {
+      _navigatorObservers.remove(observer);
+      _navigatorActivity.remove(observer);
+      final routes = observer.detach();
+      for (final route in routes) {
+        _untrackRouteTransition(route);
+      }
+    }
+    _pruneDetachedRouteTransitions();
+  }
+
+  bool _isPrimaryNavigatorObserver(_FlutterCockpitNavigatorObserver observer) =>
+      identical(observer, _primaryNavigatorObserver);
+
+  void _pruneDetachedRouteTransitions() {
+    if (_routeTransitionListeners.isEmpty) {
+      return;
+    }
+    final staleRoutes = <Route<dynamic>>[];
+    for (final route in _routeTransitionListeners.keys) {
+      final navigator = route.navigator;
+      final animation = route is ModalRoute<dynamic> ? route.animation : null;
+      final isOffstageMeasurement =
+          route is ModalRoute<dynamic> &&
+          route.offstage &&
+          route.isActive &&
+          route.isCurrent;
+      final finished =
+          !isOffstageMeasurement &&
+          (animation == null ||
+              animation.status == AnimationStatus.completed ||
+              animation.status == AnimationStatus.dismissed);
+      if (navigator == null || !navigator.mounted || finished) {
+        staleRoutes.add(route);
+      }
+    }
+    for (final route in staleRoutes) {
+      _untrackRouteTransition(route);
+    }
+  }
+
   Route<dynamic>? _mostRecentObservedRoute() {
+    _pruneDisposedNavigatorObservers();
     Route<dynamic>? fallback;
     var fallbackActivity = -1;
     for (final candidate in _navigatorObservers) {
@@ -679,7 +859,11 @@ final class FlutterCockpitBinding {
     _FlutterCockpitNavigatorObserver observer,
     Route<dynamic>? transitionRoute,
   ) {
-    if (_isDisposed) {
+    if (_isDisposed || !_navigatorObservers.contains(observer)) {
+      return;
+    }
+    _pruneDisposedNavigatorObservers();
+    if (!_navigatorObservers.contains(observer)) {
       return;
     }
     final nextActivity =
@@ -695,10 +879,26 @@ final class FlutterCockpitBinding {
     if (_isRouteTransitioning) {
       _pendingNavigatorRoute = nextRoute;
       _hasPendingNavigatorRoute = true;
+      _pendingNavigatorPublicationAttempts = 0;
       _schedulePendingNavigatorRoutePublication();
       return;
     }
     _setRouteName(nextRoute);
+  }
+
+  void _untrackRouteTransition(Route<dynamic>? route) {
+    if (route == null) {
+      return;
+    }
+    final listener = _routeTransitionListeners.remove(route);
+    if (listener != null) {
+      final animation = route is ModalRoute<dynamic> ? route.animation : null;
+      animation?.removeStatusListener(listener);
+    }
+    _isRouteTransitioning = _routeTransitionListeners.isNotEmpty;
+    if (!_isRouteTransitioning && _hasPendingNavigatorRoute) {
+      _publishPendingNavigatorRoute();
+    }
   }
 
   void _trackRouteTransition(Route<dynamic>? route) {
@@ -721,6 +921,12 @@ final class FlutterCockpitBinding {
     listener = (nextStatus) {
       if (nextStatus != AnimationStatus.completed &&
           nextStatus != AnimationStatus.dismissed) {
+        return;
+      }
+      if (route is ModalRoute<dynamic> &&
+          route.offstage &&
+          route.isActive &&
+          route.isCurrent) {
         return;
       }
       animation.removeStatusListener(listener);
@@ -751,12 +957,17 @@ final class FlutterCockpitBinding {
       if (_isDisposed || !_hasPendingNavigatorRoute) {
         return;
       }
+      _pruneDetachedRouteTransitions();
       if (!_isRouteTransitioning ||
           _hasVisibleTargetsForRoute(_pendingNavigatorRoute)) {
         _publishPendingNavigatorRoute();
         return;
       }
-      _schedulePendingNavigatorRoutePublication();
+      _pendingNavigatorPublicationAttempts += 1;
+      if (_pendingNavigatorPublicationAttempts <
+          _maxPendingNavigatorRouteProbeFrames) {
+        _schedulePendingNavigatorRoutePublication();
+      }
     });
   }
 
@@ -781,6 +992,7 @@ final class FlutterCockpitBinding {
     final pendingRoute = _pendingNavigatorRoute;
     _pendingNavigatorRoute = null;
     _hasPendingNavigatorRoute = false;
+    _pendingNavigatorPublicationAttempts = 0;
     _setRouteName(pendingRoute);
   }
 
@@ -826,6 +1038,7 @@ final class FlutterCockpitBinding {
   void _clearPendingNavigatorRoute() {
     _pendingNavigatorRoute = null;
     _hasPendingNavigatorRoute = false;
+    _pendingNavigatorPublicationAttempts = 0;
   }
 
   String _normalizeObservedRouteName(String? routeName) {
@@ -946,15 +1159,43 @@ String _normalizeConfiguredRouteName(String routeName) {
   return trimmedRouteName.isEmpty ? '/' : trimmedRouteName;
 }
 
+const int _maxPendingNavigatorRouteProbeFrames = 12;
+
 final class _FlutterCockpitNavigatorObserver extends NavigatorObserver {
-  _FlutterCockpitNavigatorObserver(this._onRouteChanged);
+  _FlutterCockpitNavigatorObserver({
+    required void Function(
+      _FlutterCockpitNavigatorObserver observer,
+      Route<dynamic>? transitionRoute,
+    )
+    onRouteChanged,
+    required void Function(Route<dynamic>? route) onRouteRemoved,
+  }) : _onRouteChanged = onRouteChanged,
+       _onRouteRemoved = onRouteRemoved;
 
   final void Function(
     _FlutterCockpitNavigatorObserver observer,
     Route<dynamic>? transitionRoute,
   )
   _onRouteChanged;
+  final void Function(Route<dynamic>? route) _onRouteRemoved;
   final List<Route<dynamic>> _routes = <Route<dynamic>>[];
+  bool _hasAttachedNavigator = false;
+  bool _detached = false;
+
+  bool get isNavigatorDisposed {
+    if (navigator != null) {
+      _hasAttachedNavigator = true;
+      return !navigator!.mounted;
+    }
+    return _hasAttachedNavigator;
+  }
+
+  List<Route<dynamic>> detach() {
+    _detached = true;
+    final snapshot = List<Route<dynamic>>.of(_routes);
+    _routes.clear();
+    return snapshot;
+  }
 
   Route<dynamic>? get currentRoute => _routes.isEmpty ? null : _routes.last;
 
@@ -976,6 +1217,8 @@ final class _FlutterCockpitNavigatorObserver extends NavigatorObserver {
 
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (_detached) return;
+    _hasAttachedNavigator = true;
     _routes.remove(route);
     _routes.add(route);
     _onRouteChanged(this, route);
@@ -983,6 +1226,8 @@ final class _FlutterCockpitNavigatorObserver extends NavigatorObserver {
 
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (_detached) return;
+    _hasAttachedNavigator = true;
     _routes.remove(route);
     if (previousRoute != null && !_routes.contains(previousRoute)) {
       _routes.add(previousRoute);
@@ -992,17 +1237,23 @@ final class _FlutterCockpitNavigatorObserver extends NavigatorObserver {
 
   @override
   void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (_detached) return;
+    _hasAttachedNavigator = true;
     _routes.remove(route);
     if (previousRoute != null && !_routes.contains(previousRoute)) {
       _routes.add(previousRoute);
     }
-    _onRouteChanged(this, route);
+    _onRouteRemoved(route);
+    _onRouteChanged(this, null);
   }
 
   @override
   void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    if (_detached) return;
+    _hasAttachedNavigator = true;
     if (oldRoute != null) {
       _routes.remove(oldRoute);
+      _onRouteRemoved(oldRoute);
     }
     if (newRoute != null) {
       _routes.add(newRoute);

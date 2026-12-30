@@ -159,6 +159,7 @@ final class CockpitRemoteSessionEndpointHandler {
     CockpitRemotePerformanceStarter? startPerformance,
     CockpitRemotePerformanceStopper? stopPerformance,
     CockpitRemoteArtifactTempFileFactory? artifactTempFileFactory,
+    void Function(String reason)? onCommandTimeout,
   }) : _configuration = configuration,
        _statusProvider = statusProvider,
        _readyProvider = readyProvider,
@@ -172,8 +173,8 @@ final class CockpitRemoteSessionEndpointHandler {
        _mockControllerProvider = mockControllerProvider,
        _startPerformance = startPerformance,
        _stopPerformance = stopPerformance,
-       _artifactTempFileFactory =
-           artifactTempFileFactory ?? _defaultArtifactTempFileFactory;
+       _artifactTempFileFactory = artifactTempFileFactory,
+       _onCommandTimeout = onCommandTimeout;
 
   final CockpitRemoteSessionConfiguration _configuration;
   final CockpitRemoteSessionStatusProvider _statusProvider;
@@ -188,16 +189,27 @@ final class CockpitRemoteSessionEndpointHandler {
   final CockpitRemoteMockControllerProvider? _mockControllerProvider;
   final CockpitRemotePerformanceStarter? _startPerformance;
   final CockpitRemotePerformanceStopper? _stopPerformance;
-  final CockpitRemoteArtifactTempFileFactory _artifactTempFileFactory;
+  final CockpitRemoteArtifactTempFileFactory? _artifactTempFileFactory;
+  final void Function(String reason)? _onCommandTimeout;
   final Map<String, _RemoteArtifactEntry> _downloadableArtifacts =
       <String, _RemoteArtifactEntry>{};
+  Future<void> _commandExecutionChain = Future<void>.value();
+  Future<Directory>? _artifactTempDirectoryFuture;
+  int _artifactTempFileCounter = 0;
   CockpitRecordingSession? _activeRecordingSession;
   CockpitPerformanceCaptureSession? _activePerformanceSession;
+  bool _closed = false;
   bool _recordingStarting = false;
+  bool _recordingStopping = false;
+  Future<void>? _recordingStartFuture;
+  Future<void>? _recordingStopFuture;
   bool _performanceStarting = false;
   bool _performanceStopping = false;
+  Future<void>? _performanceStartFuture;
+  Future<void>? _performanceStopFuture;
 
   Future<void> close() async {
+    _closed = true;
     await _bestEffortStopActiveRecording();
     await _bestEffortStopActivePerformance();
     final artifacts = _downloadableArtifacts.values.toList(growable: false);
@@ -216,6 +228,18 @@ final class CockpitRemoteSessionEndpointHandler {
         }
       } on Object {
         // Best-effort cleanup only for generated diagnostics artifacts.
+      }
+    }
+    final tempDirectoryFuture = _artifactTempDirectoryFuture;
+    _artifactTempDirectoryFuture = null;
+    if (tempDirectoryFuture != null) {
+      try {
+        final directory = await tempDirectoryFuture;
+        if (await directory.exists()) {
+          await directory.delete(recursive: true);
+        }
+      } on Object {
+        // Best-effort cleanup only for the handler's dedicated temp directory.
       }
     }
   }
@@ -256,9 +280,14 @@ final class CockpitRemoteSessionEndpointHandler {
           final command = _decodePayload(
             () => CockpitCommand.fromJson(request.jsonBody),
           );
-          await _drainRuntimeSteps(clear: true);
-          final execution = await _executeCommandWithinBudget(command);
-          final runtimeSteps = await _drainRuntimeSteps(clear: true);
+          final (:execution, :runtimeSteps) = await _serializeCommandExecution(
+            () async {
+              await _drainRuntimeSteps(clear: true);
+              final execution = await _executeCommandWithinBudget(command);
+              final runtimeSteps = await _drainRuntimeSteps(clear: true);
+              return (execution: execution, runtimeSteps: runtimeSteps);
+            },
+          );
           final artifactRegistration = await _registerCommandArtifacts(
             execution,
           );
@@ -519,6 +548,20 @@ final class CockpitRemoteSessionEndpointHandler {
     return after;
   }
 
+  Future<T> _serializeCommandExecution<T>(Future<T> Function() action) {
+    final previous = _commandExecutionChain;
+    final completer = Completer<void>();
+    _commandExecutionChain = completer.future;
+    return () async {
+      await previous;
+      try {
+        return await action();
+      } finally {
+        completer.complete();
+      }
+    }();
+  }
+
   Future<CockpitCommandExecution> _executeCommandWithinBudget(
     CockpitCommand command,
   ) async {
@@ -531,6 +574,14 @@ final class CockpitRemoteSessionEndpointHandler {
     try {
       return await execution.timeout(enforcedTimeout);
     } on TimeoutException {
+      final reason =
+          'Command ${command.commandId} (${command.commandType.name}) timed out '
+          'after ${enforcedTimeout.inMilliseconds}ms at the remote endpoint.';
+      try {
+        _onCommandTimeout?.call(reason);
+      } on Object {
+        // Timeout notifications must not mask the structured timeout result.
+      }
       return CockpitCommandExecution(
         result: CockpitCommandResult(
           success: false,
@@ -880,7 +931,11 @@ final class CockpitRemoteSessionEndpointHandler {
   Future<CockpitRecordingSession> _handleStartRecording(
     CockpitRecordingRequest request,
   ) async {
+    if (_closed) {
+      throw StateError('Remote session endpoint handler is closed.');
+    }
     if (_recordingStarting ||
+        _recordingStopping ||
         _performanceStarting ||
         _performanceStopping ||
         _activeRecordingSession != null ||
@@ -890,16 +945,29 @@ final class CockpitRemoteSessionEndpointHandler {
       );
     }
     _recordingStarting = true;
+    final startCompleter = Completer<void>();
+    _recordingStartFuture = startCompleter.future;
     try {
       final session = await _startRecording(request);
       _activeRecordingSession = session;
       return session;
     } finally {
       _recordingStarting = false;
+      _recordingStartFuture = null;
+      startCompleter.complete();
     }
   }
 
   Future<CockpitRecordingResult> _handleStopRecording() async {
+    if (_recordingStopping) {
+      throw StateError('Screen recording stop is already in progress.');
+    }
+    if (_recordingStarting) {
+      throw StateError('Screen recording is still starting.');
+    }
+    _recordingStopping = true;
+    final stopCompleter = Completer<void>();
+    _recordingStopFuture = stopCompleter.future;
     try {
       final result = await _stopRecording();
       _activeRecordingSession = null;
@@ -907,16 +975,23 @@ final class CockpitRemoteSessionEndpointHandler {
     } on StateError {
       _activeRecordingSession = null;
       rethrow;
+    } finally {
+      _recordingStopping = false;
+      _recordingStopFuture = null;
+      stopCompleter.complete();
     }
   }
 
   Future<CockpitPerformanceCaptureSession> _handleStartPerformance(
     CockpitPerformanceCaptureRequest request,
   ) async {
+    if (_closed) {
+      throw StateError('Remote session endpoint handler is closed.');
+    }
     if (_activePerformanceSession != null || _performanceStopping) {
       throw StateError('A performance capture is already active.');
     }
-    if (_activeRecordingSession != null) {
+    if (_activeRecordingSession != null || _recordingStopping) {
       throw StateError(
         'Performance capture cannot overlap a screen recording.',
       );
@@ -929,12 +1004,16 @@ final class CockpitRemoteSessionEndpointHandler {
       throw StateError('Performance capture is unavailable in this session.');
     }
     _performanceStarting = true;
+    final startCompleter = Completer<void>();
+    _performanceStartFuture = startCompleter.future;
     try {
       final session = await starter(request);
       _activePerformanceSession = session;
       return session;
     } finally {
       _performanceStarting = false;
+      _performanceStartFuture = null;
+      startCompleter.complete();
     }
   }
 
@@ -947,6 +1026,8 @@ final class CockpitRemoteSessionEndpointHandler {
       throw StateError('Performance capture stop is already in progress.');
     }
     _performanceStopping = true;
+    final stopCompleter = Completer<void>();
+    _performanceStopFuture = stopCompleter.future;
     try {
       final result = await stopper();
       _activePerformanceSession = null;
@@ -959,6 +1040,8 @@ final class CockpitRemoteSessionEndpointHandler {
       rethrow;
     } finally {
       _performanceStopping = false;
+      _performanceStopFuture = null;
+      stopCompleter.complete();
     }
   }
 
@@ -975,7 +1058,7 @@ final class CockpitRemoteSessionEndpointHandler {
     }
     final artifactBytes = utf8.encode(
       jsonEncode(
-        _compactJsonValue(
+        cockpitCompactRemoteJsonValue(
           treeArtifact ? snapshot.tree!.toJson() : snapshot.toJson(),
         ),
       ),
@@ -1117,7 +1200,9 @@ final class CockpitRemoteSessionEndpointHandler {
       throw StateError('Cannot persist an empty artifact payload.');
     }
     try {
-      final file = await _artifactTempFileFactory(basename);
+      final factory =
+          _artifactTempFileFactory ?? _createDefaultArtifactTempFile;
+      final file = await factory(basename);
       await file.parent.create(recursive: true);
       await file.writeAsBytes(bytes, flush: true);
       return _RemoteArtifactEntry(
@@ -1127,6 +1212,41 @@ final class CockpitRemoteSessionEndpointHandler {
     } on Object {
       return _RemoteArtifactEntry(bytes: List<int>.unmodifiable(bytes));
     }
+  }
+
+  Future<Directory> _ensureArtifactTempDirectory() {
+    final existing = _artifactTempDirectoryFuture;
+    if (existing != null) {
+      return existing;
+    }
+    final launchId = _configuration.launchId.trim();
+    final launchToken = launchId.isEmpty
+        ? ''
+        : '${cockpitSanitizeRemoteArtifactBasename(launchId)}_';
+    final future = Directory.systemTemp.createTemp(
+      'flutter_cockpit_remote_$launchToken',
+    );
+    _artifactTempDirectoryFuture = future;
+    unawaited(
+      future.then<void>(
+        (_) {},
+        onError: (Object _, StackTrace _) {
+          if (identical(_artifactTempDirectoryFuture, future)) {
+            _artifactTempDirectoryFuture = null;
+          }
+        },
+      ),
+    );
+    return future;
+  }
+
+  Future<File> _createDefaultArtifactTempFile(String basename) async {
+    final directory = await _ensureArtifactTempDirectory();
+    final sequence = (++_artifactTempFileCounter).toString().padLeft(6, '0');
+    final safeBasename = cockpitSanitizeRemoteArtifactBasename(basename);
+    final fileName =
+        '${sequence}_${cockpitSortableTimestampToken(DateTime.now())}_$safeBasename';
+    return File('${directory.path}${Platform.pathSeparator}$fileName');
   }
 
   Future<void> _retainArtifact(String path, _RemoteArtifactEntry entry) async {
@@ -1196,26 +1316,50 @@ final class CockpitRemoteSessionEndpointHandler {
   }
 
   Future<void> _bestEffortStopActiveRecording() async {
-    if (_activeRecordingSession == null) {
+    final pendingStart = _recordingStartFuture;
+    if (pendingStart != null) {
+      await pendingStart;
+    }
+    final pendingStop = _recordingStopFuture;
+    if (pendingStop != null) {
+      await pendingStop;
+    }
+    if (_activeRecordingSession == null || _recordingStopping) {
       return;
     }
+    _recordingStopping = true;
     _activeRecordingSession = null;
     try {
       await _stopRecording();
     } on Object {
       // Cleanup is best-effort during server shutdown.
+    } finally {
+      _recordingStopping = false;
     }
   }
 
   Future<void> _bestEffortStopActivePerformance() async {
-    if (_activePerformanceSession == null || _stopPerformance == null) {
+    final pendingStart = _performanceStartFuture;
+    if (pendingStart != null) {
+      await pendingStart;
+    }
+    final pendingStop = _performanceStopFuture;
+    if (pendingStop != null) {
+      await pendingStop;
+    }
+    if (_activePerformanceSession == null ||
+        _stopPerformance == null ||
+        _performanceStopping) {
       return;
     }
+    _performanceStopping = true;
     _activePerformanceSession = null;
     try {
       await _stopPerformance();
     } on Object {
       // Cleanup is best-effort during server shutdown.
+    } finally {
+      _performanceStopping = false;
     }
   }
 
@@ -1228,22 +1372,37 @@ final class CockpitRemoteSessionEndpointHandler {
 
 const int _maxRetainedArtifacts = 256;
 
-Future<File> _defaultArtifactTempFileFactory(String basename) async {
-  final safeBasename = basename.isEmpty ? 'artifact.bin' : basename;
-  final path = [
-    Directory.systemTemp.path,
-    '${cockpitSortableTimestampToken(DateTime.now())}_flutter_cockpit_remote_$safeBasename',
-  ].join(Platform.pathSeparator);
-  return File(path);
-}
+const Set<String> _nullPreservingJsonPayloadKeys = <String>{
+  'appState',
+  'actionResult',
+  'world',
+  'mock',
+  'data',
+  'arguments',
+  'actionArgs',
+  'details',
+  'metadata',
+  'body',
+  'json',
+  'payload',
+  'parameters',
+  'state',
+  'extra',
+};
 
 String cockpitSanitizeRemoteArtifactBasename(String relativePath) {
-  final basename = relativePath.split('/').last;
+  final basename = relativePath.split(RegExp(r'[/\\]')).last;
   final sanitized = basename.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
-  return sanitized.isEmpty ? 'artifact.bin' : sanitized;
+  if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
+    return 'artifact.bin';
+  }
+  return sanitized;
 }
 
-Object? _compactJsonValue(Object? value) {
+Object? cockpitCompactRemoteJsonValue(
+  Object? value, {
+  bool preserveNullKeys = false,
+}) {
   if (value is Map<Object?, Object?>) {
     final compacted = <String, Object?>{};
     for (final entry in value.entries) {
@@ -1251,15 +1410,33 @@ Object? _compactJsonValue(Object? value) {
       if (key is! String) {
         continue;
       }
-      final compactedValue = _compactJsonValue(entry.value);
-      if (compactedValue != null) {
+      final preserveSubtree =
+          preserveNullKeys || _nullPreservingJsonPayloadKeys.contains(key);
+      if (entry.value == null) {
+        if (preserveNullKeys) {
+          compacted[key] = null;
+        }
+        continue;
+      }
+      final compactedValue = cockpitCompactRemoteJsonValue(
+        entry.value,
+        preserveNullKeys: preserveSubtree,
+      );
+      if (compactedValue != null || preserveNullKeys) {
         compacted[key] = compactedValue;
       }
     }
     return compacted;
   }
   if (value is List<Object?>) {
-    return value.map(_compactJsonValue).toList(growable: false);
+    return value
+        .map(
+          (item) => cockpitCompactRemoteJsonValue(
+            item,
+            preserveNullKeys: preserveNullKeys,
+          ),
+        )
+        .toList(growable: false);
   }
   return value;
 }

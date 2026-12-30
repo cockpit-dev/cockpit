@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -85,4 +85,140 @@ void main() {
     );
     expect(forwardedPrints, contains('plain zone log'));
   });
+
+  test(
+    'runWithDiagnosticsZone rethrows sync errors without TypeError masking',
+    () {
+      final observer = CockpitFlutterRuntimeObserver(
+        routeNameProvider: () => '/sync',
+        captureDebugPrint: false,
+      );
+      addTearDown(observer.dispose);
+
+      expect(
+        () => observer.runWithDiagnosticsZone<int>(() {
+          throw const FormatException('bad input');
+        }),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message,
+            'message',
+            'bad input',
+          ),
+        ),
+      );
+      expect(observer.snapshot(maxEntries: 10).errorCount, 0);
+      expect(observer.runWithDiagnosticsZone<int?>(() => null), isNull);
+    },
+  );
+
+  test(
+    'runWithDiagnosticsZone records async uncaught errors only once',
+    () async {
+      final previousOnError = FlutterError.onError;
+      final forwarded = <FlutterErrorDetails>[];
+      FlutterError.onError = forwarded.add;
+      final observer = CockpitFlutterRuntimeObserver(
+        routeNameProvider: () => '/async',
+        captureDebugPrint: false,
+      );
+      addTearDown(() {
+        observer.dispose();
+        FlutterError.onError = previousOnError;
+      });
+
+      observer.runWithDiagnosticsZone(() {
+        scheduleMicrotask(() {
+          throw StateError('async boom');
+        });
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      final summary = observer.summarizeRuntimeErrors();
+      expect(summary.errorCount, 1);
+      expect(summary.hasFatalErrors, isTrue);
+      expect(forwarded, hasLength(1));
+    },
+  );
+
+  test('silent framework errors are warnings and non-fatal', () {
+    final criticalEvents = <CockpitRuntimeEvent>[];
+    final observer = CockpitFlutterRuntimeObserver(
+      routeNameProvider: () => '/silent',
+      onCriticalEvent: criticalEvents.add,
+      captureDebugPrint: false,
+    );
+    addTearDown(observer.dispose);
+
+    observer.recordFlutterFrameworkError(
+      FlutterErrorDetails(
+        exception: StateError('silent diagnostic'),
+        silent: true,
+        library: 'widgets',
+      ),
+    );
+    observer.recordWarning('native semantics warning', source: 'semantics');
+
+    final summary = observer.summarizeRuntimeErrors();
+    expect(criticalEvents, isEmpty);
+    expect(summary.errorCount, 0);
+    expect(summary.warningCount, 2);
+    expect(summary.silentErrorCount, 1);
+    expect(summary.hasFatalErrors, isFalse);
+  });
+
+  test('classifies RenderFlex overflow diagnostics', () {
+    final observer = CockpitFlutterRuntimeObserver(
+      routeNameProvider: () => '/overflow',
+      captureDebugPrint: false,
+    );
+    addTearDown(observer.dispose);
+
+    observer.recordFlutterFrameworkError(
+      FlutterErrorDetails(
+        exception: FlutterError(
+          'A RenderFlex overflowed by 42 pixels on the right.',
+        ),
+        library: 'rendering library',
+      ),
+    );
+
+    final summary = observer.summarizeRuntimeErrors();
+    final event = observer.snapshot(maxEntries: 10).entries.single;
+    expect(event.details['isLayoutOverflow'], 'true');
+    expect(event.details['category'], 'layoutOverflow');
+    expect(summary.layoutOverflowCount, 1);
+    expect(summary.hasLayoutOverflow, isTrue);
+    expect(summary.hasFatalErrors, isTrue);
+  });
+
+  testWidgets(
+    'inspectMountedErrorWidgets detects mounted ErrorWidget instances',
+    (tester) async {
+      expect(inspectMountedErrorWidgets(null), isEmpty);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 120,
+              height: 80,
+              child: ErrorWidget('exploded widget'),
+            ),
+          ),
+        ),
+      );
+      final rootElement = tester.binding.rootElement!;
+      final mounted = inspectMountedErrorWidgets(rootElement);
+      expect(mounted, hasLength(1));
+      expect(mounted.single.message, 'exploded widget');
+      expect(mounted.single.bounds, isNotNull);
+      expect(mounted.single.widgetPath, contains('ErrorWidget'));
+
+      final summary = summarizeRuntimeErrors(rootElement: rootElement);
+      expect(summary.errorCount, 0);
+      expect(summary.hasFatalErrors, isTrue);
+      expect(summary.mountedErrorWidgets, hasLength(1));
+    },
+  );
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
+import 'package:flutter_cockpit/src/runtime/cockpit_diagnostic_builder.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -758,6 +759,95 @@ void main() {
       expect(
         snapshot.accessibility!.traversalEntries.last.hint,
         'Open settings',
+      );
+    },
+  );
+
+  testWidgets(
+    'builder resolves each bounded target runtime node once across diagnostics and accessibility',
+    (tester) async {
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Semantics(
+            label: 'Primary button',
+            child: const DecoratedBox(
+              decoration: BoxDecoration(color: Colors.blue),
+              child: Text('Primary button'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final textElement = tester.element(find.text('Primary button'));
+      var providerCalls = 0;
+      final result = const CockpitDiagnosticBuilder().build(
+        routeName: '/perf',
+        visibleTargets: <CockpitTarget>[
+          CockpitTarget(
+            registrationId: 'perf-target',
+            cockpitId: 'primary-btn',
+            text: 'Primary button',
+            routeName: '/perf',
+            diagnosticNodeProvider: () {
+              providerCalls += 1;
+              return textElement;
+            },
+          ),
+        ],
+        options: const CockpitSnapshotOptions.investigate().copyWith(
+          includeAccessibilitySummary: true,
+          includeDiagnosticProperties: true,
+          includeStyleDetails: true,
+          maxAncestorsPerTarget: 8,
+        ),
+      );
+
+      expect(providerCalls, 1);
+      expect(result.snapshot.visibleTargets.single.layout, isNotNull);
+      expect(result.snapshot.accessibility, isNotNull);
+      expect(result.snapshot.accessibility!.traversalEntries, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'style extraction records the outermost transform within depth limit',
+    (tester) async {
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Transform.translate(
+            offset: const Offset(40, 12),
+            child: Transform.translate(
+              offset: const Offset(10, 8),
+              child: const Text('Transformed'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final textElement = tester.element(find.text('Transformed'));
+      final result = const CockpitDiagnosticBuilder().build(
+        routeName: '/transform',
+        visibleTargets: <CockpitTarget>[
+          CockpitTarget(
+            registrationId: 'transformed',
+            text: 'Transformed',
+            routeName: '/transform',
+            diagnosticNodeProvider: () => textElement,
+          ),
+        ],
+        options: const CockpitSnapshotOptions(
+          profile: CockpitSnapshotProfile.baseline,
+          includeStyleDetails: true,
+        ),
+      );
+
+      expect(
+        result.snapshot.visibleTargets.single.style?.transform,
+        contains('x:40.0,y:12.0'),
       );
     },
   );

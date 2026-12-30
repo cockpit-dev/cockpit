@@ -22,6 +22,9 @@ final class CockpitDiagnosticBuildResult {
   final bool truncated;
 }
 
+final RegExp _digitsOnlyPattern = RegExp(r'^\d+$');
+final RegExp _nonAlphanumericOnlyPattern = RegExp(r'^[^A-Za-z0-9]+$');
+
 final class CockpitDiagnosticBuilder {
   const CockpitDiagnosticBuilder();
 
@@ -42,6 +45,16 @@ final class CockpitDiagnosticBuilder {
       matchingTargets,
     ).toList(growable: false);
     final summaryTargets = hasQuery ? prioritizedTargets : visibleTargets;
+    var targetsWithCockpitIdCount = 0;
+    var targetsWithTextCount = 0;
+    for (final target in summaryTargets) {
+      if (target.cockpitId != null) {
+        targetsWithCockpitIdCount += 1;
+      }
+      if (target.text != null && target.text!.isNotEmpty) {
+        targetsWithTextCount += 1;
+      }
+    }
     final boundedTargets = prioritizedTargets
         .take(options.maxTargets)
         .toList(growable: false);
@@ -49,16 +62,49 @@ final class CockpitDiagnosticBuilder {
       truncated = true;
     }
 
-    final snapshotTargets = boundedTargets
+    final needsRuntimeNodes =
+        options.profile != CockpitSnapshotProfile.live ||
+        options.includeAccessibilitySummary;
+    final needsSemantics =
+        options.includeAccessibilitySummary ||
+        (options.profile != CockpitSnapshotProfile.live &&
+            options.includeDiagnosticProperties);
+    final textPreviewCache = options.maxAncestorsPerTarget > 0
+        ? <Element, String?>{}
+        : null;
+
+    final resolvedTargets = boundedTargets
         .map((target) {
-          final result = _buildTarget(target, options);
+          final runtimeNode = needsRuntimeNodes
+              ? _resolveRuntimeNode(target)
+              : null;
+          final semantics = needsSemantics && runtimeNode != null
+              ? cockpitResolveSemanticsTargetInfo(runtimeNode.element)
+              : null;
+          return (
+            target: target,
+            runtimeNode: runtimeNode,
+            semantics: semantics,
+          );
+        })
+        .toList(growable: false);
+
+    final snapshotTargets = resolvedTargets
+        .map((entry) {
+          final result = _buildTarget(
+            entry.target,
+            options,
+            runtimeNode: entry.runtimeNode,
+            semantics: entry.semantics,
+            textPreviewCache: textPreviewCache,
+          );
           truncated = truncated || result.truncated;
           return result.target;
         })
         .toList(growable: false);
     final accessibility = options.includeAccessibilitySummary
         ? _buildAccessibilitySummary(
-            boundedTargets,
+            resolvedTargets,
             maxEntries: options.maxAccessibilityEntries,
             onTruncated: () => truncated = true,
           )
@@ -72,12 +118,8 @@ final class CockpitDiagnosticBuilder {
         truncated: truncated,
         summary: CockpitSnapshotSummary(
           visibleTargetCount: summaryTargets.length,
-          targetsWithCockpitIdCount: summaryTargets
-              .where((target) => target.cockpitId != null)
-              .length,
-          targetsWithTextCount: summaryTargets
-              .where((target) => target.text != null && target.text!.isNotEmpty)
-              .length,
+          targetsWithCockpitIdCount: targetsWithCockpitIdCount,
+          targetsWithTextCount: targetsWithTextCount,
           styleDetailsIncluded: options.includeStyleDetails,
           diagnosticPropertiesIncluded: options.includeDiagnosticProperties,
           ancestorSummariesIncluded: options.maxAncestorsPerTarget > 0,
@@ -105,28 +147,32 @@ final class CockpitDiagnosticBuilder {
   Iterable<CockpitTarget> _prioritizeTargets(
     List<CockpitTarget> visibleTargets,
   ) {
-    final indexedTargets = _deduplicateTargets(
-      visibleTargets,
-    ).indexed.toList(growable: false);
+    final scoredTargets = _deduplicateTargets(visibleTargets).indexed
+        .map(
+          (entry) => (
+            index: entry.$1,
+            target: entry.$2,
+            salience: _salienceFor(entry.$2),
+          ),
+        )
+        .toList(growable: false);
     // Visible rows outrank offscreen rows before salience applies: a bounded
     // snapshot must describe the current screen first and treat scrollable
     // overflow as supplementary context.
-    indexedTargets.sort((left, right) {
-      final visibilityCompare = (right.$2.isVisible ? 1 : 0).compareTo(
-        left.$2.isVisible ? 1 : 0,
+    scoredTargets.sort((left, right) {
+      final visibilityCompare = (right.target.isVisible ? 1 : 0).compareTo(
+        left.target.isVisible ? 1 : 0,
       );
       if (visibilityCompare != 0) {
         return visibilityCompare;
       }
-      final salienceCompare = _salienceFor(
-        right.$2,
-      ).compareTo(_salienceFor(left.$2));
+      final salienceCompare = right.salience.compareTo(left.salience);
       if (salienceCompare != 0) {
         return salienceCompare;
       }
-      return left.$1.compareTo(right.$1);
+      return left.index.compareTo(right.index);
     });
-    return indexedTargets.map((entry) => entry.$2);
+    return scoredTargets.map((entry) => entry.target);
   }
 
   List<CockpitTarget> _deduplicateTargets(List<CockpitTarget> visibleTargets) {
@@ -176,10 +222,10 @@ final class CockpitDiagnosticBuilder {
       if (target.text!.length <= 40) {
         score += 30;
       }
-      if (RegExp(r'^\d+$').hasMatch(target.text!)) {
+      if (_digitsOnlyPattern.hasMatch(target.text!)) {
         score -= 100;
       }
-      if (RegExp(r'^[^A-Za-z0-9]+$').hasMatch(target.text!)) {
+      if (_nonAlphanumericOnlyPattern.hasMatch(target.text!)) {
         score -= 220;
       }
       if (target.text!.contains(' ')) {
@@ -215,8 +261,11 @@ final class CockpitDiagnosticBuilder {
 
   _TargetBuildResult _buildTarget(
     CockpitTarget target,
-    CockpitSnapshotOptions options,
-  ) {
+    CockpitSnapshotOptions options, {
+    required _RuntimeNode? runtimeNode,
+    required CockpitSemanticsTargetInfo? semantics,
+    required Map<Element, String?>? textPreviewCache,
+  }) {
     if (options.profile == CockpitSnapshotProfile.live) {
       return _TargetBuildResult(
         target: CockpitSnapshotTarget(
@@ -241,7 +290,6 @@ final class CockpitDiagnosticBuilder {
       );
     }
 
-    final runtimeNode = _resolveRuntimeNode(target);
     final layout = runtimeNode == null ? null : _extractLayout(runtimeNode);
     final content = CockpitSnapshotContent(
       displayLabel: target.displayLabel,
@@ -253,6 +301,7 @@ final class CockpitDiagnosticBuilder {
       target,
       runtimeNode: runtimeNode,
       maxAncestors: options.maxAncestorsPerTarget,
+      textPreviewCache: textPreviewCache,
       onTruncated: () => truncated = true,
     );
     final style = runtimeNode == null || !options.includeStyleDetails
@@ -263,6 +312,7 @@ final class CockpitDiagnosticBuilder {
         ? const <CockpitDiagnosticProperty>[]
         : _extractDiagnosticProperties(
             runtimeNode,
+            semantics: semantics,
             maxProperties: options.maxPropertiesPerTarget,
             onTruncated: () => truncated = true,
           );
@@ -300,6 +350,7 @@ final class CockpitDiagnosticBuilder {
     CockpitTarget target, {
     required _RuntimeNode? runtimeNode,
     required int maxAncestors,
+    required Map<Element, String?>? textPreviewCache,
     required VoidCallback onTruncated,
   }) {
     if (maxAncestors <= 0) {
@@ -310,6 +361,7 @@ final class CockpitDiagnosticBuilder {
       return _extractAncestors(
         runtimeNode.element,
         maxAncestors: maxAncestors,
+        textPreviewCache: textPreviewCache,
         onTruncated: onTruncated,
       );
     }
@@ -341,9 +393,13 @@ final class CockpitDiagnosticBuilder {
   }
 
   CockpitSnapshotLayout? _extractLayout(_RuntimeNode runtimeNode) {
-    final size = runtimeNode.renderBox.size;
-    final position = runtimeNode.renderBox.localToGlobal(Offset.zero);
-    final constraints = runtimeNode.renderBox.constraints;
+    final renderBox = runtimeNode.renderBox;
+    if (!renderBox.attached || !renderBox.hasSize) {
+      return null;
+    }
+    final size = renderBox.size;
+    final position = renderBox.localToGlobal(Offset.zero);
+    final constraints = renderBox.constraints;
     final width = _finiteDoubleOrNull(size.width);
     final height = _finiteDoubleOrNull(size.height);
     final dx = _finiteDoubleOrNull(position.dx);
@@ -367,6 +423,7 @@ final class CockpitDiagnosticBuilder {
   List<CockpitSnapshotAncestor> _extractAncestors(
     Element element, {
     required int maxAncestors,
+    required Map<Element, String?>? textPreviewCache,
     required VoidCallback onTruncated,
   }) {
     final ancestors = <CockpitSnapshotAncestor>[];
@@ -380,10 +437,16 @@ final class CockpitDiagnosticBuilder {
         onTruncated();
         return false;
       }
+      final textPreview = textPreviewCache == null
+          ? _textPreviewForWidget(ancestor.widget)
+          : textPreviewCache.putIfAbsent(
+              ancestor,
+              () => _textPreviewForWidget(ancestor.widget),
+            );
       ancestors.add(
         CockpitSnapshotAncestor(
           typeName: ancestor.widget.runtimeType.toString(),
-          textPreview: _textPreviewForWidget(ancestor.widget),
+          textPreview: textPreview,
         ),
       );
       seen += 1;
@@ -459,7 +522,9 @@ final class CockpitDiagnosticBuilder {
     double? fontSize;
     String? fontWeight;
     double? opacity;
-    String? transform;
+    RenderTransform? outermostTransform;
+    RenderObject? outermostTransformChild;
+    RenderObject? previous;
 
     RenderObject? current = renderBox;
     for (var depth = 0; depth < 4 && current != null; depth += 1) {
@@ -480,7 +545,8 @@ final class CockpitDiagnosticBuilder {
         }
       }
       if (current case final RenderTransform value) {
-        transform = _transformSummary(value.getTransformTo(null));
+        outermostTransform = value;
+        outermostTransformChild = previous ?? value.child;
       }
       if (current case final RenderParagraph paragraph) {
         final style = paragraph.text.style;
@@ -490,8 +556,16 @@ final class CockpitDiagnosticBuilder {
           fontWeight ??= style.fontWeight?.toString().split('.').last;
         }
       }
+      previous = current;
       current = current.parent;
     }
+    final transform = outermostTransform == null
+        ? null
+        : _transformSummary(
+            (outermostTransformChild ?? outermostTransform).getTransformTo(
+              null,
+            ),
+          );
     if (backgroundColor == null &&
         textColor == null &&
         fontSize == null &&
@@ -524,6 +598,7 @@ final class CockpitDiagnosticBuilder {
 
   List<CockpitDiagnosticProperty> _extractDiagnosticProperties(
     _RuntimeNode runtimeNode, {
+    required CockpitSemanticsTargetInfo? semantics,
     required int maxProperties,
     required VoidCallback onTruncated,
   }) {
@@ -544,7 +619,7 @@ final class CockpitDiagnosticBuilder {
       addProperty(property);
     }
 
-    for (final property in _extractSemanticsProperties(runtimeNode.element)) {
+    for (final property in _extractSemanticsProperties(semantics)) {
       addProperty(property);
     }
 
@@ -571,8 +646,9 @@ final class CockpitDiagnosticBuilder {
     return mergedProperties.take(limit).toList(growable: false);
   }
 
-  List<CockpitDiagnosticProperty> _extractSemanticsProperties(Element element) {
-    final semantics = cockpitResolveSemanticsTargetInfo(element);
+  List<CockpitDiagnosticProperty> _extractSemanticsProperties(
+    CockpitSemanticsTargetInfo? semantics,
+  ) {
     if (semantics == null) {
       return const <CockpitDiagnosticProperty>[];
     }
@@ -629,15 +705,20 @@ final class CockpitDiagnosticBuilder {
   }
 
   CockpitAccessibilitySummary? _buildAccessibilitySummary(
-    List<CockpitTarget> visibleTargets, {
+    List<
+      ({
+        CockpitTarget target,
+        _RuntimeNode? runtimeNode,
+        CockpitSemanticsTargetInfo? semantics,
+      })
+    >
+    resolvedTargets, {
     required int maxEntries,
     required VoidCallback onTruncated,
   }) {
-    final semanticsTargets = visibleTargets
-        .map(
-          (target) => (target: target, semantics: _semanticsForTarget(target)),
-        )
+    final semanticsTargets = resolvedTargets
         .where((entry) => entry.semantics != null)
+        .map((entry) => (target: entry.target, semantics: entry.semantics))
         .toList(growable: false);
     if (semanticsTargets.isEmpty) {
       return null;
@@ -726,14 +807,6 @@ final class CockpitDiagnosticBuilder {
     );
   }
 
-  CockpitSemanticsTargetInfo? _semanticsForTarget(CockpitTarget target) {
-    final runtimeNode = _resolveRuntimeNode(target);
-    if (runtimeNode == null) {
-      return null;
-    }
-    return cockpitResolveSemanticsTargetInfo(runtimeNode.element);
-  }
-
   bool _visitSemanticsTraversal(
     SemanticsNode node,
     bool Function(SemanticsNode node) visitor,
@@ -745,7 +818,7 @@ final class CockpitDiagnosticBuilder {
       DebugSemanticsDumpOrder.traversalOrder,
     );
     for (final child in children) {
-      if (!visitor(child) || !_visitSemanticsTraversal(child, visitor)) {
+      if (!_visitSemanticsTraversal(child, visitor)) {
         return false;
       }
     }

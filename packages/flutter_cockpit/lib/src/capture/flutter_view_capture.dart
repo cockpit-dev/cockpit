@@ -2,12 +2,14 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 import '../control/cockpit_screenshot_request.dart';
 import '../model/cockpit_artifact_ref.dart';
 import '../runtime/cockpit_pending_frame_waiter.dart';
 import '../runtime/cockpit_snapshot.dart';
+import 'cockpit_capture_fallback_exception.dart';
 import 'cockpit_captured_screenshot.dart';
 import 'cockpit_capture_paths.dart';
 
@@ -27,12 +29,14 @@ final class FlutterViewCapture {
     double pixelRatio = 1.0,
     ui.Rect? cropRect,
     bool platformViewExcluded = false,
+    Duration frameWaitTimeout = const Duration(milliseconds: 250),
   }) async {
     final binding = WidgetsBinding.instance;
     final frameWait = await waitForPendingCockpitFrame(
       phase: binding.schedulerPhase,
       hasScheduledFrame: binding.hasScheduledFrame,
       waitForEndOfFrame: () => binding.endOfFrame,
+      timeout: frameWaitTimeout,
     );
     var degradationReason = frameWait == CockpitPendingFrameWaitResult.timedOut
         ? cockpitFrameTimeoutDegradationReason
@@ -44,15 +48,38 @@ final class FlutterViewCapture {
       );
     }
 
-    final context = repaintBoundaryKey.currentContext;
-    if (context == null) {
-      throw StateError('CockpitSurface capture boundary is not mounted.');
+    var boundary = _resolveRepaintBoundary(repaintBoundaryKey);
+    if (boundary.debugNeedsPaint &&
+        frameWait != CockpitPendingFrameWaitResult.timedOut) {
+      if (binding.schedulerPhase == SchedulerPhase.idle &&
+          !binding.hasScheduledFrame) {
+        binding.scheduleFrame();
+      }
+      final retryWait = await waitForPendingCockpitFrame(
+        phase: binding.schedulerPhase,
+        hasScheduledFrame: true,
+        waitForEndOfFrame: () => binding.endOfFrame,
+        timeout: frameWaitTimeout,
+      );
+      if (retryWait == CockpitPendingFrameWaitResult.timedOut) {
+        degradationReason = _mergeDegradationReasons(
+          degradationReason,
+          cockpitFrameTimeoutDegradationReason,
+        );
+      }
+      boundary = _resolveRepaintBoundary(repaintBoundaryKey);
     }
 
-    final boundary = context.findRenderObject();
-    if (boundary is! RenderRepaintBoundary) {
-      throw StateError(
-        'CockpitSurface capture boundary is not a RepaintBoundary.',
+    if (boundary.debugNeedsPaint) {
+      final error = StateError(
+        'CockpitSurface capture boundary still needs paint after waiting for a frame.',
+      );
+      final stackTrace = StackTrace.current;
+      throw CockpitCaptureFallbackException(
+        primaryError: error,
+        primaryStackTrace: stackTrace,
+        fallbackError: error,
+        fallbackStackTrace: stackTrace,
       );
     }
 
@@ -88,7 +115,13 @@ final class FlutterViewCapture {
           ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
           ui.Paint(),
         );
-        final cropped = await recorder.endRecording().toImage(width, height);
+        final picture = recorder.endRecording();
+        final ui.Image cropped;
+        try {
+          cropped = await picture.toImage(width, height);
+        } finally {
+          picture.dispose();
+        }
         image.dispose();
         image = cropped;
       }
@@ -125,6 +158,21 @@ final class FlutterViewCapture {
             ),
       degradationReason: degradationReason,
     );
+  }
+
+  RenderRepaintBoundary _resolveRepaintBoundary(GlobalKey repaintBoundaryKey) {
+    final context = repaintBoundaryKey.currentContext;
+    if (context == null) {
+      throw StateError('CockpitSurface capture boundary is not mounted.');
+    }
+
+    final boundary = context.findRenderObject();
+    if (boundary is! RenderRepaintBoundary || !boundary.attached) {
+      throw StateError(
+        'CockpitSurface capture boundary is not a RepaintBoundary.',
+      );
+    }
+    return boundary;
   }
 
   String _mergeDegradationReasons(String? primary, String secondary) {

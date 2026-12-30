@@ -13,6 +13,7 @@ import '../control/cockpit_command_type.dart';
 import '../control/cockpit_locator.dart';
 import '../control/cockpit_locator_resolution.dart';
 import '../errors/cockpit_command_error.dart';
+import '../executor/cockpit_execution_cancellation_token.dart';
 import '../gesture/cockpit_gesture_engine.dart';
 import '../control/cockpit_screenshot_request.dart';
 import '../gesture/cockpit_gesture_action.dart';
@@ -128,7 +129,6 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
     policy: widget.discoveryPolicy,
   );
   late final CockpitGestureEngine _gestureEngine = CockpitGestureEngine(
-    delay: widget.gestureDelay,
     viewportGeometryProvider: _viewportGeometry,
   );
   late final CockpitTargetRegistry _registry =
@@ -524,15 +524,14 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
   Future<void> performGesture(
     CockpitGestureAction action, {
     CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) {
     widget.tapFeedbackController?.record(action);
-    if (delay == null) {
-      return _gestureEngine.perform(action);
-    }
-    return CockpitGestureEngine(
-      delay: delay,
-      viewportGeometryProvider: _viewportGeometry,
-    ).perform(action);
+    return _gestureEngine.perform(
+      action,
+      delay: delay ?? widget.gestureDelay,
+      cancellationToken: cancellationToken,
+    );
   }
 
   Future<bool> ensureLocatorVisible(
@@ -919,7 +918,9 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
     bool continuous = false,
     bool postScrollEnsureVisible = true,
     bool probeDuringScroll = true,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) async {
+    cancellationToken?.throwIfCancelled();
     final rootContext = _boundaryKey.currentContext;
     if (rootContext == null) {
       return const CockpitScrollStepResult(didScroll: false);
@@ -950,6 +951,7 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
       continuous: continuous,
       postScrollEnsureVisible: postScrollEnsureVisible,
       preferProgrammatic: probeDuringScroll && targetLocator != null,
+      cancellationToken: cancellationToken,
     );
     if (probeDuringScroll && targetLocator != null) {
       await _settleAtomicRevealFrame();
@@ -966,6 +968,7 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
         continuous: continuous,
         postScrollEnsureVisible: postScrollEnsureVisible,
         preferProgrammatic: probeDuringScroll && targetLocator != null,
+        cancellationToken: cancellationToken,
       );
       scrollResult = _mergeExpandedScrollStep(scrollResult, expandedResult);
       if (probeDuringScroll && targetLocator != null) {
@@ -1020,7 +1023,8 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
               )
               .where((candidate) {
                 final position = candidate.state.position;
-                if (!position.haveDimensions || position.maxScrollExtent <= 0) {
+                if (!position.haveDimensions ||
+                    position.maxScrollExtent <= position.minScrollExtent) {
                   return false;
                 }
                 if (targetLocator != null &&
@@ -1118,7 +1122,9 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
     required bool continuous,
     required bool postScrollEnsureVisible,
     bool preferProgrammatic = false,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) async {
+    cancellationToken?.throwIfCancelled();
     final position = scrollable.state.position;
     final pixelsBefore = position.pixels;
     final axisSign = switch (position.axisDirection) {
@@ -1162,30 +1168,46 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
     );
     final hadSemanticAction =
         !preferProgrammatic && semanticScrollAction != null;
-    final scrollGeometry = scrollableRegistryTarget == null
-        ? CockpitTargetGeometryResolver.maybeFromElement(scrollable.element)
-        : null;
+    final scrollGeometry =
+        (scrollableRegistryTarget == null
+            ? null
+            : CockpitTargetGeometryResolver.maybeFromTarget(
+                scrollableRegistryTarget,
+              )) ??
+        CockpitTargetGeometryResolver.maybeFromElement(scrollable.element);
     if (!preferProgrammatic && scrollGeometry != null) {
       final initialPixels = position.pixels;
+      final gestureToken = CockpitExecutionCancellationToken();
+      final unlinkCancellation = cancellationToken?.addListener(
+        () => gestureToken.cancel(cancellationToken.reason),
+      );
+      var gestureTimedOut = false;
+      final timeoutTimer = Timer(_scrollStepAnimationTimeout(duration), () {
+        gestureTimedOut = true;
+        gestureToken.cancel('Scroll gesture timed out.');
+      });
+      final gestureFuture = _gestureEngine.perform(
+        CockpitGestureAction.drag(
+          target: scrollableRegistryTarget,
+          geometry: scrollGeometry,
+          delta: _scrollDragDelta(
+            axisDirection: position.axisDirection,
+            distance: delta,
+            forward: nextPixels > position.pixels,
+          ),
+          duration: duration,
+          moveEventCount: continuous ? 24 : 0,
+          profile: gestureProfile,
+          touchSlopX: cockpitDefaultDragTouchSlop,
+          touchSlopY: cockpitDefaultDragTouchSlop,
+        ),
+        delay: widget.gestureDelay,
+        cancellationToken: gestureToken,
+      );
       try {
-        await _gestureEngine
-            .perform(
-              CockpitGestureAction.drag(
-                target: scrollableRegistryTarget,
-                geometry: scrollGeometry,
-                delta: _scrollDragDelta(
-                  axisDirection: position.axisDirection,
-                  distance: delta,
-                  forward: nextPixels > position.pixels,
-                ),
-                duration: duration,
-                moveEventCount: continuous ? 24 : 0,
-                profile: gestureProfile,
-                touchSlopX: cockpitDefaultDragTouchSlop,
-                touchSlopY: cockpitDefaultDragTouchSlop,
-              ),
-            )
-            .timeout(_scrollStepAnimationTimeout(duration));
+        await gestureFuture;
+        timeoutTimer.cancel();
+        unlinkCancellation?.call();
         if (postScrollEnsureVisible) {
           await Future<void>.microtask(() {});
         }
@@ -1209,12 +1231,30 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
             matchedRegistryTarget: scrollableRegistryTarget != null,
           );
         }
+      } on CockpitExecutionCancelledException {
+        timeoutTimer.cancel();
+        unlinkCancellation?.call();
+        await gestureFuture
+            .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+            .timeout(const Duration(milliseconds: 200), onTimeout: () {});
+        if (cancellationToken?.isCancelled == true && !gestureTimedOut) {
+          rethrow;
+        }
+        // Gesture timeout fell back to cooperative cancel; fall through to
+        // semantics or bounded programmatic adjustment below.
       } on StateError {
         // Fall through to semantics or direct position adjustment.
       } on ArgumentError {
         // Fall through to semantics or direct position adjustment.
       } on TimeoutException {
+        gestureToken.cancel('Scroll gesture timed out.');
+        await gestureFuture
+            .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+            .timeout(const Duration(milliseconds: 200), onTimeout: () {});
         // Fall through to the bounded programmatic adjustment below.
+      } finally {
+        timeoutTimer.cancel();
+        unlinkCancellation?.call();
       }
     }
     if (!preferProgrammatic && semanticScrollAction != null) {
@@ -2335,6 +2375,7 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
 
   List<_CockpitScrollableCandidate> _discoverScrollables(Element rootElement) {
     final candidates = <_CockpitScrollableCandidate>[];
+    final seenStates = Set<ScrollableState>.identity();
     final policy = widget.discoveryPolicy;
 
     // The locator path prefix is threaded down the walk instead of being
@@ -2351,7 +2392,13 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
         _pathSegmentForElement(element),
         parentPath,
       );
-      if (element is StatefulElement && element.state is ScrollableState) {
+      void addCandidate(
+        ScrollableState scrollableState,
+        Element semanticsElement,
+      ) {
+        if (!scrollableState.mounted || !seenStates.add(scrollableState)) {
+          return;
+        }
         final locatorBoundary = _scrollableLocatorBoundary(element);
         final boundaryPath = _pathNodeForBoundary(
           locatorBoundary,
@@ -2360,7 +2407,7 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
         );
         candidates.add(
           _CockpitScrollableCandidate(
-            state: element.state as ScrollableState,
+            state: scrollableState,
             depth: depth,
             keyValue: _scrollableKeyValue(locatorBoundary),
             typeName: _scrollableLocatorTypeName(
@@ -2371,11 +2418,34 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
             path: _locatorPathFromNode(boundaryPath),
             locatorAncestors: _locatorAncestorsFromNode(boundaryPath),
             element: locatorBoundary,
-            semanticsElement: element,
+            semanticsElement: semanticsElement,
           ),
         );
-        if (policy.marksScrollableBoundary(element)) {
-          return;
+      }
+
+      if (element is StatefulElement) {
+        final state = element.state;
+        if (state is ScrollableState) {
+          addCandidate(state, element);
+          if (policy.marksScrollableBoundary(element)) {
+            return;
+          }
+        } else if (state is TwoDimensionalScrollableState) {
+          final vertical = state.verticalScrollable;
+          final horizontal = state.horizontalScrollable;
+          addCandidate(
+            vertical,
+            vertical.context is Element ? vertical.context as Element : element,
+          );
+          addCandidate(
+            horizontal,
+            horizontal.context is Element
+                ? horizontal.context as Element
+                : element,
+          );
+          if (policy.marksScrollableBoundary(element)) {
+            return;
+          }
         }
       }
       if (policy.stopsTraversal(element)) {
@@ -2541,7 +2611,8 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
   }
 
   bool _isSemanticScrollableBoundary(Element element) {
-    if (widget.discoveryPolicy.marksScrollableBoundary(element)) {
+    if (element.widget is TwoDimensionalScrollView ||
+        widget.discoveryPolicy.marksScrollableBoundary(element)) {
       return true;
     }
     final normalizedType = _normalizeTypeName(
@@ -3943,7 +4014,7 @@ final class _PreparedLocator {
 }
 
 final class _CockpitScrollableCandidate {
-  const _CockpitScrollableCandidate({
+  _CockpitScrollableCandidate({
     required this.state,
     required this.depth,
     required this.keyValue,
@@ -3962,12 +4033,25 @@ final class _CockpitScrollableCandidate {
   final List<CockpitSnapshotAncestor> locatorAncestors;
   final Element element;
   final Element semanticsElement;
+  bool _hasTextPreview = false;
+  String? _textPreview;
 
-  String? get textPreview =>
-      cockpitResolveSemanticsTargetInfo(element)?.label ??
-      cockpitResolveSemanticsTargetInfo(element)?.hint ??
-      cockpitResolveSemanticsTargetInfo(semanticsElement)?.label ??
-      cockpitResolveSemanticsTargetInfo(semanticsElement)?.hint;
+  String? get textPreview {
+    if (!_hasTextPreview) {
+      _hasTextPreview = true;
+      final elementInfo = cockpitResolveSemanticsTargetInfo(element);
+      final elementPreview = elementInfo?.label ?? elementInfo?.hint;
+      if (elementPreview != null) {
+        _textPreview = elementPreview;
+      } else {
+        final semanticsInfo = identical(semanticsElement, element)
+            ? elementInfo
+            : cockpitResolveSemanticsTargetInfo(semanticsElement);
+        _textPreview = semanticsInfo?.label ?? semanticsInfo?.hint;
+      }
+    }
+    return _textPreview;
+  }
 
   VoidCallback? semanticScrollActionHandler(SemanticsAction action) {
     return cockpitResolveSemanticsTargetInfo(
@@ -4039,6 +4123,7 @@ final class CockpitTargetNode extends StatefulWidget {
 
 final class _CockpitTargetNodeState extends State<CockpitTargetNode> {
   CockpitTargetRegistry? _registry;
+  String? _registeredId;
   String? _modalRouteName;
   final GlobalKey _diagnosticKey = GlobalKey(debugLabel: 'CockpitTargetNode');
 
@@ -4057,19 +4142,31 @@ final class _CockpitTargetNodeState extends State<CockpitTargetNode> {
 
   @override
   void dispose() {
-    _registry?.unregister(widget.registrationId);
+    _unregisterCurrent();
+    _registry = null;
     super.dispose();
+  }
+
+  void _unregisterCurrent() {
+    final registeredId = _registeredId;
+    if (registeredId != null) {
+      _registry?.unregister(registeredId);
+      _registeredId = null;
+    }
   }
 
   void _registerTarget() {
     final surface = CockpitSurface.maybeOf(context);
     final registry = surface?.registry;
     if (registry == null) {
+      _unregisterCurrent();
+      _registry = null;
       return;
     }
 
-    if (!identical(_registry, registry)) {
-      _registry?.unregister(widget.registrationId);
+    if (!identical(_registry, registry) ||
+        (_registeredId != null && _registeredId != widget.registrationId)) {
+      _unregisterCurrent();
       _registry = registry;
     }
 
@@ -4097,6 +4194,7 @@ final class _CockpitTargetNodeState extends State<CockpitTargetNode> {
         diagnosticNodeProvider: () => _diagnosticKey.currentContext,
       ),
     );
+    _registeredId = widget.registrationId;
   }
 
   @override

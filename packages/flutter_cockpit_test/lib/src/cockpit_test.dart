@@ -1740,7 +1740,7 @@ final class CockpitTester
         'composingBase': ?composingBase,
         'composingExtent': ?composingExtent,
         'requestFocus': requestFocus,
-        'clearExisting': clearExisting,
+        if (clearExisting) 'clearExisting': true,
       },
     );
   }

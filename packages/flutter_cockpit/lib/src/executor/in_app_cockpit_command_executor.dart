@@ -24,6 +24,7 @@ import '../control/cockpit_locator_resolution.dart';
 import '../control/cockpit_screenshot_request.dart';
 import '../errors/cockpit_command_error.dart';
 import '../executor/cockpit_command_executor.dart';
+import '../executor/cockpit_execution_cancellation_token.dart';
 import '../executor/in_app/cockpit_capture_orchestrator.dart';
 import '../executor/in_app/cockpit_command_context.dart';
 import '../executor/in_app/cockpit_command_router.dart';
@@ -58,6 +59,7 @@ const int _defaultAssertSettleTimeoutMs = 1000;
 const Duration _assertPollInterval = Duration(milliseconds: 16);
 const int _routeTargetReadinessProbeLimit = 6;
 const Duration _hardCommandTimeoutGrace = Duration(milliseconds: 250);
+const Duration _cancellationDrainWindow = Duration(milliseconds: 200);
 const Duration _platformClipboardAccessTimeout = Duration(seconds: 5);
 
 enum _TapActivation { auto, direct, semantic, gesture }
@@ -230,6 +232,8 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
   CockpitEnsureVisibleHandler? get _ensureVisibleHandler =>
       _context.ensureVisibleHandler;
   CockpitGestureHandler? get _gestureHandler => _context.gestureHandler;
+  CockpitExecutionCancellationToken? get activeCancellationToken =>
+      _context.cancellationToken;
   CockpitNetworkActivityClearer? get _clearNetworkActivityHandler =>
       _context.clearNetworkActivityHandler;
   CockpitNetworkIdleWaiter? get _waitForNetworkIdleHandler =>
@@ -328,13 +332,22 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
   }
 
   @override
-  Future<CockpitCommandResult> execute(CockpitCommand command) async {
-    return (await executeWithArtifacts(command)).result;
+  Future<CockpitCommandResult> execute(
+    CockpitCommand command, {
+    CockpitExecutionCancellationToken? cancellationToken,
+  }) async {
+    return (await executeWithArtifacts(
+      command,
+      cancellationToken: cancellationToken,
+    )).result;
   }
 
   Future<CockpitCommandExecution> executeWithArtifacts(
-    CockpitCommand command,
-  ) => _commandQueue.run(() => _executeWithArtifacts(command));
+    CockpitCommand command, {
+    CockpitExecutionCancellationToken? cancellationToken,
+  }) => _commandQueue.run(
+    () => _executeWithArtifacts(command, cancellationToken: cancellationToken),
+  );
 
   /// Executes one command after all previously submitted commands have
   /// finished.  Flutter's test binding and several platform-backed gesture
@@ -344,12 +357,34 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
   /// route transition.  Callback-level pump serialization alone is not enough
   /// because target resolution and gesture dispatch also mutate shared state.
   Future<CockpitCommandExecution> _executeWithArtifacts(
-    CockpitCommand command,
-  ) async {
+    CockpitCommand command, {
+    CockpitExecutionCancellationToken? cancellationToken,
+  }) async {
     final stopwatch = Stopwatch()..start();
+    final token = CockpitExecutionCancellationToken();
+    final unlinkExternal = cancellationToken?.addListener(
+      () => token.cancel(cancellationToken.reason),
+    );
+    final previousToken = _context.cancellationToken;
+    Timer? timeoutTimer;
+    void Function()? unlinkRace;
+    var timedOut = false;
 
     try {
+      if (token.isCancelled) {
+        return _cancelledExecution(
+          command: command,
+          durationMs: stopwatch.elapsedMilliseconds,
+          reason: token.reason,
+        );
+      }
+
       final commandTimeout = _hardCommandTimeout(command);
+      final enforcedTimeout = commandTimeout == null
+          ? null
+          : commandTimeout + _hardCommandTimeoutGrace;
+      _context.cancellationToken = token;
+
       // Commands the target never advertised must answer with the structured
       // unsupported-capability error hosts preflight on, never a raw
       // UnsupportedError that the transport would surface as a 500.
@@ -365,25 +400,98 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
           ),
         );
       }
-      if (commandTimeout == null) {
+      if (enforcedTimeout == null && cancellationToken == null) {
         return await execution;
       }
-      // The grace lets in-command wait/assert loops that poll up to the same
-      // budget finish first, so their detailed diagnostics win over the
-      // generic hard-timeout failure.
-      final enforcedTimeout = commandTimeout + _hardCommandTimeoutGrace;
-      return await execution.timeout(
-        enforcedTimeout,
-        onTimeout: () => _commandTimeoutExecution(
+
+      if (enforcedTimeout != null && commandTimeout != null) {
+        // The grace lets in-command wait/assert loops that poll up to the same
+        // budget finish first, so their detailed diagnostics win over the
+        // generic hard-timeout failure.
+        timeoutTimer = Timer(enforcedTimeout, () {
+          timedOut = true;
+          token.cancel(
+            'Command ${command.commandId} exceeded its '
+            '${commandTimeout.inMilliseconds}ms timeout.',
+          );
+        });
+      }
+
+      final finished = Completer<CockpitCommandExecution?>();
+      unlinkRace = token.addListener(() {
+        if (!finished.isCompleted) {
+          finished.complete(null);
+        }
+      });
+      execution.then(
+        (result) {
+          if (!finished.isCompleted) {
+            finished.complete(result);
+          }
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!finished.isCompleted) {
+            finished.completeError(error, stackTrace);
+          }
+        },
+      );
+
+      final outcome = await finished.future;
+      unlinkRace();
+      unlinkRace = null;
+      timeoutTimer?.cancel();
+      if (outcome != null && !token.isCancelled) {
+        return outcome;
+      }
+
+      // Wait briefly for cooperative cleanup (e.g. PointerCancelEvent
+      // dispatch) before releasing the queue to the next command.
+      await execution
+          .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+          .timeout(_cancellationDrainWindow, onTimeout: () {});
+      if (timedOut && commandTimeout != null && enforcedTimeout != null) {
+        return _commandTimeoutExecution(
           command: command,
           durationMs: stopwatch.elapsedMilliseconds,
           timeoutMs: commandTimeout.inMilliseconds,
           enforcedTimeoutMs: enforcedTimeout.inMilliseconds,
-        ),
+        );
+      }
+      return _cancelledExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        reason: token.reason,
       );
     } finally {
+      timeoutTimer?.cancel();
+      unlinkRace?.call();
+      unlinkExternal?.call();
+      if (identical(_context.cancellationToken, token)) {
+        _context.cancellationToken = previousToken;
+      }
       stopwatch.stop();
     }
+  }
+
+  CockpitCommandExecution _cancelledExecution({
+    required CockpitCommand command,
+    required int durationMs,
+    String? reason,
+  }) {
+    return _failureExecution(
+      command: command,
+      durationMs: durationMs,
+      error: CockpitCommandError(
+        code: 'cancelled',
+        message: reason == null || reason.isEmpty
+            ? 'Command ${command.commandId} was cancelled.'
+            : reason,
+        details: <String, Object?>{
+          'commandId': command.commandId,
+          'commandType': command.commandType.name,
+        },
+      ),
+    );
   }
 
   Duration? _hardCommandTimeout(CockpitCommand command) {
@@ -1889,9 +1997,11 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       );
     }
 
+    final activeToken = _context.cancellationToken;
     Future<CockpitScrollStepResult> runScrollAttempt(
       bool currentReverse,
     ) async {
+      activeToken?.throwIfCancelled();
       if (_context.scrollStepProbesTarget) {
         return scrollStepHandler(
           reverse: currentReverse,
@@ -1918,6 +2028,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
         segmentIndex < segmentCount;
         segmentIndex += 1
       ) {
+        activeToken?.throwIfCancelled();
         final segment = await scrollStepHandler(
           reverse: currentReverse,
           viewportFraction: segmentFraction,
@@ -2013,6 +2124,13 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
         }
 
         for (var attempt = 0; attempt < maxScrolls; attempt += 1) {
+          if (activeToken?.isCancelled == true) {
+            return _cancelledExecution(
+              command: command,
+              durationMs: stopwatch.elapsedMilliseconds,
+              reason: activeToken?.reason,
+            );
+          }
           scrollAttempts += 1;
           final handlerStopwatch = Stopwatch()..start();
           final scrollStep = await runScrollAttempt(currentReverse);
@@ -2688,27 +2806,32 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     if (requested == null) {
       nextText = '';
       selectionOffset = 0;
-    } else if (current != null && current.selection.isValid) {
+    } else if (current != null &&
+        current.selection.isValid &&
+        !current.selection.isCollapsed) {
       final selection = current.selection;
-      if (!selection.isCollapsed) {
-        nextText = current.text.replaceRange(
-          selection.start,
-          selection.end,
-          '',
-        );
-        selectionOffset = selection.start;
-      } else {
-        final end = selection.extentOffset.clamp(0, current.text.length);
-        final start = (end - requested).clamp(0, end);
-        nextText = current.text.replaceRange(start, end, '');
-        selectionOffset = start;
-      }
+      nextText = current.text.replaceRange(selection.start, selection.end, '');
+      selectionOffset = selection.start;
     } else {
       final currentText = current?.text ?? target.text ?? '';
-      final end = currentText.length;
-      final start = (end - requested).clamp(0, end);
-      nextText = currentText.replaceRange(start, end, '');
-      selectionOffset = start;
+      final end =
+          (current != null && current.selection.isValid
+                  ? current.selection.extentOffset
+                  : currentText.length)
+              .clamp(0, currentText.length);
+      if (requested <= 0) {
+        nextText = currentText;
+        selectionOffset = end;
+      } else {
+        final prefixChars = currentText.substring(0, end).characters;
+        final keptCount = (prefixChars.length - requested).clamp(
+          0,
+          prefixChars.length,
+        );
+        final keptPrefix = prefixChars.take(keptCount).string;
+        nextText = '$keptPrefix${currentText.substring(end)}';
+        selectionOffset = keptPrefix.length;
+      }
     }
     return _executeResolvedTextMutation(
       command: command,
@@ -2742,8 +2865,19 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       );
     }
     final target = resolution.target!;
-    final text =
-        _editableTextState(target)?.widget.controller.text ?? target.text;
+    final editable = _editableTextState(target);
+    if (editable?.widget.obscureText == true ||
+        target.control?.obscured == true) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        locatorResolution: resolution.locatorResolution,
+        error: CockpitCommandError.assertionFailed(
+          message: 'Cannot copy plaintext from an obscured text input.',
+        ),
+      );
+    }
+    final text = editable?.widget.controller.text ?? target.text;
     if (text == null) {
       return _failureExecution(
         command: command,
@@ -2815,23 +2949,22 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
 
     final cachedClipboardText = _inAppClipboardText;
     String clipboardText;
-    if (cachedClipboardText != null) {
-      clipboardText = cachedClipboardText;
-    } else if (kIsWeb) {
+    if (kIsWeb) {
       // Browser clipboard APIs require transient user activation, which a
       // remote semantic command cannot provide deterministically.
-      clipboardText = '';
+      clipboardText = cachedClipboardText ?? '';
     } else {
       final clipboardTimeout = _platformClipboardTimeout(command, stopwatch);
       try {
         if (clipboardTimeout <= Duration.zero) {
           throw TimeoutException('The command deadline has elapsed.');
         }
-        clipboardText =
-            (await Clipboard.getData(
-              Clipboard.kTextPlain,
-            ).timeout(clipboardTimeout))?.text ??
-            '';
+        final platformText = (await Clipboard.getData(
+          Clipboard.kTextPlain,
+        ).timeout(clipboardTimeout))?.text;
+        clipboardText = platformText != null && platformText.isNotEmpty
+            ? platformText
+            : cachedClipboardText ?? '';
       } on TimeoutException {
         return _failureExecution(
           command: command,
@@ -2849,15 +2982,19 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
           ),
         );
       } on Object catch (error) {
-        return _failureExecution(
-          command: command,
-          durationMs: stopwatch.elapsedMilliseconds,
-          locatorResolution: resolution.locatorResolution,
-          error: CockpitCommandError(
-            code: 'clipboardFailed',
-            message: 'Could not read the platform clipboard: $error',
-          ),
-        );
+        if (cachedClipboardText != null) {
+          clipboardText = cachedClipboardText;
+        } else {
+          return _failureExecution(
+            command: command,
+            durationMs: stopwatch.elapsedMilliseconds,
+            locatorResolution: resolution.locatorResolution,
+            error: CockpitCommandError(
+              code: 'clipboardFailed',
+              message: 'Could not read the platform clipboard: $error',
+            ),
+          );
+        }
       }
     }
     final target = resolution.target!;
@@ -3464,6 +3601,13 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
             request.logicalKey != LogicalKeyboardKey.numpadEnter)) {
       return null;
     }
+    final hardwareKeyboard = HardwareKeyboard.instance;
+    if (hardwareKeyboard.isShiftPressed ||
+        hardwareKeyboard.isControlPressed ||
+        hardwareKeyboard.isMetaPressed ||
+        hardwareKeyboard.isAltPressed) {
+      return null;
+    }
     if (!cockpitBuildFocusSnapshot().isTextInputFocus) {
       return null;
     }
@@ -3895,8 +4039,16 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       );
     }
     final minVisibleTargets = _minVisibleTargetsForWait(command);
+    final activeToken = _context.cancellationToken;
 
     while (stopwatch.elapsedMilliseconds <= timeoutMs) {
+      if (activeToken?.isCancelled == true) {
+        return _cancelledExecution(
+          command: command,
+          durationMs: stopwatch.elapsedMilliseconds,
+          reason: activeToken?.reason,
+        );
+      }
       final snapshot = _liveSnapshot();
       final routeName = _expectedRouteName(command);
       if (routeName != null &&
@@ -5519,7 +5671,15 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     CockpitCommandType type,
   ) async {
     bool dispatchKeyEvent(KeyEvent event) {
-      final hardwareHandled = HardwareKeyboard.instance.handleKeyEvent(event);
+      final pressed = HardwareKeyboard.instance.physicalKeysPressed;
+      final canDispatchToHardware = switch (event) {
+        KeyDownEvent() => !pressed.contains(event.physicalKey),
+        KeyUpEvent() => pressed.contains(event.physicalKey),
+        _ => true,
+      };
+      final hardwareHandled =
+          canDispatchToHardware &&
+          HardwareKeyboard.instance.handleKeyEvent(event);
       final focusHandled =
           ServicesBinding.instance.keyEventManager.keyMessageHandler?.call(
             KeyMessage(<KeyEvent>[event], null),
@@ -5529,7 +5689,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     }
 
     final physicalKey =
-        request.physicalKey ?? PhysicalKeyboardKey(request.logicalKey.keyId);
+        request.physicalKey ?? _physicalKeyFor(request.logicalKey);
     final keyEvent = switch (type) {
       CockpitCommandType.sendKeyEvent ||
       CockpitCommandType.sendKeyDownEvent => KeyDownEvent(
@@ -5567,9 +5727,119 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     return handled || releaseHandled;
   }
 
+  static const PhysicalKeyboardKey _unmappedPhysicalKey = PhysicalKeyboardKey(
+    0x00070000,
+  );
+
+  static final Map<LogicalKeyboardKey, PhysicalKeyboardKey>
+  _logicalToPhysicalKeys = <LogicalKeyboardKey, PhysicalKeyboardKey>{
+    LogicalKeyboardKey.keyA: PhysicalKeyboardKey.keyA,
+    LogicalKeyboardKey.keyB: PhysicalKeyboardKey.keyB,
+    LogicalKeyboardKey.keyC: PhysicalKeyboardKey.keyC,
+    LogicalKeyboardKey.keyD: PhysicalKeyboardKey.keyD,
+    LogicalKeyboardKey.keyE: PhysicalKeyboardKey.keyE,
+    LogicalKeyboardKey.keyF: PhysicalKeyboardKey.keyF,
+    LogicalKeyboardKey.keyG: PhysicalKeyboardKey.keyG,
+    LogicalKeyboardKey.keyH: PhysicalKeyboardKey.keyH,
+    LogicalKeyboardKey.keyI: PhysicalKeyboardKey.keyI,
+    LogicalKeyboardKey.keyJ: PhysicalKeyboardKey.keyJ,
+    LogicalKeyboardKey.keyK: PhysicalKeyboardKey.keyK,
+    LogicalKeyboardKey.keyL: PhysicalKeyboardKey.keyL,
+    LogicalKeyboardKey.keyM: PhysicalKeyboardKey.keyM,
+    LogicalKeyboardKey.keyN: PhysicalKeyboardKey.keyN,
+    LogicalKeyboardKey.keyO: PhysicalKeyboardKey.keyO,
+    LogicalKeyboardKey.keyP: PhysicalKeyboardKey.keyP,
+    LogicalKeyboardKey.keyQ: PhysicalKeyboardKey.keyQ,
+    LogicalKeyboardKey.keyR: PhysicalKeyboardKey.keyR,
+    LogicalKeyboardKey.keyS: PhysicalKeyboardKey.keyS,
+    LogicalKeyboardKey.keyT: PhysicalKeyboardKey.keyT,
+    LogicalKeyboardKey.keyU: PhysicalKeyboardKey.keyU,
+    LogicalKeyboardKey.keyV: PhysicalKeyboardKey.keyV,
+    LogicalKeyboardKey.keyW: PhysicalKeyboardKey.keyW,
+    LogicalKeyboardKey.keyX: PhysicalKeyboardKey.keyX,
+    LogicalKeyboardKey.keyY: PhysicalKeyboardKey.keyY,
+    LogicalKeyboardKey.keyZ: PhysicalKeyboardKey.keyZ,
+    LogicalKeyboardKey.digit0: PhysicalKeyboardKey.digit0,
+    LogicalKeyboardKey.digit1: PhysicalKeyboardKey.digit1,
+    LogicalKeyboardKey.digit2: PhysicalKeyboardKey.digit2,
+    LogicalKeyboardKey.digit3: PhysicalKeyboardKey.digit3,
+    LogicalKeyboardKey.digit4: PhysicalKeyboardKey.digit4,
+    LogicalKeyboardKey.digit5: PhysicalKeyboardKey.digit5,
+    LogicalKeyboardKey.digit6: PhysicalKeyboardKey.digit6,
+    LogicalKeyboardKey.digit7: PhysicalKeyboardKey.digit7,
+    LogicalKeyboardKey.digit8: PhysicalKeyboardKey.digit8,
+    LogicalKeyboardKey.digit9: PhysicalKeyboardKey.digit9,
+    LogicalKeyboardKey.enter: PhysicalKeyboardKey.enter,
+    LogicalKeyboardKey.numpadEnter: PhysicalKeyboardKey.numpadEnter,
+    LogicalKeyboardKey.escape: PhysicalKeyboardKey.escape,
+    LogicalKeyboardKey.backspace: PhysicalKeyboardKey.backspace,
+    LogicalKeyboardKey.tab: PhysicalKeyboardKey.tab,
+    LogicalKeyboardKey.space: PhysicalKeyboardKey.space,
+    LogicalKeyboardKey.delete: PhysicalKeyboardKey.delete,
+    LogicalKeyboardKey.insert: PhysicalKeyboardKey.insert,
+    LogicalKeyboardKey.home: PhysicalKeyboardKey.home,
+    LogicalKeyboardKey.end: PhysicalKeyboardKey.end,
+    LogicalKeyboardKey.pageUp: PhysicalKeyboardKey.pageUp,
+    LogicalKeyboardKey.pageDown: PhysicalKeyboardKey.pageDown,
+    LogicalKeyboardKey.arrowLeft: PhysicalKeyboardKey.arrowLeft,
+    LogicalKeyboardKey.arrowRight: PhysicalKeyboardKey.arrowRight,
+    LogicalKeyboardKey.arrowUp: PhysicalKeyboardKey.arrowUp,
+    LogicalKeyboardKey.arrowDown: PhysicalKeyboardKey.arrowDown,
+    LogicalKeyboardKey.capsLock: PhysicalKeyboardKey.capsLock,
+    LogicalKeyboardKey.shift: PhysicalKeyboardKey.shiftLeft,
+    LogicalKeyboardKey.shiftLeft: PhysicalKeyboardKey.shiftLeft,
+    LogicalKeyboardKey.shiftRight: PhysicalKeyboardKey.shiftRight,
+    LogicalKeyboardKey.control: PhysicalKeyboardKey.controlLeft,
+    LogicalKeyboardKey.controlLeft: PhysicalKeyboardKey.controlLeft,
+    LogicalKeyboardKey.controlRight: PhysicalKeyboardKey.controlRight,
+    LogicalKeyboardKey.alt: PhysicalKeyboardKey.altLeft,
+    LogicalKeyboardKey.altLeft: PhysicalKeyboardKey.altLeft,
+    LogicalKeyboardKey.altRight: PhysicalKeyboardKey.altRight,
+    LogicalKeyboardKey.meta: PhysicalKeyboardKey.metaLeft,
+    LogicalKeyboardKey.metaLeft: PhysicalKeyboardKey.metaLeft,
+    LogicalKeyboardKey.metaRight: PhysicalKeyboardKey.metaRight,
+    LogicalKeyboardKey.f1: PhysicalKeyboardKey.f1,
+    LogicalKeyboardKey.f2: PhysicalKeyboardKey.f2,
+    LogicalKeyboardKey.f3: PhysicalKeyboardKey.f3,
+    LogicalKeyboardKey.f4: PhysicalKeyboardKey.f4,
+    LogicalKeyboardKey.f5: PhysicalKeyboardKey.f5,
+    LogicalKeyboardKey.f6: PhysicalKeyboardKey.f6,
+    LogicalKeyboardKey.f7: PhysicalKeyboardKey.f7,
+    LogicalKeyboardKey.f8: PhysicalKeyboardKey.f8,
+    LogicalKeyboardKey.f9: PhysicalKeyboardKey.f9,
+    LogicalKeyboardKey.f10: PhysicalKeyboardKey.f10,
+    LogicalKeyboardKey.f11: PhysicalKeyboardKey.f11,
+    LogicalKeyboardKey.f12: PhysicalKeyboardKey.f12,
+    LogicalKeyboardKey.minus: PhysicalKeyboardKey.minus,
+    LogicalKeyboardKey.equal: PhysicalKeyboardKey.equal,
+    LogicalKeyboardKey.bracketLeft: PhysicalKeyboardKey.bracketLeft,
+    LogicalKeyboardKey.bracketRight: PhysicalKeyboardKey.bracketRight,
+    LogicalKeyboardKey.backslash: PhysicalKeyboardKey.backslash,
+    LogicalKeyboardKey.semicolon: PhysicalKeyboardKey.semicolon,
+    LogicalKeyboardKey.quote: PhysicalKeyboardKey.quote,
+    LogicalKeyboardKey.backquote: PhysicalKeyboardKey.backquote,
+    LogicalKeyboardKey.comma: PhysicalKeyboardKey.comma,
+    LogicalKeyboardKey.period: PhysicalKeyboardKey.period,
+    LogicalKeyboardKey.slash: PhysicalKeyboardKey.slash,
+  };
+
+  static PhysicalKeyboardKey _physicalKeyFor(LogicalKeyboardKey logicalKey) {
+    return _logicalToPhysicalKeys[logicalKey] ?? _unmappedPhysicalKey;
+  }
+
   static String? _fallbackCharacterFor(LogicalKeyboardKey logicalKey) {
+    if (logicalKey == LogicalKeyboardKey.space) {
+      return ' ';
+    }
     final label = logicalKey.keyLabel;
-    return label.isEmpty ? null : label;
+    if (label.isEmpty || label.runes.length != 1) {
+      return null;
+    }
+    final rune = label.runes.first;
+    if (rune < 0x20 || (rune >= 0x7F && rune <= 0x9F)) {
+      return null;
+    }
+    return label;
   }
 
   Future<void> _stabilizeAfterAction(
@@ -6621,7 +6891,11 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       command.parameters['inputAction'],
     );
     final requestFocus = _boolParameter(command, 'requestFocus') ?? true;
-    final clearExisting = _boolParameter(command, 'clearExisting') ?? false;
+    final clearExisting =
+        _boolParameter(command, 'clearExisting') ??
+        (stringText != null &&
+            (command.commandType == CockpitCommandType.enterText ||
+                command.commandType == CockpitCommandType.setTextEditingValue));
 
     if (stringText == null &&
         selectionBase == null &&
@@ -7340,8 +7614,10 @@ Map<String, Object?> _normalizeAppState(Map<String, Object?> value) {
 final class _AppStateBudget {
   int remaining = _appStateMaxChars;
 
-  void spend(String text) {
-    remaining -= text.length;
+  void spend(String text) => spendLength(text.length);
+
+  void spendLength(int length) {
+    remaining -= length;
     if (remaining < 0) {
       throw const FormatException(
         'App state exceeds the $_appStateMaxChars-character report budget; '
@@ -7362,18 +7638,36 @@ Object? _redactAppStateValue(
       'App state nests deeper than $_appStateMaxDepth levels.',
     );
   }
-  if (value == null || value is bool || value is num) return value;
+  if (value == null) {
+    budget.spendLength(4);
+    return null;
+  }
+  if (value is bool) {
+    budget.spendLength(value ? 4 : 5);
+    return value;
+  }
+  if (value is num) {
+    final text = '$value';
+    budget.spend(text);
+    if (value is double && !value.isFinite) {
+      return text;
+    }
+    return value;
+  }
   if (value is String) {
     final redacted = redactor.text(value);
     budget.spend(redacted);
     return redacted;
   }
   if (value is Map) {
+    budget.spendLength(2);
     final result = <String, Object?>{};
     for (final entry in value.entries) {
       final key = redactor.text('${entry.key}');
       budget.spend(key);
+      budget.spendLength(2);
       if (redactor.isSensitiveName('${entry.key}')) {
+        budget.spend(CockpitNetworkRedactor.masked);
         result[key] = CockpitNetworkRedactor.masked;
         continue;
       }
@@ -7387,10 +7681,13 @@ Object? _redactAppStateValue(
     return result;
   }
   if (value is Iterable) {
-    return <Object?>[
-      for (final item in value)
-        _redactAppStateValue(item, redactor, budget, depth + 1),
-    ];
+    budget.spendLength(2);
+    final result = <Object?>[];
+    for (final item in value) {
+      budget.spendLength(1);
+      result.add(_redactAppStateValue(item, redactor, budget, depth + 1));
+    }
+    return result;
   }
   final text = redactor.text('$value');
   budget.spend(text);

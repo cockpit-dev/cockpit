@@ -825,4 +825,224 @@ void main() {
 
     expect(resolution.error?.code, CockpitCommandError.ambiguousTargetCode);
   });
+
+  group('single-signal failure diagnostics', () {
+    test(
+      'returns top-5 nearest fuzzy candidates with testId, text, and role',
+      () {
+        var discoveryCalls = 0;
+        final registry = CockpitTargetRegistry(routeName: '/checkout')
+          ..discoveredTargetsProvider = () {
+            discoveryCalls += 1;
+            return const <CockpitTarget>[
+              CockpitTarget(
+                registrationId: 'c1',
+                cockpitId: 'submit-order-btn',
+                text: 'Submit order',
+                typeName: 'FilledButton',
+                routeName: '/checkout',
+              ),
+              CockpitTarget(
+                registrationId: 'c2',
+                cockpitId: 'submit-draft-btn',
+                text: 'Submit draft',
+                typeName: 'OutlinedButton',
+                routeName: '/checkout',
+              ),
+              CockpitTarget(
+                registrationId: 'c3',
+                keyValue: 'order-summary',
+                text: 'Order summary',
+                typeName: 'Text',
+                routeName: '/checkout',
+              ),
+              CockpitTarget(
+                registrationId: 'c4',
+                semanticId: 'submit-later',
+                text: 'Submit later',
+                typeName: 'TextButton',
+                routeName: '/checkout',
+              ),
+              CockpitTarget(
+                registrationId: 'c5',
+                text: 'Confirm order',
+                typeName: 'ElevatedButton',
+                routeName: '/checkout',
+              ),
+              CockpitTarget(
+                registrationId: 'c6',
+                text: 'Submit payment',
+                typeName: 'FilledButton',
+                routeName: '/checkout',
+              ),
+              CockpitTarget(
+                registrationId: 'unrelated',
+                text: 'Help center',
+                typeName: 'IconButton',
+                routeName: '/checkout',
+              ),
+            ];
+          };
+
+        final resolution = registry.resolve(
+          const CockpitLocator(text: 'Submt order'),
+        );
+
+        expect(resolution.isSuccess, isFalse);
+        expect(resolution.error?.code, CockpitCommandError.targetNotFoundCode);
+        expect(discoveryCalls, 1);
+        final details = resolution.error!.details;
+        expect(details['signalMatches'], isNotEmpty);
+        final nearest = (details['nearestCandidates']! as List<Object?>)
+            .cast<Map<Object?, Object?>>()
+            .map((entry) => Map<String, Object?>.from(entry))
+            .toList(growable: false);
+        expect(nearest, hasLength(5));
+        expect(nearest.first['text'], 'Submit order');
+        expect(nearest.first['testId'], 'submit-order-btn');
+        expect(nearest.first['role'], 'FilledButton');
+        expect(nearest.first['score'], isA<double>());
+        expect(
+          nearest.map((entry) => entry['text']),
+          isNot(contains('Help center')),
+        );
+      },
+    );
+
+    test('reports nearest candidates for missing key and tooltip signals', () {
+      final registry = CockpitTargetRegistry(routeName: '/settings')
+        ..register(
+          const CockpitTarget(
+            registrationId: 'save-btn',
+            keyValue: 'settings-save-button',
+            tooltip: 'Save preferences',
+            typeName: 'IconButton',
+            routeName: '/settings',
+          ),
+        );
+
+      final keyMiss = registry.resolve(
+        const CockpitLocator(key: 'settings-sav-button'),
+      );
+      expect(keyMiss.isSuccess, isFalse);
+      final keyNearest = (keyMiss.error!.details['nearestCandidates']! as List)
+          .cast<Map<String, Object?>>();
+      expect(keyNearest.single['testId'], 'settings-save-button');
+      expect(keyNearest.single['role'], 'IconButton');
+
+      final tooltipMiss = registry.resolve(
+        const CockpitLocator(tooltip: 'Save preference'),
+      );
+      expect(tooltipMiss.isSuccess, isFalse);
+      final tooltipNearest =
+          (tooltipMiss.error!.details['nearestCandidates']! as List)
+              .cast<Map<String, Object?>>();
+      expect(tooltipNearest.single['tooltip'], 'Save preferences');
+    });
+
+    test(
+      'reports matchedOffscreen and scrollUntilVisible hint when target is outside viewport',
+      () {
+        final registry = CockpitTargetRegistry(routeName: '/list')
+          ..register(
+            const CockpitTarget(
+              registrationId: 'footer-item',
+              keyValue: 'footer-row',
+              text: 'Load more items',
+              typeName: 'ListTile',
+              routeName: '/list',
+              isVisible: false,
+            ),
+          );
+
+        final resolution = registry.resolve(
+          const CockpitLocator(text: 'Load more items'),
+        );
+
+        expect(resolution.isSuccess, isFalse);
+        final details = resolution.error!.details;
+        expect(details['matchedOffscreen'], isTrue);
+        expect(details['offscreenHint'], contains('scrollUntilVisible'));
+        final offscreenCandidates = (details['offscreenCandidates']! as List)
+            .cast<Map<String, Object?>>();
+        expect(offscreenCandidates.single['key'], 'footer-row');
+        expect(details.containsKey('coveredByOverlay'), isFalse);
+      },
+    );
+
+    test(
+      'reports coveredByOverlay hint for a matching target behind a modal route',
+      () {
+        final registry = CockpitTargetRegistry(routeName: '/confirm-dialog')
+          ..register(
+            const CockpitTarget(
+              registrationId: 'dialog-cancel',
+              text: 'Cancel',
+              typeName: 'TextButton',
+              routeName: '/confirm-dialog',
+            ),
+          )
+          ..discoveredTargetsProvider = () => const <CockpitTarget>[
+            CockpitTarget(
+              registrationId: 'home-checkout',
+              cockpitId: 'checkout_cta',
+              text: 'Checkout',
+              typeName: 'FilledButton',
+              routeName: '/home',
+              isVisible: false,
+              coveredByOverlay: true,
+            ),
+          ];
+
+        final resolution = registry.resolve(
+          const CockpitLocator(text: 'Checkout'),
+        );
+
+        expect(resolution.isSuccess, isFalse);
+        final details = resolution.error!.details;
+        expect(details['coveredByOverlay'], isTrue);
+        expect(details['overlayHint'], isA<String>());
+        final coveredCandidates = (details['coveredCandidates']! as List)
+            .cast<Map<String, Object?>>();
+        expect(coveredCandidates.single['cockpitId'], 'checkout_cta');
+        expect(details.containsKey('matchedOffscreen'), isFalse);
+      },
+    );
+
+    test(
+      'resolveRegistered reports offscreen hints without invoking discovery',
+      () {
+        var discoveryCalls = 0;
+        final registry = CockpitTargetRegistry(routeName: '/list')
+          ..discoveredTargetsProvider = () {
+            discoveryCalls += 1;
+            return const <CockpitTarget>[
+              CockpitTarget(
+                registrationId: 'discovered-hidden',
+                text: 'Hidden item',
+                routeName: '/list',
+                isVisible: false,
+              ),
+            ];
+          }
+          ..register(
+            const CockpitTarget(
+              registrationId: 'explicit-hidden',
+              keyValue: 'explicit-hidden',
+              text: 'Explicit hidden',
+              routeName: '/list',
+              isVisible: false,
+            ),
+          );
+
+        final resolution = registry.resolveRegistered(
+          const CockpitLocator(key: 'explicit-hidden'),
+        );
+
+        expect(resolution.isSuccess, isFalse);
+        expect(resolution.error!.details['matchedOffscreen'], isTrue);
+        expect(discoveryCalls, 0);
+      },
+    );
+  });
 }

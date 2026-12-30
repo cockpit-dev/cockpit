@@ -1037,6 +1037,97 @@ void main() {
 
       expect(recorder.steps, isEmpty);
     });
+
+    testWidgets(
+      'redacts obscured text and removes secret text locator candidates',
+      (tester) async {
+        final controller = TextEditingController();
+        addTearDown(controller.dispose);
+        final recorder = await pumpRecordingApp(
+          tester,
+          child: _homeApp(
+            body: TextField(
+              key: const ValueKey<String>('password-input'),
+              controller: controller,
+              obscureText: true,
+            ),
+          ),
+        );
+
+        recorder.start();
+        await tester.enterText(find.byType(TextField), 'hunter2!');
+        await tester.pumpAndSettle();
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pumpAndSettle();
+
+        final textStep = recorder.steps.singleWhere(
+          (step) => step.kind == CockpitInteractionStepKind.text,
+        );
+        expect(textStep.resolvedValue, CockpitNetworkRedactor.masked);
+        expect(
+          textStep.locatorCandidates.any(
+            (candidate) => candidate.selector.contains('hunter2!'),
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    testWidgets('records clearing a non-empty field to empty string', (
+      tester,
+    ) async {
+      final controller = TextEditingController(text: 'existing');
+      addTearDown(controller.dispose);
+      final recorder = await pumpRecordingApp(
+        tester,
+        child: _homeApp(
+          body: TextField(
+            key: const ValueKey<String>('clearable-input'),
+            controller: controller,
+          ),
+        ),
+      );
+
+      recorder.start();
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pumpAndSettle();
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+
+      final textStep = recorder.steps.singleWhere(
+        (step) => step.kind == CockpitInteractionStepKind.text,
+      );
+      expect(textStep.resolvedValue, '');
+    });
+
+    testWidgets(
+      'flushes edited text when submit unmounts the field and disposes its controller',
+      (tester) async {
+        final recorder = await pumpRecordingApp(
+          tester,
+          child: _homeApp(body: const _SubmitUnmountsFieldHarness()),
+        );
+
+        recorder.start();
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('submit-input')),
+          'submitted-secret',
+        );
+        await tester.pumpAndSettle();
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+
+        final textStep = recorder.steps.singleWhere(
+          (step) => step.kind == CockpitInteractionStepKind.text,
+        );
+        expect(textStep.resolvedValue, CockpitNetworkRedactor.masked);
+        expect(textStep.locatorCandidates, isNotEmpty);
+        expect(
+          textStep.locatorCandidates.first.selector,
+          CockpitSelector.format(const CockpitLocator(key: 'submit-input')),
+        );
+      },
+    );
   });
 
   group('route capture', () {
@@ -1344,4 +1435,37 @@ void main() {
       );
     });
   });
+}
+
+final class _SubmitUnmountsFieldHarness extends StatefulWidget {
+  const _SubmitUnmountsFieldHarness();
+
+  @override
+  State<_SubmitUnmountsFieldHarness> createState() =>
+      _SubmitUnmountsFieldHarnessState();
+}
+
+final class _SubmitUnmountsFieldHarnessState
+    extends State<_SubmitUnmountsFieldHarness> {
+  final TextEditingController _controller = TextEditingController();
+  bool _submitted = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_submitted) {
+      return const Text('Done');
+    }
+    return TextField(
+      key: const ValueKey<String>('submit-input'),
+      controller: _controller,
+      obscureText: true,
+      onSubmitted: (_) => setState(() => _submitted = true),
+    );
+  }
 }

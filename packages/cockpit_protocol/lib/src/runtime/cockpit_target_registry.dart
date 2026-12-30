@@ -22,6 +22,9 @@ final RegExp _nonAlphanumericPattern = RegExp(r'[^a-z0-9]+');
 final RegExp _pathCanonicalSeparators = RegExp(r'[>\[\]():\s]+');
 final RegExp _pathSlashRuns = RegExp(r'/+');
 final RegExp _digitsOnlyPattern = RegExp(r'^\d+$');
+const int _nearestCandidateLimit = 5;
+const double _nearestCandidateMinScore = 0.35;
+const int _maxFuzzyCandidateLength = 128;
 
 final class CockpitTargetResolutionResult {
   const CockpitTargetResolutionResult._({
@@ -208,6 +211,10 @@ final class CockpitTargetRegistry {
       return _resolveTargets(
         locator,
         targets: visibleTargets,
+        fallbackDiagnosticTargets: () => <CockpitTarget>[
+          ..._targets.values,
+          ..._discoveredTargets(),
+        ],
         requiredCommand: requiredCommand,
       );
     });
@@ -224,6 +231,7 @@ final class CockpitTargetRegistry {
     return _resolveTargets(
       locator,
       targets: _explicitVisibleTargets(),
+      fallbackDiagnosticTargets: () => _targets.values,
       requiredCommand: requiredCommand,
     );
   }
@@ -231,6 +239,7 @@ final class CockpitTargetRegistry {
   CockpitTargetResolutionResult _resolveTargets(
     CockpitLocator locator, {
     required List<CockpitTarget> targets,
+    required Iterable<CockpitTarget> Function() fallbackDiagnosticTargets,
     CockpitCommandType? requiredCommand,
   }) {
     for (final candidate in _flatten(locator)) {
@@ -345,29 +354,27 @@ final class CockpitTargetRegistry {
         message: 'No visible target matched the requested locator chain.',
         details: <String, Object?>{
           'requestedLocator': locator.toJson(),
-          ..._locatorFailureDetails(locator, targets),
+          ..._locatorFailureDetails(
+            locator,
+            targets,
+            allCandidates: fallbackDiagnosticTargets().toList(growable: false),
+          ),
         },
       ),
     );
   }
 
-  /// Explains a compound miss without expanding the full mounted tree.
+  /// Explains a locator miss without expanding the full mounted tree.
   ///
-  /// A common Flutter shape puts the label on a descendant Text while the
-  /// public widget type belongs to an ancestor (Tab, custom button, or a
-  /// gesture wrapper). The selector probe can still reach that Text element,
-  /// but an all-signals-on-one-target lookup cannot. Returning per-signal
-  /// counts and a bounded structural hint lets the caller correct the
-  /// selector immediately instead of waiting through another blind timeout.
+  /// Reports per-signal matches, descendant-text selector hints for compound
+  /// misses, nearest fuzzy candidates, offscreen matches that need scrolling,
+  /// and matches hidden behind an overlay or modal route.
   Map<String, Object?> _locatorFailureDetails(
     CockpitLocator locator,
-    List<CockpitTarget> targets,
-  ) {
+    List<CockpitTarget> targets, {
+    required List<CockpitTarget> allCandidates,
+  }) {
     final signals = locator.signals.toList(growable: false);
-    if (signals.length < 2 && locator.ancestor == null) {
-      return const <String, Object?>{};
-    }
-
     final signalMatches = <Map<String, Object?>>[];
     for (final signal in signals) {
       final matches = targets
@@ -388,6 +395,25 @@ final class CockpitTargetRegistry {
           'candidates': _targetHintsFor(matches, limit: 4),
       });
     }
+
+    final coveredMatches = <CockpitTarget>[];
+    final offscreenMatches = <CockpitTarget>[];
+    final seenDiagnosticIds = <String>{};
+    for (final candidate in allCandidates) {
+      if (!seenDiagnosticIds.add(candidate.registrationId)) {
+        continue;
+      }
+      if (!_matches(candidate, locator)) {
+        continue;
+      }
+      if (candidate.coveredByOverlay) {
+        coveredMatches.add(candidate);
+      } else if (!candidate.isVisible || _isOutsideViewport(candidate)) {
+        offscreenMatches.add(candidate);
+      }
+    }
+
+    final nearestCandidates = _nearestCandidatesFor(signals, allCandidates);
 
     final textSignals = signals
         .where((signal) => signal.kind == CockpitLocatorKind.text)
@@ -456,10 +482,211 @@ final class CockpitTargetRegistry {
     }
 
     return <String, Object?>{
-      'signalMatches': signalMatches,
+      if (signalMatches.isNotEmpty) 'signalMatches': signalMatches,
       if (selectorHints.isNotEmpty) 'selectorHints': selectorHints,
+      if (nearestCandidates.isNotEmpty) 'nearestCandidates': nearestCandidates,
+      if (offscreenMatches.isNotEmpty) ...<String, Object?>{
+        'matchedOffscreen': true,
+        'offscreenHint':
+            'Matching target exists offscreen; use scrollUntilVisible to bring it into view.',
+        'offscreenCandidates': _targetHintsFor(offscreenMatches, limit: 4),
+      },
+      if (coveredMatches.isNotEmpty) ...<String, Object?>{
+        'coveredByOverlay': true,
+        'overlayHint':
+            'Matching target is covered by an overlay or modal route; dismiss the overlay first.',
+        'coveredCandidates': _targetHintsFor(coveredMatches, limit: 4),
+      },
     };
   }
+
+  bool _isOutsideViewport(CockpitTarget target) {
+    final geometry = target.geometryProvider?.call();
+    if (geometry == null) {
+      return false;
+    }
+    return geometry.right <= geometry.viewportLeft ||
+        geometry.left >= geometry.viewportRight ||
+        geometry.bottom <= geometry.viewportTop ||
+        geometry.top >= geometry.viewportBottom;
+  }
+
+  List<Map<String, Object?>> _nearestCandidatesFor(
+    List<CockpitLocatorSignal> signals,
+    List<CockpitTarget> candidates,
+  ) {
+    final fuzzySignals = signals
+        .where(
+          (signal) =>
+              signal.kind != CockpitLocatorKind.ref &&
+              signal.kind != CockpitLocatorKind.registrationId,
+        )
+        .toList(growable: false);
+    if (fuzzySignals.isEmpty || candidates.isEmpty) {
+      return const <Map<String, Object?>>[];
+    }
+
+    final scored = <({CockpitTarget target, double score})>[];
+    final seenTargets = <String>{};
+    for (final candidate in candidates) {
+      if (!seenTargets.add(candidate.registrationId)) {
+        continue;
+      }
+      var bestScore = 0.0;
+      for (final signal in fuzzySignals) {
+        final score = _bestSignalSimilarity(candidate, signal);
+        if (score > bestScore) {
+          bestScore = score;
+        }
+      }
+      if (bestScore >= _nearestCandidateMinScore) {
+        scored.add((target: candidate, score: bestScore));
+      }
+    }
+
+    scored.sort((left, right) {
+      final scoreCompare = right.score.compareTo(left.score);
+      if (scoreCompare != 0) {
+        return scoreCompare;
+      }
+      final visibilityCompare = (right.target.isVisible ? 1 : 0).compareTo(
+        left.target.isVisible ? 1 : 0,
+      );
+      if (visibilityCompare != 0) {
+        return visibilityCompare;
+      }
+      final overlayCompare = (left.target.coveredByOverlay ? 1 : 0).compareTo(
+        right.target.coveredByOverlay ? 1 : 0,
+      );
+      if (overlayCompare != 0) {
+        return overlayCompare;
+      }
+      return left.target.registrationId.compareTo(right.target.registrationId);
+    });
+
+    final hints = <Map<String, Object?>>[];
+    final seenSignatures = <String>{};
+    for (final entry in scored) {
+      final baseHint = _targetHintFor(entry.target);
+      if (!seenSignatures.add(_targetHintSignature(baseHint))) {
+        continue;
+      }
+      final testId =
+          entry.target.cockpitId ??
+          entry.target.semanticId ??
+          entry.target.keyValue;
+      hints.add(<String, Object?>{
+        ...baseHint,
+        'testId': ?testId,
+        if (entry.target.typeName != null) 'role': entry.target.typeName,
+        'score': double.parse(entry.score.toStringAsFixed(3)),
+        if (!entry.target.isVisible || _isOutsideViewport(entry.target))
+          'offscreen': true,
+        if (entry.target.coveredByOverlay) 'coveredByOverlay': true,
+      });
+      if (hints.length >= _nearestCandidateLimit) {
+        break;
+      }
+    }
+    return hints;
+  }
+
+  double _bestSignalSimilarity(
+    CockpitTarget target,
+    CockpitLocatorSignal signal,
+  ) {
+    final fields = switch (signal.kind) {
+      CockpitLocatorKind.type ||
+      CockpitLocatorKind.role => <String?>[target.typeName],
+      CockpitLocatorKind.route => <String?>[target.routeName],
+      CockpitLocatorKind.path => <String?>[target.path],
+      CockpitLocatorKind.key ||
+      CockpitLocatorKind.cockpitId ||
+      CockpitLocatorKind.nativeId ||
+      CockpitLocatorKind.testId => <String?>[
+        target.cockpitId,
+        target.keyValue,
+        target.semanticId,
+        target.text,
+        target.tooltip,
+      ],
+      _ => <String?>[
+        target.text,
+        ...target.textParts,
+        target.tooltip,
+        target.semanticId,
+        target.cockpitId,
+        target.keyValue,
+      ],
+    };
+    var best = 0.0;
+    for (final field in fields) {
+      if (field == null || field.isEmpty) {
+        continue;
+      }
+      final score = _candidateSimilarity(field, signal.value);
+      if (score > best) {
+        best = score;
+        if (best >= 1.0) {
+          break;
+        }
+      }
+    }
+    return best;
+  }
+
+  double _candidateSimilarity(String candidate, String query) {
+    final normalizedCandidate = _normalizeForSimilarity(candidate);
+    final normalizedQuery = _normalizeForSimilarity(query);
+    if (normalizedCandidate.isEmpty || normalizedQuery.isEmpty) {
+      return 0;
+    }
+    if (normalizedCandidate == normalizedQuery) {
+      return 1;
+    }
+    final boundedCandidate =
+        normalizedCandidate.length > _maxFuzzyCandidateLength
+        ? normalizedCandidate.substring(0, _maxFuzzyCandidateLength)
+        : normalizedCandidate;
+    final boundedQuery = normalizedQuery.length > _maxFuzzyCandidateLength
+        ? normalizedQuery.substring(0, _maxFuzzyCandidateLength)
+        : normalizedQuery;
+    var best = cockpitFuzzyTextSimilarity(boundedCandidate, boundedQuery);
+    if (boundedCandidate.contains(boundedQuery) ||
+        boundedQuery.contains(boundedCandidate)) {
+      final shorter = boundedCandidate.length < boundedQuery.length
+          ? boundedCandidate.length
+          : boundedQuery.length;
+      final longer = boundedCandidate.length > boundedQuery.length
+          ? boundedCandidate.length
+          : boundedQuery.length;
+      final substringScore = 0.78 + (0.20 * shorter / longer);
+      if (substringScore > best) {
+        best = substringScore;
+      }
+    }
+    final candidateTokens = _similarityTokens(boundedCandidate);
+    final queryTokens = _similarityTokens(boundedQuery);
+    if (candidateTokens.isNotEmpty && queryTokens.isNotEmpty) {
+      final shared = candidateTokens.intersection(queryTokens).length;
+      if (shared > 0) {
+        final union = candidateTokens.length + queryTokens.length - shared;
+        final tokenScore = shared / union;
+        if (tokenScore > best) {
+          best = tokenScore;
+        }
+      }
+    }
+    return best;
+  }
+
+  String _normalizeForSimilarity(String value) =>
+      value.replaceAll(_whitespacePattern, ' ').trim().toLowerCase();
+
+  Set<String> _similarityTokens(String normalizedValue) => normalizedValue
+      .split(_nonAlphanumericPattern)
+      .where((token) => token.isNotEmpty)
+      .toSet();
 
   String _quoteSelectorValue(String value) {
     return '"${value.replaceAll(r'\\', r'\\\\').replaceAll('"', r'\\"')}"';

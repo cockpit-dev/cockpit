@@ -48,6 +48,8 @@ Future<Object?> cockpitWebHandleRecordingMethodCall(MethodCall call) async {
         code: 'nativeRecordingUnavailable',
         message: cockpitWebNativeRecordingUnavailableMessage,
       );
+    case 'cancelRecordingStart':
+      return false;
     case 'stopRecording':
       return <String, Object?>{
         'state': CockpitRecordingState.failed.name,

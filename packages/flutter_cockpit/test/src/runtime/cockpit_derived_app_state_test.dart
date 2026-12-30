@@ -1,5 +1,7 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
+import 'package:flutter_cockpit/src/runtime/cockpit_derived_app_state.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Covers the framework-derived settings served by `describeApp`: locale,
@@ -166,4 +168,78 @@ void main() {
     expect(result.appState!['locale'], 'en_GB');
     expect(result.appState!['brightness'], 'light');
   });
+
+  testWidgets('derives app state from CupertinoApp without registering deps', (
+    tester,
+  ) async {
+    var rootBuilds = 0;
+    final probeKey = GlobalKey();
+    final mediaQueryData = const MediaQueryData(
+      textScaler: TextScaler.linear(1.25),
+      platformBrightness: Brightness.dark,
+    );
+
+    final home = Builder(
+      key: probeKey,
+      builder: (context) {
+        rootBuilds += 1;
+        return const SizedBox.shrink();
+      },
+    );
+
+    Widget buildTree(MediaQueryData data) {
+      return MediaQuery(
+        data: data,
+        child: CupertinoApp(
+          locale: const Locale('fr', 'FR'),
+          supportedLocales: const <Locale>[Locale('fr', 'FR')],
+          localizationsDelegates: const <LocalizationsDelegate<Object>>[
+            _TestCupertinoLocalizationsDelegate(),
+          ],
+          theme: const CupertinoThemeData(
+            brightness: Brightness.dark,
+            primaryColor: CupertinoDynamicColor.withBrightness(
+              color: Color(0xFF0055AA),
+              darkColor: Color(0xFF33AAFF),
+            ),
+          ),
+          home: home,
+        ),
+      );
+    }
+
+    await tester.pumpWidget(buildTree(mediaQueryData));
+    await tester.pumpAndSettle();
+
+    final buildsBefore = rootBuilds;
+    final derived = cockpitDerivedAppState(probeKey.currentContext! as Element);
+    expect(derived['locale'], 'fr_FR');
+    expect(derived['brightness'], 'dark');
+    expect(derived['themeColor'], '#33AAFF');
+    expect(derived['platform'], isA<String>());
+    expect(derived['textScale'], 1.25);
+
+    // Updating the enclosing MediaQuery must not rebuild the inspected element,
+    // proving no inherited dependency was registered.
+    await tester.pumpWidget(
+      buildTree(mediaQueryData.copyWith(textScaler: TextScaler.linear(1.5))),
+    );
+    await tester.pump();
+    expect(rootBuilds, buildsBefore);
+  });
+}
+
+final class _TestCupertinoLocalizationsDelegate
+    extends LocalizationsDelegate<CupertinoLocalizations> {
+  const _TestCupertinoLocalizationsDelegate();
+
+  @override
+  bool isSupported(Locale locale) => true;
+
+  @override
+  Future<CupertinoLocalizations> load(Locale locale) async =>
+      const DefaultCupertinoLocalizations();
+
+  @override
+  bool shouldReload(_TestCupertinoLocalizationsDelegate old) => false;
 }

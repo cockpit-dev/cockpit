@@ -9,12 +9,21 @@ final class CockpitKeyEventRequest {
 
   factory CockpitKeyEventRequest.fromJson(Map<String, Object?> json) {
     final logical = _requireLogicalKey(json['logicalKey']);
+    final rawCharacter = json['character'];
+    if (rawCharacter != null && rawCharacter is! String) {
+      throw FormatException(
+        'Expected "character" to be a String or null, got '
+        '${rawCharacter.runtimeType}.',
+        rawCharacter,
+      );
+    }
+    final character = rawCharacter as String?;
     return CockpitKeyEventRequest(
       logicalKey: logical,
       physicalKey:
           _maybePhysicalKey(json['physicalKey']) ??
           _maybePhysicalKey(json['logicalKey']),
-      character: json['character'] as String?,
+      character: character,
     );
   }
 

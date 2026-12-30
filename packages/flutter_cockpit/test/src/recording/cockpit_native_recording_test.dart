@@ -126,6 +126,60 @@ void main() {
     expect(cancelled, isTrue);
   });
 
+  test(
+    'cancelStart returns false when platform reports unimplemented',
+    () async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel(channelName);
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        throw PlatformException(code: 'unimplemented');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      expect(
+        await const CockpitNativeRecording(channel: channel).cancelStart(),
+        isFalse,
+      );
+    },
+  );
+
+  test('cancelStart returns false when plugin is missing', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel(channelName);
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      throw MissingPluginException();
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    expect(
+      await const CockpitNativeRecording(channel: channel).cancelStart(),
+      isFalse,
+    );
+  });
+
+  test('cancelStart rethrows unexpected PlatformException codes', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel(channelName);
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      throw PlatformException(code: 'permissionDenied', message: 'denied');
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    await expectLater(
+      const CockpitNativeRecording(channel: channel).cancelStart(),
+      throwsA(
+        isA<PlatformException>().having(
+          (error) => error.code,
+          'code',
+          'permissionDenied',
+        ),
+      ),
+    );
+  });
+
   test('stopRecording parses a completed recording payload', () async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

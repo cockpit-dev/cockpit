@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import '../control/cockpit_command_type.dart';
+import '../executor/cockpit_execution_cancellation_token.dart';
 import '../runtime/cockpit_target_geometry.dart';
 import '../runtime/cockpit_target_geometry_resolver.dart';
 import 'cockpit_gesture_action.dart';
@@ -15,21 +16,36 @@ import 'cockpit_multi_touch_sequence.dart';
 
 typedef CockpitGestureDelay = Future<void> Function([Duration? duration]);
 typedef CockpitViewportGeometryProvider = CockpitTargetGeometry? Function();
+typedef _ActivePointer = ({
+  Offset position,
+  PointerDeviceKind kind,
+  int device,
+});
 
 final class CockpitGestureEngine {
   CockpitGestureEngine({
     CockpitGestureDelay? delay,
     CockpitViewportGeometryProvider? viewportGeometryProvider,
-  }) : _delay = delay ?? _defaultDelay,
+  }) : _delay = delay,
        _viewportGeometryProvider = viewportGeometryProvider;
 
-  final CockpitGestureDelay _delay;
+  final CockpitGestureDelay? _delay;
   final CockpitViewportGeometryProvider? _viewportGeometryProvider;
   int? _hoverViewId;
   PointerDeviceKind? _hoverDeviceKind;
   int? _hoverDevice;
+  int? _hoverPointerId;
+  int _nextPointerId = 1;
+  bool _hasDispatchedPointer = false;
+  Duration _lastTimeStamp = Duration.zero;
+  bool _hasTimeStamp = false;
 
-  Future<void> perform(CockpitGestureAction action) async {
+  Future<void> perform(
+    CockpitGestureAction action, {
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
+  }) async {
+    cancellationToken?.throwIfCancelled();
     final geometry = _resolveGeometry(action);
     final origin = _resolvePrimaryOrigin(action, geometry);
     switch (action.type) {
@@ -40,12 +56,16 @@ final class CockpitGestureEngine {
           origin: origin,
           pointerDeviceKind: action.pointerDeviceKind,
           buttons: action.buttons,
+          delay: delay,
+          cancellationToken: cancellationToken,
         );
       case CockpitGestureActionType.hover:
         await _performHover(
           geometry,
           origin: origin,
           pointerDeviceKind: action.pointerDeviceKind,
+          delay: delay,
+          cancellationToken: cancellationToken,
         );
       case CockpitGestureActionType.wheel:
         await _performWheel(
@@ -55,6 +75,8 @@ final class CockpitGestureEngine {
           steps: action.steps,
           interval: action.interval,
           pointerDeviceKind: action.pointerDeviceKind,
+          delay: delay,
+          cancellationToken: cancellationToken,
         );
       case CockpitGestureActionType.longPress:
         await _performLongPress(
@@ -63,6 +85,8 @@ final class CockpitGestureEngine {
           origin: origin,
           pointerDeviceKind: action.pointerDeviceKind,
           buttons: action.buttons,
+          delay: delay,
+          cancellationToken: cancellationToken,
         );
       case CockpitGestureActionType.doubleTap:
         await _performDoubleTap(
@@ -71,6 +95,8 @@ final class CockpitGestureEngine {
           origin: origin,
           pointerDeviceKind: action.pointerDeviceKind,
           buttons: action.buttons,
+          delay: delay,
+          cancellationToken: cancellationToken,
         );
       case CockpitGestureActionType.drag:
         await _performDrag(
@@ -88,6 +114,8 @@ final class CockpitGestureEngine {
           initialHoldDuration: action.initialHoldDuration,
           pointerDeviceKind: action.pointerDeviceKind,
           buttons: action.buttons,
+          delay: delay,
+          cancellationToken: cancellationToken,
         );
       case CockpitGestureActionType.fling:
         await _performFling(
@@ -103,6 +131,8 @@ final class CockpitGestureEngine {
           pointerDeviceKind: action.pointerDeviceKind,
           buttons: action.buttons,
           releaseVelocity: action.velocity,
+          delay: delay,
+          cancellationToken: cancellationToken,
         );
       case CockpitGestureActionType.swipe:
         await _performSwipe(
@@ -121,6 +151,8 @@ final class CockpitGestureEngine {
           initialHoldDuration: action.initialHoldDuration,
           pointerDeviceKind: action.pointerDeviceKind,
           buttons: action.buttons,
+          delay: delay,
+          cancellationToken: cancellationToken,
         );
       case CockpitGestureActionType.pinchZoom:
         await _performPinchZoom(
@@ -139,6 +171,8 @@ final class CockpitGestureEngine {
           sampleHz: action.sampleHz,
           frameInterval: action.frameInterval,
           initialHoldDuration: action.initialHoldDuration,
+          delay: delay,
+          cancellationToken: cancellationToken,
         );
       case CockpitGestureActionType.rotate:
         await _performRotate(
@@ -152,6 +186,8 @@ final class CockpitGestureEngine {
           sampleHz: action.sampleHz,
           frameInterval: action.frameInterval,
           initialHoldDuration: action.initialHoldDuration,
+          delay: delay,
+          cancellationToken: cancellationToken,
         );
       case CockpitGestureActionType.panZoom:
         await _performPanZoom(
@@ -166,6 +202,8 @@ final class CockpitGestureEngine {
           sampleHz: action.sampleHz,
           frameInterval: action.frameInterval,
           initialHoldDuration: action.initialHoldDuration,
+          delay: delay,
+          cancellationToken: cancellationToken,
         );
       case CockpitGestureActionType.multiTouch:
         final sequence = action.sequence;
@@ -180,6 +218,8 @@ final class CockpitGestureEngine {
           geometry: geometry,
           origin: origin,
           sequence: sequence,
+          delay: delay,
+          cancellationToken: cancellationToken,
         );
     }
   }
@@ -188,9 +228,13 @@ final class CockpitGestureEngine {
     CockpitTargetGeometry geometry, {
     required Offset origin,
     required PointerDeviceKind pointerDeviceKind,
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) async {
+    cancellationToken?.throwIfCancelled();
     final position = _clampToViewport(geometry, origin);
     final device = _deviceForKind(pointerDeviceKind);
+    final baseTime = _gestureBaseTime();
     // A hover is persistent input. Keep the synthetic mouse in the same view
     // so a later hover naturally produces exit/enter transitions instead of
     // leaving the previous view's MouseRegion active.
@@ -200,8 +244,8 @@ final class CockpitGestureEngine {
             _hoverDevice != device)) {
       _handlePointerEvent(
         PointerRemovedEvent(
-          timeStamp: Duration.zero,
-          pointer: 1,
+          timeStamp: _recordTimeStamp(baseTime),
+          pointer: _hoverPointerId ?? _allocatePointerId(),
           device: _hoverDevice ?? 1,
           kind: _hoverDeviceKind ?? PointerDeviceKind.mouse,
           position: position,
@@ -211,6 +255,7 @@ final class CockpitGestureEngine {
       _hoverViewId = null;
       _hoverDeviceKind = null;
       _hoverDevice = null;
+      _hoverPointerId = null;
     }
     if (_hoverViewId == null) {
       // MouseTracker accepts a first hover event without an Added event. This
@@ -220,11 +265,12 @@ final class CockpitGestureEngine {
       _hoverViewId = geometry.viewId;
       _hoverDeviceKind = pointerDeviceKind;
       _hoverDevice = device;
+      _hoverPointerId = _allocatePointerId();
     }
     _handlePointerEvent(
       PointerHoverEvent(
-        timeStamp: Duration.zero,
-        pointer: 1,
+        timeStamp: _recordTimeStamp(baseTime),
+        pointer: _hoverPointerId!,
         device: device,
         kind: pointerDeviceKind,
         position: position,
@@ -233,7 +279,11 @@ final class CockpitGestureEngine {
         viewId: geometry.viewId,
       ),
     );
-    await _delay(Duration.zero);
+    await _awaitDelay(
+      Duration.zero,
+      delay: delay,
+      cancellationToken: cancellationToken,
+    );
   }
 
   Future<void> _performWheel(
@@ -243,6 +293,8 @@ final class CockpitGestureEngine {
     required int steps,
     required Duration interval,
     required PointerDeviceKind pointerDeviceKind,
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) async {
     if (!delta.dx.isFinite || !delta.dy.isFinite || delta == Offset.zero) {
       throw ArgumentError.value(
@@ -267,10 +319,12 @@ final class CockpitGestureEngine {
     }
     final position = _clampToViewport(geometry, origin);
     final device = _deviceForKind(pointerDeviceKind);
+    final baseTime = _gestureBaseTime();
     for (var step = 0; step < steps; step += 1) {
+      cancellationToken?.throwIfCancelled();
       _handlePointerEvent(
         PointerScrollEvent(
-          timeStamp: interval * step,
+          timeStamp: _recordTimeStamp(baseTime + (interval * step)),
           device: device,
           kind: pointerDeviceKind,
           position: position,
@@ -278,9 +332,17 @@ final class CockpitGestureEngine {
           viewId: geometry.viewId,
         ),
       );
-      await _delay(interval);
+      await _awaitDelay(
+        interval,
+        delay: delay,
+        cancellationToken: cancellationToken,
+      );
     }
-    await _delay(Duration.zero);
+    await _awaitDelay(
+      Duration.zero,
+      delay: delay,
+      cancellationToken: cancellationToken,
+    );
   }
 
   Future<void> _performTap(
@@ -289,44 +351,56 @@ final class CockpitGestureEngine {
     required Offset origin,
     required PointerDeviceKind pointerDeviceKind,
     required int buttons,
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) async {
-    var active = false;
+    final pointer = _allocatePointerId();
+    final device = _deviceForKind(pointerDeviceKind);
+    final baseTime = _gestureBaseTime();
+    final active = <int, _ActivePointer>{};
     try {
+      cancellationToken?.throwIfCancelled();
       _dispatchDown(
-        pointer: 1,
+        pointer: pointer,
         geometry: geometry,
         position: origin,
         pointerDeviceKind: pointerDeviceKind,
         buttons: buttons,
-        timeStamp: Duration.zero,
+        timeStamp: baseTime,
       );
-      active = true;
-      await _delay(Duration.zero);
+      active[pointer] = (
+        position: origin,
+        kind: pointerDeviceKind,
+        device: device,
+      );
+      await _awaitDelay(
+        Duration.zero,
+        delay: delay,
+        cancellationToken: cancellationToken,
+      );
       _dispatchUp(
-        pointer: 1,
+        pointer: pointer,
         geometry: geometry,
         position: origin,
         pointerDeviceKind: pointerDeviceKind,
-        timeStamp: const Duration(milliseconds: 32),
+        timeStamp: baseTime + const Duration(milliseconds: 32),
       );
-      active = false;
+      active.remove(pointer);
     } catch (_) {
-      if (active) {
-        try {
-          _dispatchCancel(
-            pointer: 1,
-            geometry: geometry,
-            position: origin,
-            pointerDeviceKind: pointerDeviceKind,
-            timeStamp: const Duration(milliseconds: 32),
-          );
-        } on Object {
-          // Best effort: preserve the original gesture failure.
-        }
-      }
+      _cancelActivePointers(
+        active,
+        geometry: geometry,
+        timeStamp: _cancelTimeStamp(
+          baseTime + const Duration(milliseconds: 32),
+        ),
+      );
       rethrow;
     }
-    await _delay(Duration.zero);
+    await _awaitDelay(
+      Duration.zero,
+      delay: delay,
+      cancellationToken: cancellationToken,
+    );
     // Flutter keeps a first tap in the gesture arena while a sibling
     // DoubleTapGestureRecognizer waits for a possible second contact. A
     // synthetic tap must observe that same decision window or it can report
@@ -337,7 +411,11 @@ final class CockpitGestureEngine {
           CockpitCommandType.doubleTap,
         ) ==
         true) {
-      await _delay(kDoubleTapTimeout);
+      await _awaitDelay(
+        kDoubleTapTimeout,
+        delay: delay,
+        cancellationToken: cancellationToken,
+      );
     }
   }
 
@@ -347,45 +425,59 @@ final class CockpitGestureEngine {
     required Offset origin,
     required PointerDeviceKind pointerDeviceKind,
     required int buttons,
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) async {
-    var active = false;
+    final pointer = _allocatePointerId();
+    final device = _deviceForKind(pointerDeviceKind);
+    final baseTime = _gestureBaseTime();
+    final active = <int, _ActivePointer>{};
     try {
+      cancellationToken?.throwIfCancelled();
       _dispatchDown(
-        pointer: 1,
+        pointer: pointer,
         geometry: geometry,
         position: origin,
         pointerDeviceKind: pointerDeviceKind,
         buttons: buttons,
-        timeStamp: Duration.zero,
+        timeStamp: baseTime,
       );
-      active = true;
-      await _delay(Duration.zero);
-      await _delay(duration);
+      active[pointer] = (
+        position: origin,
+        kind: pointerDeviceKind,
+        device: device,
+      );
+      await _awaitDelay(
+        Duration.zero,
+        delay: delay,
+        cancellationToken: cancellationToken,
+      );
+      await _awaitDelay(
+        duration,
+        delay: delay,
+        cancellationToken: cancellationToken,
+      );
       _dispatchUp(
-        pointer: 1,
+        pointer: pointer,
         geometry: geometry,
         position: origin,
         pointerDeviceKind: pointerDeviceKind,
-        timeStamp: duration,
+        timeStamp: baseTime + duration,
       );
-      active = false;
+      active.remove(pointer);
     } catch (_) {
-      if (active) {
-        try {
-          _dispatchCancel(
-            pointer: 1,
-            geometry: geometry,
-            position: origin,
-            pointerDeviceKind: pointerDeviceKind,
-            timeStamp: duration,
-          );
-        } on Object {
-          // Best effort: preserve the original gesture failure.
-        }
-      }
+      _cancelActivePointers(
+        active,
+        geometry: geometry,
+        timeStamp: _cancelTimeStamp(baseTime + duration),
+      );
       rethrow;
     }
-    await _delay(Duration.zero);
+    await _awaitDelay(
+      Duration.zero,
+      delay: delay,
+      cancellationToken: cancellationToken,
+    );
   }
 
   Future<void> _performDoubleTap(
@@ -394,6 +486,8 @@ final class CockpitGestureEngine {
     required Offset origin,
     required PointerDeviceKind pointerDeviceKind,
     required int buttons,
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) async {
     // Flutter's DoubleTapGestureRecognizer keeps the first tap's recognizer
     // state alive while it waits for the second contact. Reusing the same
@@ -401,56 +495,85 @@ final class CockpitGestureEngine {
     // duplicate pointer stream and assert in debug/profile builds. A real
     // platform stream allocates a fresh contact id for each tap, so mirror
     // that lifecycle here.
-    const firstPointer = 1;
-    const secondPointer = 2;
-    final active = <int, Offset>{};
+    final firstPointer = _allocatePointerId();
+    final secondPointer = _allocatePointerId();
+    final device = _deviceForKind(pointerDeviceKind);
+    final baseTime = _gestureBaseTime();
+    final active = <int, _ActivePointer>{};
     try {
+      cancellationToken?.throwIfCancelled();
       _dispatchDown(
         pointer: firstPointer,
         geometry: geometry,
         position: origin,
         pointerDeviceKind: pointerDeviceKind,
         buttons: buttons,
-        timeStamp: Duration.zero,
+        timeStamp: baseTime,
       );
-      active[firstPointer] = origin;
-      await _delay(Duration.zero);
+      active[firstPointer] = (
+        position: origin,
+        kind: pointerDeviceKind,
+        device: device,
+      );
+      await _awaitDelay(
+        Duration.zero,
+        delay: delay,
+        cancellationToken: cancellationToken,
+      );
       _dispatchUp(
         pointer: firstPointer,
         geometry: geometry,
         position: origin,
         pointerDeviceKind: pointerDeviceKind,
-        timeStamp: const Duration(milliseconds: 32),
+        timeStamp: baseTime + const Duration(milliseconds: 32),
       );
       active.remove(firstPointer);
-      await _delay(interval);
+      await _awaitDelay(
+        interval,
+        delay: delay,
+        cancellationToken: cancellationToken,
+      );
       _dispatchDown(
         pointer: secondPointer,
         geometry: geometry,
         position: origin,
         pointerDeviceKind: pointerDeviceKind,
         buttons: buttons,
-        timeStamp: interval + const Duration(milliseconds: 32),
+        timeStamp: baseTime + interval + const Duration(milliseconds: 32),
       );
-      active[secondPointer] = origin;
-      await _delay(Duration.zero);
+      active[secondPointer] = (
+        position: origin,
+        kind: pointerDeviceKind,
+        device: device,
+      );
+      await _awaitDelay(
+        Duration.zero,
+        delay: delay,
+        cancellationToken: cancellationToken,
+      );
       _dispatchUp(
         pointer: secondPointer,
         geometry: geometry,
         position: origin,
         pointerDeviceKind: pointerDeviceKind,
-        timeStamp: interval + const Duration(milliseconds: 64),
+        timeStamp: baseTime + interval + const Duration(milliseconds: 64),
       );
       active.remove(secondPointer);
     } catch (_) {
       _cancelActivePointers(
         active,
         geometry: geometry,
-        timeStamp: interval + const Duration(milliseconds: 64),
+        timeStamp: _cancelTimeStamp(
+          baseTime + interval + const Duration(milliseconds: 64),
+        ),
       );
       rethrow;
     }
-    await _delay(Duration.zero);
+    await _awaitDelay(
+      Duration.zero,
+      delay: delay,
+      cancellationToken: cancellationToken,
+    );
   }
 
   Future<void> _performDrag({
@@ -468,6 +591,8 @@ final class CockpitGestureEngine {
     required Duration initialHoldDuration,
     required PointerDeviceKind pointerDeviceKind,
     required int buttons,
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) async {
     final start = origin;
     final end = origin + delta;
@@ -487,6 +612,8 @@ final class CockpitGestureEngine {
       frameInterval: frameInterval,
       pointerDeviceKind: pointerDeviceKind,
       buttons: buttons,
+      delay: delay,
+      cancellationToken: cancellationToken,
     );
   }
 
@@ -504,6 +631,8 @@ final class CockpitGestureEngine {
     required Duration initialHoldDuration,
     required PointerDeviceKind pointerDeviceKind,
     required int buttons,
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) {
     final clampedFactor = distanceFactor.clamp(0.15, 0.95);
     final distance = switch (direction) {
@@ -549,6 +678,8 @@ final class CockpitGestureEngine {
       frameInterval: frameInterval,
       pointerDeviceKind: pointerDeviceKind,
       buttons: buttons,
+      delay: delay,
+      cancellationToken: cancellationToken,
     );
   }
 
@@ -565,6 +696,8 @@ final class CockpitGestureEngine {
     required PointerDeviceKind pointerDeviceKind,
     required int buttons,
     double? releaseVelocity,
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) {
     return _dispatchPolylineDrag(
       geometry: geometry,
@@ -578,6 +711,8 @@ final class CockpitGestureEngine {
       pointerDeviceKind: pointerDeviceKind,
       buttons: buttons,
       releaseVelocity: releaseVelocity,
+      delay: delay,
+      cancellationToken: cancellationToken,
     );
   }
 
@@ -593,6 +728,8 @@ final class CockpitGestureEngine {
     double? sampleHz,
     Duration? frameInterval,
     required Duration initialHoldDuration,
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) async {
     final clampedScale = scale.clamp(0.25, 4.0).toDouble();
     final requestedSpan = _resolveGestureSpan(geometry, startSpan);
@@ -624,19 +761,21 @@ final class CockpitGestureEngine {
     final endRadius =
         (useRecognitionPrelude ? recognitionRadius : baseSpan / 2) *
         clampedScale;
+    final firstPointer = _allocatePointerId();
+    final secondPointer = _allocatePointerId();
     final startOffsets = <int, Offset>{
-      1: Offset(-baseSpan / 2, 0),
-      2: Offset(baseSpan / 2, 0),
+      firstPointer: Offset(-baseSpan / 2, 0),
+      secondPointer: Offset(baseSpan / 2, 0),
     };
     final recognitionOffsets = useRecognitionPrelude
         ? <int, Offset>{
-            1: Offset(-recognitionRadius, 0),
-            2: Offset(recognitionRadius, 0),
+            firstPointer: Offset(-recognitionRadius, 0),
+            secondPointer: Offset(recognitionRadius, 0),
           }
         : null;
     final endOffsets = <int, Offset>{
-      1: Offset(-endRadius, 0),
-      2: Offset(endRadius, 0),
+      firstPointer: Offset(-endRadius, 0),
+      secondPointer: Offset(endRadius, 0),
     };
     await _performInterpolatedMultiPointerGesture(
       geometry: geometry,
@@ -654,6 +793,8 @@ final class CockpitGestureEngine {
       sampleHz: sampleHz,
       frameInterval: frameInterval,
       initialHoldDuration: initialHoldDuration,
+      delay: delay,
+      cancellationToken: cancellationToken,
     );
   }
 
@@ -668,6 +809,8 @@ final class CockpitGestureEngine {
     double? sampleHz,
     Duration? frameInterval,
     required Duration initialHoldDuration,
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) async {
     final span = _resolveGestureSpan(geometry, startSpan);
     final radius = span / 2;
@@ -683,15 +826,20 @@ final class CockpitGestureEngine {
       recognitionRadius * math.cos(rotation),
       recognitionRadius * math.sin(rotation),
     );
+    final firstPointer = _allocatePointerId();
+    final secondPointer = _allocatePointerId();
     final startOffsets = <int, Offset>{
-      1: Offset(-radius, 0),
-      2: Offset(radius, 0),
+      firstPointer: Offset(-radius, 0),
+      secondPointer: Offset(radius, 0),
     };
     final recognitionOffsets = <int, Offset>{
-      1: Offset(-recognitionRadius, 0),
-      2: Offset(recognitionRadius, 0),
+      firstPointer: Offset(-recognitionRadius, 0),
+      secondPointer: Offset(recognitionRadius, 0),
     };
-    final endOffsets = <int, Offset>{1: endLeft, 2: endRight};
+    final endOffsets = <int, Offset>{
+      firstPointer: endLeft,
+      secondPointer: endRight,
+    };
     await _performInterpolatedMultiPointerGesture(
       geometry: geometry,
       origin: _fitMultiPointerOrigin(geometry, origin, <Offset>[
@@ -708,6 +856,8 @@ final class CockpitGestureEngine {
       sampleHz: sampleHz,
       frameInterval: frameInterval,
       initialHoldDuration: initialHoldDuration,
+      delay: delay,
+      cancellationToken: cancellationToken,
     );
   }
 
@@ -767,8 +917,11 @@ final class CockpitGestureEngine {
     double? sampleHz,
     Duration? frameInterval,
     required Duration initialHoldDuration,
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) async {
-    const pointer = 1;
+    final pointer = _allocatePointerId();
+    final baseTime = _gestureBaseTime();
     final stepCount = _resolvedMoveEventCount(
       duration,
       moveEventCount,
@@ -778,20 +931,30 @@ final class CockpitGestureEngine {
     );
     var active = false;
     try {
+      cancellationToken?.throwIfCancelled();
       _dispatchPanZoomStart(
         pointer: pointer,
         geometry: geometry,
         position: origin,
-        timeStamp: Duration.zero,
+        timeStamp: baseTime,
       );
       active = true;
-      await _delay(Duration.zero);
+      await _awaitDelay(
+        Duration.zero,
+        delay: delay,
+        cancellationToken: cancellationToken,
+      );
       if (initialHoldDuration > Duration.zero) {
-        await _delay(initialHoldDuration);
+        await _awaitDelay(
+          initialHoldDuration,
+          delay: delay,
+          cancellationToken: cancellationToken,
+        );
       }
       var previousPan = Offset.zero;
       var previousUs = 0;
       for (var step = 1; step <= stepCount; step += 1) {
+        cancellationToken?.throwIfCancelled();
         final t = step / stepCount;
         final nextUs = (duration.inMicroseconds * t).round();
         final pan = delta * t;
@@ -803,10 +966,15 @@ final class CockpitGestureEngine {
           panDelta: pan - previousPan,
           scale: 1 + ((scale - 1) * t),
           rotation: rotation * t,
-          timeStamp: initialHoldDuration + Duration(microseconds: nextUs),
+          timeStamp:
+              baseTime + initialHoldDuration + Duration(microseconds: nextUs),
         );
         previousPan = pan;
-        await _delay(Duration(microseconds: nextUs - previousUs));
+        await _awaitDelay(
+          Duration(microseconds: nextUs - previousUs),
+          delay: delay,
+          cancellationToken: cancellationToken,
+        );
         previousUs = nextUs;
       }
       _dispatchPanZoomEnd(
@@ -814,7 +982,10 @@ final class CockpitGestureEngine {
         geometry: geometry,
         position: origin,
         timeStamp:
-            initialHoldDuration + duration + const Duration(milliseconds: 24),
+            baseTime +
+            initialHoldDuration +
+            duration +
+            const Duration(milliseconds: 24),
       );
       active = false;
     } catch (_) {
@@ -824,10 +995,12 @@ final class CockpitGestureEngine {
             pointer: pointer,
             geometry: geometry,
             position: origin,
-            timeStamp:
-                initialHoldDuration +
-                duration +
-                const Duration(milliseconds: 24),
+            timeStamp: _cancelTimeStamp(
+              baseTime +
+                  initialHoldDuration +
+                  duration +
+                  const Duration(milliseconds: 24),
+            ),
           );
         } on Object {
           // Best effort: preserve the original gesture failure.
@@ -835,13 +1008,19 @@ final class CockpitGestureEngine {
       }
       rethrow;
     }
-    await _delay(Duration.zero);
+    await _awaitDelay(
+      Duration.zero,
+      delay: delay,
+      cancellationToken: cancellationToken,
+    );
   }
 
   Future<void> _performMultiTouch({
     required CockpitTargetGeometry geometry,
     required Offset origin,
     required CockpitMultiTouchSequence sequence,
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) async {
     if (sequence.steps.isEmpty) {
       throw ArgumentError.value(
@@ -874,51 +1053,77 @@ final class CockpitGestureEngine {
         .toList(growable: false);
     _validateMultiTouchSequence(orderedSteps);
 
-    final activePointers = <int, Offset>{};
+    final pointerOffset = _hasDispatchedPointer ? _nextPointerId : 0;
+    var maxPointerId = _nextPointerId - 1;
+    final touchDevice = _deviceForKind(PointerDeviceKind.touch);
+    final baseTime = _gestureBaseTime();
+    final activePointers = <int, _ActivePointer>{};
     var currentAtMs = 0;
     try {
       for (final step in orderedSteps) {
+        cancellationToken?.throwIfCancelled();
         final deltaMs = step.atMs - currentAtMs;
         if (deltaMs > 0) {
-          await _delay(Duration(milliseconds: deltaMs));
+          await _awaitDelay(
+            Duration(milliseconds: deltaMs),
+            delay: delay,
+            cancellationToken: cancellationToken,
+          );
         }
         currentAtMs = step.atMs;
 
+        final pointerId = step.pointer + pointerOffset;
+        if (pointerId > maxPointerId) {
+          maxPointerId = pointerId;
+        }
         final position = Offset(origin.dx + step.dx, origin.dy + step.dy);
+        final eventTime = baseTime + Duration(milliseconds: step.atMs);
         switch (step.phase) {
           case CockpitMultiTouchPhase.down:
             _dispatchDown(
-              pointer: step.pointer,
+              pointer: pointerId,
               geometry: geometry,
               position: position,
               pointerDeviceKind: PointerDeviceKind.touch,
               buttons: kPrimaryButton,
-              timeStamp: Duration(milliseconds: step.atMs),
+              timeStamp: eventTime,
             );
-            activePointers[step.pointer] = position;
+            activePointers[pointerId] = (
+              position: position,
+              kind: PointerDeviceKind.touch,
+              device: touchDevice,
+            );
           case CockpitMultiTouchPhase.move:
             _dispatchMove(
-              pointer: step.pointer,
+              pointer: pointerId,
               geometry: geometry,
-              previousPosition: activePointers[step.pointer]!,
+              previousPosition: activePointers[pointerId]!.position,
               nextPosition: position,
               pointerDeviceKind: PointerDeviceKind.touch,
               buttons: kPrimaryButton,
-              timeStamp: Duration(milliseconds: step.atMs),
+              timeStamp: eventTime,
             );
-            activePointers[step.pointer] = position;
+            activePointers[pointerId] = (
+              position: position,
+              kind: PointerDeviceKind.touch,
+              device: touchDevice,
+            );
           case CockpitMultiTouchPhase.up:
             _dispatchUp(
-              pointer: step.pointer,
+              pointer: pointerId,
               geometry: geometry,
               position: position,
               pointerDeviceKind: PointerDeviceKind.touch,
-              timeStamp: Duration(milliseconds: step.atMs),
+              timeStamp: eventTime,
             );
-            activePointers.remove(step.pointer);
+            activePointers.remove(pointerId);
         }
 
-        await _delay(Duration.zero);
+        await _awaitDelay(
+          Duration.zero,
+          delay: delay,
+          cancellationToken: cancellationToken,
+        );
       }
     } on Object {
       // Release every still-active pointer so a failed sequence cannot leave
@@ -926,12 +1131,23 @@ final class CockpitGestureEngine {
       _cancelActivePointers(
         activePointers,
         geometry: geometry,
-        timeStamp: Duration(milliseconds: currentAtMs),
+        timeStamp: _cancelTimeStamp(
+          baseTime + Duration(milliseconds: currentAtMs),
+        ),
       );
       rethrow;
+    } finally {
+      if (maxPointerId >= _nextPointerId) {
+        _nextPointerId = maxPointerId + 1;
+      }
+      _hasDispatchedPointer = true;
     }
 
-    await _delay(Duration.zero);
+    await _awaitDelay(
+      Duration.zero,
+      delay: delay,
+      cancellationToken: cancellationToken,
+    );
   }
 
   void _validateMultiTouchSequence(List<CockpitMultiTouchStep> orderedSteps) {
@@ -996,7 +1212,7 @@ final class CockpitGestureEngine {
   }
 
   void _cancelActivePointers(
-    Map<int, Offset> activePointers, {
+    Map<int, _ActivePointer> activePointers, {
     required CockpitTargetGeometry geometry,
     required Duration timeStamp,
   }) {
@@ -1005,8 +1221,9 @@ final class CockpitGestureEngine {
         _dispatchCancel(
           pointer: entry.key,
           geometry: geometry,
-          position: entry.value,
-          pointerDeviceKind: PointerDeviceKind.touch,
+          position: entry.value.position,
+          pointerDeviceKind: entry.value.kind,
+          device: entry.value.device,
           timeStamp: timeStamp,
         );
       } on Object {
@@ -1028,6 +1245,8 @@ final class CockpitGestureEngine {
     double? sampleHz,
     Duration? frameInterval,
     required Duration initialHoldDuration,
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) async {
     final pointerIds = startOffsets.keys.toList(growable: false)..sort();
     final stepCount = _resolvedMoveEventCount(
@@ -1037,9 +1256,12 @@ final class CockpitGestureEngine {
       sampleHz: sampleHz,
       frameInterval: frameInterval,
     );
+    final touchDevice = _deviceForKind(PointerDeviceKind.touch);
+    final baseTime = _gestureBaseTime();
     final previousPositions = <int, Offset>{};
-    final activePointers = <int, Offset>{};
+    final activePointers = <int, _ActivePointer>{};
     try {
+      cancellationToken?.throwIfCancelled();
       for (final pointer in pointerIds) {
         final start = startOffsets[pointer];
         final end = endOffsets[pointer];
@@ -1056,13 +1278,25 @@ final class CockpitGestureEngine {
           position: position,
           pointerDeviceKind: PointerDeviceKind.touch,
           buttons: kPrimaryButton,
-          timeStamp: Duration.zero,
+          timeStamp: baseTime,
         );
-        activePointers[pointer] = position;
+        activePointers[pointer] = (
+          position: position,
+          kind: PointerDeviceKind.touch,
+          device: touchDevice,
+        );
       }
-      await _delay(Duration.zero);
+      await _awaitDelay(
+        Duration.zero,
+        delay: delay,
+        cancellationToken: cancellationToken,
+      );
       if (initialHoldDuration > Duration.zero) {
-        await _delay(initialHoldDuration);
+        await _awaitDelay(
+          initialHoldDuration,
+          delay: delay,
+          cancellationToken: cancellationToken,
+        );
       }
       var previousUs = 0;
       Future<void> dispatchPhase({
@@ -1073,6 +1307,7 @@ final class CockpitGestureEngine {
       }) async {
         final phaseStartUs = previousUs;
         for (var step = 1; step <= eventCount; step += 1) {
+          cancellationToken?.throwIfCancelled();
           final t = step / eventCount;
           final nextUs = phaseStartUs + (durationUs * t).round();
           for (final pointer in pointerIds) {
@@ -1085,6 +1320,10 @@ final class CockpitGestureEngine {
             }
             final previousOffset = previousPositions[pointer]!;
             final nextOffset = Offset.lerp(start, end, t)!;
+            final nextPosition = Offset(
+              origin.dx + nextOffset.dx,
+              origin.dy + nextOffset.dy,
+            );
             _dispatchMove(
               pointer: pointer,
               geometry: geometry,
@@ -1092,21 +1331,26 @@ final class CockpitGestureEngine {
                 origin.dx + previousOffset.dx,
                 origin.dy + previousOffset.dy,
               ),
-              nextPosition: Offset(
-                origin.dx + nextOffset.dx,
-                origin.dy + nextOffset.dy,
-              ),
+              nextPosition: nextPosition,
               pointerDeviceKind: PointerDeviceKind.touch,
               buttons: kPrimaryButton,
-              timeStamp: initialHoldDuration + Duration(microseconds: nextUs),
+              timeStamp:
+                  baseTime +
+                  initialHoldDuration +
+                  Duration(microseconds: nextUs),
             );
             previousPositions[pointer] = nextOffset;
-            activePointers[pointer] = Offset(
-              origin.dx + nextOffset.dx,
-              origin.dy + nextOffset.dy,
+            activePointers[pointer] = (
+              position: nextPosition,
+              kind: PointerDeviceKind.touch,
+              device: touchDevice,
             );
           }
-          await _delay(Duration(microseconds: nextUs - previousUs));
+          await _awaitDelay(
+            Duration(microseconds: nextUs - previousUs),
+            delay: delay,
+            cancellationToken: cancellationToken,
+          );
           previousUs = nextUs;
         }
       }
@@ -1128,7 +1372,11 @@ final class CockpitGestureEngine {
           eventCount: recognitionStepCount,
           durationUs: recognitionDurationUs,
         );
-        await _delay(Duration.zero);
+        await _awaitDelay(
+          Duration.zero,
+          delay: delay,
+          cancellationToken: cancellationToken,
+        );
         await dispatchPhase(
           phaseStart: recognitionOffsets,
           phaseEnd: endOffsets,
@@ -1145,17 +1393,28 @@ final class CockpitGestureEngine {
           position: Offset(origin.dx + end.dx, origin.dy + end.dy),
           pointerDeviceKind: PointerDeviceKind.touch,
           timeStamp:
-              initialHoldDuration + duration + const Duration(milliseconds: 24),
+              baseTime +
+              initialHoldDuration +
+              duration +
+              const Duration(milliseconds: 24),
         );
         activePointers.remove(pointer);
       }
-      await _delay(Duration.zero);
+      await _awaitDelay(
+        Duration.zero,
+        delay: delay,
+        cancellationToken: cancellationToken,
+      );
     } catch (_) {
       _cancelActivePointers(
         activePointers,
         geometry: geometry,
-        timeStamp:
-            initialHoldDuration + duration + const Duration(milliseconds: 24),
+        timeStamp: _cancelTimeStamp(
+          baseTime +
+              initialHoldDuration +
+              duration +
+              const Duration(milliseconds: 24),
+        ),
       );
       rethrow;
     }
@@ -1173,6 +1432,8 @@ final class CockpitGestureEngine {
     required PointerDeviceKind pointerDeviceKind,
     required int buttons,
     double? releaseVelocity,
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
   }) async {
     final normalizedWaypoints = _normalizeWaypoints(waypoints);
     if (normalizedWaypoints.length < 2) {
@@ -1195,21 +1456,37 @@ final class CockpitGestureEngine {
       ),
     );
 
-    var active = false;
+    final pointer = _allocatePointerId();
+    final device = _deviceForKind(pointerDeviceKind);
+    final baseTime = _gestureBaseTime();
+    final active = <int, _ActivePointer>{};
     var previous = start;
     try {
+      cancellationToken?.throwIfCancelled();
       _dispatchDown(
-        pointer: 1,
+        pointer: pointer,
         geometry: geometry,
         position: start,
         pointerDeviceKind: pointerDeviceKind,
         buttons: buttons,
-        timeStamp: Duration.zero,
+        timeStamp: baseTime,
       );
-      active = true;
-      await _delay(Duration.zero);
+      active[pointer] = (
+        position: start,
+        kind: pointerDeviceKind,
+        device: device,
+      );
+      await _awaitDelay(
+        Duration.zero,
+        delay: delay,
+        cancellationToken: cancellationToken,
+      );
       if (holdDuration > Duration.zero) {
-        await _delay(holdDuration);
+        await _awaitDelay(
+          holdDuration,
+          delay: delay,
+          cancellationToken: cancellationToken,
+        );
       }
 
       var previousUs = 0;
@@ -1234,6 +1511,7 @@ final class CockpitGestureEngine {
         releaseTo = _clampToViewport(geometry, end);
       }
       for (var index = 0; index < stepCount; index += 1) {
+        cancellationToken?.throwIfCancelled();
         final t = (index + 1) / stepCount;
         final nextUs = (totalUs * t).round();
         var next = sampledPositions[index];
@@ -1251,16 +1529,25 @@ final class CockpitGestureEngine {
           next = start + ((releaseTo - start) * (t * bulkFraction));
         }
         _dispatchMove(
-          pointer: 1,
+          pointer: pointer,
           geometry: geometry,
           previousPosition: previous,
           nextPosition: next,
           pointerDeviceKind: pointerDeviceKind,
           buttons: buttons,
-          timeStamp: holdDuration + Duration(microseconds: nextUs),
+          timeStamp: baseTime + holdDuration + Duration(microseconds: nextUs),
         );
         previous = next;
-        await _delay(Duration(microseconds: nextUs - previousUs));
+        active[pointer] = (
+          position: previous,
+          kind: pointerDeviceKind,
+          device: device,
+        );
+        await _awaitDelay(
+          Duration(microseconds: nextUs - previousUs),
+          delay: delay,
+          cancellationToken: cancellationToken,
+        );
         previousUs = nextUs;
       }
       if (releaseWindowEffectiveUs > 0) {
@@ -1275,51 +1562,58 @@ final class CockpitGestureEngine {
             ? releaseTo - (ray / rayLength * math.min(releaseDist, rayLength))
             : releaseTo;
         for (var step = 1; step <= releaseSteps; step += 1) {
+          cancellationToken?.throwIfCancelled();
           final stepT = step / releaseSteps;
           final nextUs = totalUs + (releaseWindowEffectiveUs * stepT).round();
           final next = tailFrom + ((releaseTo - tailFrom) * stepT);
           _dispatchMove(
-            pointer: 1,
+            pointer: pointer,
             geometry: geometry,
             previousPosition: previous,
             nextPosition: next,
             pointerDeviceKind: pointerDeviceKind,
             buttons: buttons,
-            timeStamp: holdDuration + Duration(microseconds: nextUs),
+            timeStamp: baseTime + holdDuration + Duration(microseconds: nextUs),
           );
           previous = next;
-          await _delay(Duration(microseconds: nextUs - previousUs));
+          active[pointer] = (
+            position: previous,
+            kind: pointerDeviceKind,
+            device: device,
+          );
+          await _awaitDelay(
+            Duration(microseconds: nextUs - previousUs),
+            delay: delay,
+            cancellationToken: cancellationToken,
+          );
           previousUs = nextUs;
         }
       }
 
       _dispatchUp(
-        pointer: 1,
+        pointer: pointer,
         geometry: geometry,
         position: releaseTo,
         pointerDeviceKind: pointerDeviceKind,
         timeStamp:
+            baseTime +
             holdDuration +
             Duration(microseconds: totalUs + releaseWindowEffectiveUs),
       );
-      active = false;
+      active.remove(pointer);
     } catch (_) {
-      if (active) {
-        try {
-          _dispatchCancel(
-            pointer: 1,
-            geometry: geometry,
-            position: previous,
-            pointerDeviceKind: pointerDeviceKind,
-            timeStamp: holdDuration + duration,
-          );
-        } on Object {
-          // Best effort: preserve the original gesture failure.
-        }
-      }
+      _cancelActivePointers(
+        active,
+        geometry: geometry,
+        timeStamp: _cancelTimeStamp(baseTime + holdDuration + duration),
+      );
       rethrow;
     }
-    await _delay(Duration.zero);
+    await _awaitDelay(
+      Duration.zero,
+      delay: delay,
+      cancellationToken: cancellationToken,
+    );
   }
 
   List<Offset> _buildSlopAwareDragWaypoints(
@@ -1598,6 +1892,78 @@ final class CockpitGestureEngine {
     );
   }
 
+  int _allocatePointerId() {
+    _hasDispatchedPointer = true;
+    return _nextPointerId++;
+  }
+
+  Duration _gestureBaseTime() {
+    if (!_hasTimeStamp) {
+      _hasTimeStamp = true;
+      return Duration.zero;
+    }
+    _lastTimeStamp += const Duration(milliseconds: 1);
+    return _lastTimeStamp;
+  }
+
+  Duration _recordTimeStamp(Duration timeStamp) {
+    if (timeStamp > _lastTimeStamp) {
+      _lastTimeStamp = timeStamp;
+    }
+    _hasTimeStamp = true;
+    return timeStamp;
+  }
+
+  Duration _cancelTimeStamp(Duration candidate) {
+    return candidate >= _lastTimeStamp ? candidate : _lastTimeStamp;
+  }
+
+  Future<void> _awaitDelay(
+    Duration duration, {
+    CockpitGestureDelay? delay,
+    CockpitExecutionCancellationToken? cancellationToken,
+  }) {
+    cancellationToken?.throwIfCancelled();
+    final effectiveDelay = delay ?? _delay;
+    if (cancellationToken == null) {
+      return (effectiveDelay ?? _defaultDelay)(duration);
+    }
+    WidgetsBinding? binding;
+    try {
+      binding = WidgetsBinding.instance;
+    } on Object {
+      binding = null;
+    }
+    if (effectiveDelay == null &&
+        (binding == null || !_isTestBinding(binding))) {
+      return cancellationToken.delay(duration);
+    }
+    final completer = Completer<void>();
+    late final void Function() removeListener;
+    removeListener = cancellationToken.addListener(() {
+      if (!completer.isCompleted) {
+        completer.completeError(
+          CockpitExecutionCancelledException(cancellationToken.reason),
+        );
+      }
+    });
+    Future<void>.sync(() => (effectiveDelay ?? _defaultDelay)(duration)).then(
+      (_) {
+        removeListener();
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        removeListener();
+        if (!completer.isCompleted) {
+          completer.completeError(error, stackTrace);
+        }
+      },
+    );
+    return completer.future;
+  }
+
   void _dispatchDown({
     required int pointer,
     required CockpitTargetGeometry geometry,
@@ -1609,7 +1975,7 @@ final class CockpitGestureEngine {
     final clampedPosition = _clampToViewport(geometry, position);
     _handlePointerEvent(
       PointerDownEvent(
-        timeStamp: timeStamp,
+        timeStamp: _recordTimeStamp(timeStamp),
         pointer: pointer,
         device: _deviceForKind(pointerDeviceKind),
         kind: pointerDeviceKind,
@@ -1633,7 +1999,7 @@ final class CockpitGestureEngine {
     final clampedNext = _clampToViewport(geometry, nextPosition);
     _handlePointerEvent(
       PointerMoveEvent(
-        timeStamp: timeStamp,
+        timeStamp: _recordTimeStamp(timeStamp),
         pointer: pointer,
         device: _deviceForKind(pointerDeviceKind),
         kind: pointerDeviceKind,
@@ -1655,7 +2021,7 @@ final class CockpitGestureEngine {
     final clampedPosition = _clampToViewport(geometry, position);
     _handlePointerEvent(
       PointerUpEvent(
-        timeStamp: timeStamp,
+        timeStamp: _recordTimeStamp(timeStamp),
         pointer: pointer,
         device: _deviceForKind(pointerDeviceKind),
         kind: pointerDeviceKind,
@@ -1670,14 +2036,15 @@ final class CockpitGestureEngine {
     required CockpitTargetGeometry geometry,
     required Offset position,
     required PointerDeviceKind pointerDeviceKind,
+    int? device,
     required Duration timeStamp,
   }) {
     final clampedPosition = _clampToViewport(geometry, position);
     _handlePointerEvent(
       PointerCancelEvent(
-        timeStamp: timeStamp,
+        timeStamp: _recordTimeStamp(timeStamp),
         pointer: pointer,
-        device: _deviceForKind(pointerDeviceKind),
+        device: device ?? _deviceForKind(pointerDeviceKind),
         kind: pointerDeviceKind,
         position: clampedPosition,
         viewId: geometry.viewId,
@@ -1709,7 +2076,7 @@ final class CockpitGestureEngine {
   }) {
     _handlePointerEvent(
       PointerPanZoomStartEvent(
-        timeStamp: timeStamp,
+        timeStamp: _recordTimeStamp(timeStamp),
         pointer: pointer,
         device: _deviceForKind(PointerDeviceKind.trackpad),
         position: _clampToViewport(geometry, position),
@@ -1730,7 +2097,7 @@ final class CockpitGestureEngine {
   }) {
     _handlePointerEvent(
       PointerPanZoomUpdateEvent(
-        timeStamp: timeStamp,
+        timeStamp: _recordTimeStamp(timeStamp),
         pointer: pointer,
         device: _deviceForKind(PointerDeviceKind.trackpad),
         position: _clampToViewport(geometry, position),
@@ -1751,7 +2118,7 @@ final class CockpitGestureEngine {
   }) {
     _handlePointerEvent(
       PointerPanZoomEndEvent(
-        timeStamp: timeStamp,
+        timeStamp: _recordTimeStamp(timeStamp),
         pointer: pointer,
         device: _deviceForKind(PointerDeviceKind.trackpad),
         position: _clampToViewport(geometry, position),

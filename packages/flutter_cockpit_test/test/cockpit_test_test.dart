@@ -663,6 +663,21 @@ void main() {
       );
       expect(replaced.result.success, isTrue);
 
+      final overwritten = await cockpit.setTextEditingValue(
+        'Message',
+        text: 'cockpit edited',
+      );
+      expect(overwritten.result.success, isTrue);
+      expect(
+        cockpit
+            .snapshot()
+            .visibleTargets
+            .firstWhere((target) => target.text == 'Message')
+            .control
+            ?.value,
+        'cockpit edited',
+      );
+
       final selected = await cockpit.selectText('Message', start: 0, end: 5);
       expect(selected.result.success, isTrue);
 

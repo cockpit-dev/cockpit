@@ -5,6 +5,7 @@ import '../../control/cockpit_command.dart';
 import '../../control/cockpit_command_type.dart';
 import '../../runtime/cockpit_ui_idle_waiter.dart';
 import '../../runtime/cockpit_visual_frame_driver.dart';
+import '../../runtime/flutter_cockpit.dart';
 import 'cockpit_command_context.dart';
 
 typedef CockpitRouteTargetsWaiter =
@@ -12,16 +13,22 @@ typedef CockpitRouteTargetsWaiter =
 typedef CockpitUsesTestBindingProbe = bool Function();
 
 const Duration _hiddenVisualFrameBudget = Duration(milliseconds: 640);
+const Duration _minPreActionRepeatingFrameWait = Duration(milliseconds: 128);
+const Duration _minPostActionRepeatingFrameWait = Duration(milliseconds: 288);
 
 final class CockpitPostActionSettleCoordinator {
   CockpitPostActionSettleCoordinator({
     required CockpitInAppCommandContext context,
     CockpitUsesTestBindingProbe? usesTestBinding,
+    CockpitUiIdleStateProbe? isRouteTransitioning,
   }) : _context = context,
-       _usesTestBinding = usesTestBinding ?? _defaultUsesTestBinding;
+       _usesTestBinding = usesTestBinding ?? _defaultUsesTestBinding,
+       _isRouteTransitioning =
+           isRouteTransitioning ?? _defaultIsRouteTransitioning;
 
   final CockpitInAppCommandContext _context;
   final CockpitUsesTestBindingProbe _usesTestBinding;
+  final CockpitUiIdleStateProbe _isRouteTransitioning;
 
   bool get isHiddenVisualSurface {
     if (!_supportsHiddenFrameDriving()) {
@@ -35,13 +42,12 @@ final class CockpitPostActionSettleCoordinator {
     }
   }
 
-  Future<void> settleBeforeObservation() async {
-    await waitForCockpitUiIdle(
-      quietWindow: _context.interactionPolicy.uiIdleQuietWindow,
-      timeout: _context.interactionPolicy.uiIdleTimeout,
-      waitTick: _context.waitTickHandler,
-      ensureVisualFrame: ensureVisualFrame,
-      includeNetworkIdle: false,
+  Future<void> settleBeforeObservation() {
+    return _settleScheduler(
+      maxRepeatingFrameWait: _repeatingFrameWait(
+        multiplier: 3,
+        minimum: _minPostActionRepeatingFrameWait,
+      ),
     );
   }
 
@@ -54,6 +60,11 @@ final class CockpitPostActionSettleCoordinator {
       waitTick: _context.waitTickHandler,
       waitForNetworkIdle: _context.waitForNetworkIdleHandler,
       ensureVisualFrame: ensureVisualFrame,
+      isRouteTransitioning: _isRouteTransitioning,
+      maxRepeatingFrameWait: _repeatingFrameWait(
+        multiplier: 3,
+        minimum: _minPostActionRepeatingFrameWait,
+      ),
       includeNetworkIdle: includeNetworkIdle,
     );
   }
@@ -63,8 +74,38 @@ final class CockpitPostActionSettleCoordinator {
     required CockpitCommandType commandType,
   }) async {
     await _context.postActionSettler();
-    await settleBeforeObservation();
+    await _settleScheduler(
+      maxRepeatingFrameWait: _repeatingFrameWait(
+        multiplier: 1,
+        minimum: _minPreActionRepeatingFrameWait,
+      ),
+    );
     await _waitForPreActionContinuity(command, commandType: commandType);
+  }
+
+  Future<void> _settleScheduler({
+    required Duration maxRepeatingFrameWait,
+  }) async {
+    await waitForCockpitUiIdle(
+      quietWindow: _context.interactionPolicy.uiIdleQuietWindow,
+      timeout: _context.interactionPolicy.uiIdleTimeout,
+      waitTick: _context.waitTickHandler,
+      ensureVisualFrame: ensureVisualFrame,
+      isRouteTransitioning: _isRouteTransitioning,
+      maxRepeatingFrameWait: maxRepeatingFrameWait,
+      includeNetworkIdle: false,
+    );
+  }
+
+  Duration _repeatingFrameWait({
+    required int multiplier,
+    required Duration minimum,
+  }) {
+    final candidate = _maxDuration(
+      _context.interactionPolicy.uiIdleQuietWindow * multiplier,
+      minimum,
+    );
+    return _minDuration(candidate, _context.interactionPolicy.uiIdleTimeout);
   }
 
   Future<void> stabilizeAfterAction(
@@ -289,6 +330,11 @@ final class CockpitPostActionSettleCoordinator {
 
   Duration _minDuration(Duration left, Duration right) {
     return left <= right ? left : right;
+  }
+
+  static bool _defaultIsRouteTransitioning() {
+    return FlutterCockpit.isInitialized &&
+        FlutterCockpit.binding.isRouteTransitioning;
   }
 
   static bool _defaultUsesTestBinding() {

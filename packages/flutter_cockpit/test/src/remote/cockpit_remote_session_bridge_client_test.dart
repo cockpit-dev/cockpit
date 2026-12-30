@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_cockpit/src/remote/cockpit_remote_bridge_protocol.dart';
 import 'package:flutter_cockpit/src/remote/cockpit_remote_session_bridge_client.dart';
 import 'package:flutter_cockpit/src/remote/cockpit_remote_session_configuration.dart';
+import 'package:flutter_cockpit/src/remote/cockpit_remote_session_endpoint_handler.dart';
 import 'package:test/test.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -68,6 +70,63 @@ void main() {
       expect(authenticated.publicBaseUri.hasQuery, isFalse);
     },
   );
+
+  test(
+    'bridge client reconnects when sending a response throws synchronously',
+    () async {
+      final firstChannel = _FakeWebSocketChannel(
+        ready: Future<void>.value(),
+        throwOnAdd: StateError('socket closed'),
+        throwOnSinkClose: StateError('sink already closed'),
+      );
+      final secondChannel = _FakeWebSocketChannel(ready: Future<void>.value());
+      final createdChannels = <_FakeWebSocketChannel>[];
+
+      final client = CockpitRemoteSessionBridgeClient(
+        configuration: const CockpitRemoteSessionConfiguration(
+          enabled: true,
+          autoStart: false,
+          host: '127.0.0.1',
+          port: 59331,
+          routePrefix: '/cockpit',
+        ),
+        protocol: CockpitRemoteSessionBridgeProtocol(
+          requestHandler: (_) async =>
+              const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+                'ok': true,
+              }),
+        ),
+        reconnectDelay: Duration.zero,
+        delay: (_) async {},
+        channelConnector: (_) {
+          final channel = createdChannels.isEmpty
+              ? firstChannel
+              : secondChannel;
+          createdChannels.add(channel);
+          return channel;
+        },
+      );
+      addTearDown(client.close);
+
+      await client.start();
+      firstChannel.emit(
+        jsonEncode(
+          const CockpitRemoteBridgeRequest(
+            requestId: 'req-1',
+            method: 'GET',
+            path: '/cockpit/ping',
+          ).toJson(),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(createdChannels, hasLength(2));
+      expect(firstChannel.sink.closeCount, 1);
+      expect(secondChannel.sink.closeCount, 0);
+    },
+  );
 }
 
 _CockpitRemoteSessionBridgeClientFactory _buildRecordingClient(
@@ -101,15 +160,26 @@ typedef _CockpitRemoteSessionBridgeClientFactory =
     CockpitRemoteSessionBridgeClient Function({required String authToken});
 
 final class _FakeWebSocketChannel implements WebSocketChannel {
-  _FakeWebSocketChannel({required this.ready});
+  _FakeWebSocketChannel({
+    required this.ready,
+    Object? throwOnAdd,
+    Object? throwOnSinkClose,
+  }) : _sink = _FakeWebSocketSink(
+         throwOnAdd: throwOnAdd,
+         throwOnClose: throwOnSinkClose,
+       );
 
   final StreamController<Object?> _controller = StreamController<Object?>();
-  final _FakeWebSocketSink _sink = _FakeWebSocketSink();
+  final _FakeWebSocketSink _sink;
 
   @override
   final Future<void> ready;
 
   int closeCount = 0;
+
+  void emit(Object? message) {
+    _controller.add(message);
+  }
 
   @override
   String? get protocol => null;
@@ -124,7 +194,7 @@ final class _FakeWebSocketChannel implements WebSocketChannel {
   Stream<Object?> get stream => _controller.stream;
 
   @override
-  WebSocketSink get sink => _sink;
+  _FakeWebSocketSink get sink => _sink;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -137,10 +207,13 @@ final class _FakeWebSocketChannel implements WebSocketChannel {
 }
 
 final class _FakeWebSocketSink implements WebSocketSink {
-  _FakeWebSocketSink();
+  _FakeWebSocketSink({this.throwOnAdd, this.throwOnClose});
 
+  final Object? throwOnAdd;
+  final Object? throwOnClose;
   final List<Object?> sentMessages = <Object?>[];
   final Completer<void> _doneCompleter = Completer<void>();
+  int closeCount = 0;
 
   @override
   Future<void> addStream(Stream stream) async {
@@ -151,6 +224,10 @@ final class _FakeWebSocketSink implements WebSocketSink {
 
   @override
   void add(Object? data) {
+    final error = throwOnAdd;
+    if (error != null) {
+      throw error;
+    }
     sentMessages.add(data);
   }
 
@@ -159,8 +236,13 @@ final class _FakeWebSocketSink implements WebSocketSink {
 
   @override
   Future<void> close([int? closeCode, String? closeReason]) async {
+    closeCount += 1;
     if (!_doneCompleter.isCompleted) {
       _doneCompleter.complete();
+    }
+    final error = throwOnClose;
+    if (error != null) {
+      throw error;
     }
   }
 

@@ -748,7 +748,8 @@ void main() {
           'origin': 'https://untrusted.example',
         },
       );
-      expect(wrongOrigin.statusCode, HttpStatus.unauthorized);
+      expect(wrongOrigin.statusCode, HttpStatus.forbidden);
+      expect(wrongOrigin.body['error'], 'originNotAllowed');
 
       final lowerCaseBearer = await _readJsonResponse(
         server.baseUri!.resolve('/ping'),
