@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/todo_app_service.dart';
 import '../../app/todo_sync_state.dart';
+import '../../l10n/todo_strings.dart';
 import '../../model/todo_settings.dart';
 import '../theme/orbit_todo_theme.dart';
 import '../widgets/editorial_section.dart';
@@ -87,6 +88,7 @@ final class _SettingsScreenState extends State<SettingsScreen> {
       builder: (context, _) {
         final theme = Theme.of(context);
         final colorScheme = theme.colorScheme;
+        final strings = TodoStrings.of(context);
         final syncState = widget.service.syncState;
         final canResetSyncState =
             !syncState.isChecking &&
@@ -95,7 +97,7 @@ final class _SettingsScreenState extends State<SettingsScreen> {
                 syncState.endpoint != null ||
                 syncState.checkedAt != null);
         return Scaffold(
-          appBar: AppBar(title: const Text('Settings')),
+          appBar: AppBar(title: Text(strings.settingsTitle)),
           body: DecoratedBox(
             decoration: BoxDecoration(color: theme.scaffoldBackgroundColor),
             child: ListView(
@@ -116,7 +118,7 @@ final class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       const SizedBox(height: 10),
                       Text(
-                        'Tune the workspace.',
+                        strings.settingsHeadline,
                         style: theme.textTheme.headlineSmall,
                       ),
                       const SizedBox(height: 10),
@@ -144,7 +146,10 @@ final class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ),
                       const SizedBox(height: 10),
-                      Text('Appearance', style: theme.textTheme.headlineSmall),
+                      Text(
+                        strings.appearanceTitle,
+                        style: theme.textTheme.headlineSmall,
+                      ),
                       const SizedBox(height: 6),
                       Text(
                         'Choose the visual mode and reading density used across the workspace.',
@@ -207,7 +212,7 @@ final class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       const SizedBox(height: 10),
                       Text(
-                        'Workflow defaults',
+                        strings.workflowDefaultsTitle,
                         style: theme.textTheme.headlineSmall,
                       ),
                       const SizedBox(height: 6),
@@ -251,7 +256,7 @@ final class _SettingsScreenState extends State<SettingsScreen> {
                         },
                       ),
                       _SettingsToggleRow(
-                        title: 'Use compact task rows',
+                        title: strings.compactRowsLabel,
                         value: _compactMode,
                         onChanged: (value) {
                           setState(() {
@@ -277,7 +282,7 @@ final class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       const SizedBox(height: 10),
                       Text(
-                        'Storage and delivery',
+                        strings.storageAndDeliveryTitle,
                         style: theme.textTheme.headlineSmall,
                       ),
                       const SizedBox(height: 6),
@@ -568,7 +573,7 @@ final class _SettingsScreenState extends State<SettingsScreen> {
               child: FilledButton.icon(
                 onPressed: _save,
                 icon: const Icon(Icons.save_outlined),
-                label: const Text('Save settings'),
+                label: Text(strings.saveSettings),
               ),
             ),
           ),

@@ -11,6 +11,7 @@ enum CockpitTestConditionKind {
   uiIdle,
   networkIdle,
   worldRuleHit,
+  runtimeEvent,
 }
 
 enum CockpitTestConditionState { matched, notMatched, error }
@@ -27,6 +28,8 @@ final class CockpitTestConditionTemplate {
     this.quietMs,
     this.ruleId,
     this.minHits,
+    this.eventName,
+    this.where,
   }) {
     _validate();
   }
@@ -40,6 +43,8 @@ final class CockpitTestConditionTemplate {
   final CockpitTestTemplateValue? quietMs;
   final CockpitTestTemplateValue? ruleId;
   final CockpitTestTemplateValue? minHits;
+  final CockpitTestTemplateValue? eventName;
+  final CockpitTestTemplateValue? where;
 
   /// Encodes this CockpitTestConditionTemplate as a JSON object.
   Map<String, Object?> toJson() => <String, Object?>{
@@ -52,6 +57,8 @@ final class CockpitTestConditionTemplate {
     if (quietMs != null) 'quietMs': quietMs!.toJson(),
     if (ruleId != null) 'ruleId': ruleId!.toJson(),
     if (minHits != null) 'minHits': minHits!.toJson(),
+    if (eventName != null) 'name': eventName!.toJson(),
+    if (where != null) 'where': where!.toJson(),
   };
 
   /// Decodes a CockpitTestConditionTemplate from a JSON object.
@@ -72,6 +79,8 @@ final class CockpitTestConditionTemplate {
         'quietMs',
         'ruleId',
         'minHits',
+        'name',
+        'where',
       },
       path,
       required: const <String>{'type'},
@@ -137,6 +146,20 @@ final class CockpitTestConditionTemplate {
               expectedType: CockpitTestValueType.integer,
               path: '$path.minHits',
             ),
+      eventName: json['name'] == null
+          ? null
+          : CockpitTestTemplateValue.fromJson(
+              json['name'],
+              expectedType: CockpitTestValueType.string,
+              path: '$path.name',
+            ),
+      where: json['where'] == null
+          ? null
+          : CockpitTestTemplateValue.fromJson(
+              json['where'],
+              expectedType: CockpitTestValueType.json,
+              path: '$path.where',
+            ),
     );
   }
 
@@ -149,7 +172,9 @@ final class CockpitTestConditionTemplate {
             route != null ||
             quietMs != null ||
             ruleId != null ||
-            minHits != null) {
+            minHits != null ||
+            eventName != null ||
+            where != null) {
           throw const FormatException(
             'visible condition requires locator and accepts only expected.',
           );
@@ -161,7 +186,9 @@ final class CockpitTestConditionTemplate {
             route != null ||
             quietMs != null ||
             ruleId != null ||
-            minHits != null) {
+            minHits != null ||
+            eventName != null ||
+            where != null) {
           throw const FormatException(
             'text condition requires locator and text and accepts only matchMode.',
           );
@@ -174,7 +201,9 @@ final class CockpitTestConditionTemplate {
             matchMode != null ||
             quietMs != null ||
             ruleId != null ||
-            minHits != null) {
+            minHits != null ||
+            eventName != null ||
+            where != null) {
           throw const FormatException('route condition requires only route.');
         }
       case CockpitTestConditionKind.uiIdle ||
@@ -185,7 +214,9 @@ final class CockpitTestConditionTemplate {
             matchMode != null ||
             route != null ||
             ruleId != null ||
-            minHits != null) {
+            minHits != null ||
+            eventName != null ||
+            where != null) {
           throw FormatException('${kind.name} condition accepts only quietMs.');
         }
       case CockpitTestConditionKind.worldRuleHit:
@@ -195,7 +226,9 @@ final class CockpitTestConditionTemplate {
             text != null ||
             matchMode != null ||
             route != null ||
-            quietMs != null) {
+            quietMs != null ||
+            eventName != null ||
+            where != null) {
           throw const FormatException(
             'worldRuleHit condition requires ruleId and accepts only minHits.',
           );
@@ -208,6 +241,32 @@ final class CockpitTestConditionTemplate {
           throw const FormatException(
             'worldRuleHit minHits must be at least 1.',
           );
+        }
+      case CockpitTestConditionKind.runtimeEvent:
+        if (eventName == null ||
+            locator != null ||
+            expected != null ||
+            text != null ||
+            matchMode != null ||
+            route != null ||
+            quietMs != null ||
+            ruleId != null ||
+            minHits != null) {
+          throw const FormatException(
+            'runtimeEvent condition requires name and accepts only where.',
+          );
+        }
+        if (eventName!.kind == CockpitTestTemplateValueKind.literal) {
+          final raw = CockpitTestValueReader.string(
+            eventName!.value,
+            r'$.name',
+          );
+          if (raw.trim().isEmpty) {
+            throw const FormatException('runtimeEvent name must not be empty.');
+          }
+        }
+        if (where?.kind == CockpitTestTemplateValueKind.literal) {
+          CockpitTestValueReader.object(where!.value, r'$.where');
         }
     }
     if (quietMs?.kind == CockpitTestTemplateValueKind.literal &&
@@ -234,7 +293,9 @@ final class CockpitTestCondition {
     this.quietMs,
     this.ruleId,
     this.minHits,
-  }) {
+    this.eventName,
+    Map<String, Object?>? where,
+  }) : where = where == null ? null : Map<String, Object?>.unmodifiable(where) {
     CockpitTestConditionTemplate(
       kind: kind,
       locator: locator == null
@@ -280,6 +341,18 @@ final class CockpitTestCondition {
               minHits,
               expectedType: CockpitTestValueType.integer,
             ),
+      eventName: eventName == null
+          ? null
+          : CockpitTestTemplateValue.literal(
+              eventName,
+              expectedType: CockpitTestValueType.string,
+            ),
+      where: this.where == null
+          ? null
+          : CockpitTestTemplateValue.literal(
+              this.where,
+              expectedType: CockpitTestValueType.json,
+            ),
     );
     if (quietMs != null && quietMs! <= 0) {
       throw const FormatException('Condition quietMs must be positive.');
@@ -299,6 +372,8 @@ final class CockpitTestCondition {
   final int? quietMs;
   final String? ruleId;
   final int? minHits;
+  final String? eventName;
+  final Map<String, Object?>? where;
 
   /// Encodes this CockpitTestCondition as a JSON object.
   Map<String, Object?> toJson() => <String, Object?>{
@@ -311,6 +386,8 @@ final class CockpitTestCondition {
     if (quietMs != null) 'quietMs': quietMs,
     if (ruleId != null) 'ruleId': ruleId,
     if (minHits != null) 'minHits': minHits,
+    if (eventName != null) 'name': eventName,
+    if (where != null) 'where': where,
   };
 
   /// Decodes a CockpitTestCondition from a JSON object.
@@ -326,6 +403,7 @@ final class CockpitTestCondition {
       return candidate.value;
     }
 
+    final rawWhere = literal(template.where, 'where');
     return CockpitTestCondition(
       kind: template.kind,
       locator: template.locator == null
@@ -341,6 +419,10 @@ final class CockpitTestCondition {
       quietMs: literal(template.quietMs, 'quietMs') as int?,
       ruleId: literal(template.ruleId, 'ruleId') as String?,
       minHits: literal(template.minHits, 'minHits') as int?,
+      eventName: literal(template.eventName, 'name') as String?,
+      where: rawWhere == null
+          ? null
+          : Map<String, Object?>.from(rawWhere as Map<Object?, Object?>),
     );
   }
 }

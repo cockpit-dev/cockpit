@@ -36,6 +36,7 @@ import '../recording/cockpit_recording_result.dart';
 import '../recording/cockpit_recording_session.dart';
 import '../recording/cockpit_recording_state.dart';
 import 'cockpit_capabilities.dart';
+import 'cockpit_flutter_runtime_observer.dart';
 import 'cockpit_native_viewport.dart';
 import 'cockpit_process_id.dart';
 import 'cockpit_remote_session_platform.dart';
@@ -521,7 +522,9 @@ final class FlutterCockpitBinding {
   }
 
   CockpitWorldController _createWorldController() {
-    extensionRegistry = CockpitExtensionRegistry();
+    extensionRegistry = CockpitExtensionRegistry(
+      eventSink: _BindingEventSink(this),
+    );
     _httpWorldTransport = CockpitHttpWorldTransport();
     wsWorldTransport = CockpitWsWorldTransport();
     environmentWorldTransport = CockpitEnvironmentWorldTransport(
@@ -1855,6 +1858,36 @@ final class _FlutterCockpitNavigatorObserver extends NavigatorObserver {
       _routes.add(newRoute);
     }
     _onRouteChanged(this, newRoute);
+  }
+}
+
+final class _BindingEventSink implements CockpitEventSink {
+  const _BindingEventSink(this._binding);
+
+  final FlutterCockpitBinding _binding;
+
+  @override
+  void emit(
+    String name, [
+    Map<String, Object?> payload = const <String, Object?>{},
+  ]) {
+    final observer = _binding.runtimeObserver;
+    if (observer is! CockpitFlutterRuntimeObserver) {
+      return;
+    }
+    Map<String, Object?> sanitized;
+    try {
+      sanitized = sanitizeCockpitExtensionPayload(
+        payload,
+        maxChars: _binding.extensionRegistry.maxPayloadChars,
+        maxDepth: _binding.extensionRegistry.maxPayloadDepth,
+      );
+    } on FormatException catch (error) {
+      sanitized = <String, Object?>{'payloadError': error.message};
+    } on Object catch (error) {
+      sanitized = <String, Object?>{'payloadError': '$error'};
+    }
+    observer.recordEmittedEvent(name, sanitized);
   }
 }
 

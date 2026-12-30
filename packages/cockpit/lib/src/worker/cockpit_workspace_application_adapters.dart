@@ -177,6 +177,11 @@ final class CockpitWorkspaceApplicationAdapters {
       idField: 'sessionId',
     ),
     const _OperationSpec.read(
+      'ui.inspectStyle',
+      'workspace.ui',
+      idField: 'sessionId',
+    ),
+    const _OperationSpec.read(
       'surface.inspect',
       'workspace.ui',
       idField: 'sessionId',

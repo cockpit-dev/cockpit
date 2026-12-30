@@ -645,6 +645,7 @@ const Set<String> _sessionResourceKinds = <String>{
   'session.development.stop',
   'development.probe.collect',
   'ui.inspect',
+  'ui.inspectStyle',
   'surface.inspect',
   'logs.read',
   'network.read',

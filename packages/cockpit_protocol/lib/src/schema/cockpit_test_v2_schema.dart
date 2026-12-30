@@ -704,6 +704,9 @@ const String cockpitTestV2SchemaJson = r'''
         },
         {
           "$ref": "#/$defs/worldRuleHitCondition"
+        },
+        {
+          "$ref": "#/$defs/runtimeEventCondition"
         }
       ]
     },
@@ -783,6 +786,75 @@ const String cockpitTestV2SchemaJson = r'''
       },
       "required": ["type", "ruleId"],
       "additionalProperties": false
+    },
+    "runtimeEventCondition": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "runtimeEvent"
+        },
+        "name": {
+          "$ref": "#/$defs/stringTemplate"
+        },
+        "where": {
+          "$ref": "#/$defs/objectTemplate"
+        }
+      },
+      "required": ["type", "name"],
+      "additionalProperties": false
+    },
+    "objectTemplate": {
+      "oneOf": [
+        {
+          "type": "object",
+          "not": {
+            "$ref": "#/$defs/variableReference"
+          }
+        },
+        {
+          "$ref": "#/$defs/variableReference"
+        }
+      ]
+    },
+    "nonEmptyObjectTemplate": {
+      "oneOf": [
+        {
+          "type": "object",
+          "minProperties": 1,
+          "not": {
+            "$ref": "#/$defs/variableReference"
+          }
+        },
+        {
+          "$ref": "#/$defs/variableReference"
+        }
+      ]
+    },
+    "stringListTemplate": {
+      "oneOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "$ref": "#/$defs/variableReference"
+        }
+      ]
+    },
+    "nonEmptyStringListTemplate": {
+      "oneOf": [
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        {
+          "$ref": "#/$defs/variableReference"
+        }
+      ]
     },
     "positiveNumberTemplate": {
       "oneOf": [
@@ -1219,10 +1291,28 @@ const String cockpitTestV2SchemaJson = r'''
           "$ref": "#/$defs/assertTextAction"
         },
         {
+          "$ref": "#/$defs/assertStyleAction"
+        },
+        {
+          "$ref": "#/$defs/assertNoRuntimeErrorsAction"
+        },
+        {
           "$ref": "#/$defs/assertScreenshotAction"
         },
         {
           "$ref": "#/$defs/assertWorldHitsAction"
+        },
+        {
+          "$ref": "#/$defs/navigateAction"
+        },
+        {
+          "$ref": "#/$defs/openDeepLinkAction"
+        },
+        {
+          "$ref": "#/$defs/simulateLifecycleAction"
+        },
+        {
+          "$ref": "#/$defs/setClipboardAction"
         },
         {
           "$ref": "#/$defs/travelAction"
@@ -1979,6 +2069,138 @@ const String cockpitTestV2SchemaJson = r'''
       "required": ["type", "text"],
       "additionalProperties": false
     },
+    "assertStyleAction": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "assertStyle"
+        },
+        "locator": {
+          "$ref": "#/$defs/locator"
+        },
+        "style": {
+          "$ref": "#/$defs/nonEmptyObjectTemplate"
+        }
+      },
+      "patternProperties": {
+        "^x-[A-Za-z0-9][A-Za-z0-9._-]*$": true
+      },
+      "required": ["type", "locator", "style"],
+      "additionalProperties": false
+    },
+    "assertNoRuntimeErrorsAction": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "assertNoRuntimeErrors"
+        },
+        "includeWarnings": {
+          "$ref": "#/$defs/booleanTemplate"
+        },
+        "ignoreErrorPatterns": {
+          "$ref": "#/$defs/stringListTemplate"
+        }
+      },
+      "patternProperties": {
+        "^x-[A-Za-z0-9][A-Za-z0-9._-]*$": true
+      },
+      "required": ["type"],
+      "additionalProperties": false
+    },
+    "navigateAction": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "navigate"
+        },
+        "path": {
+          "$ref": "#/$defs/stringTemplate"
+        },
+        "query": {
+          "$ref": "#/$defs/objectTemplate"
+        },
+        "params": {
+          "$ref": "#/$defs/objectTemplate"
+        },
+        "mode": {
+          "oneOf": [
+            {
+              "enum": ["push", "replace", "reset"]
+            },
+            {
+              "$ref": "#/$defs/variableReference"
+            }
+          ]
+        }
+      },
+      "patternProperties": {
+        "^x-[A-Za-z0-9][A-Za-z0-9._-]*$": true
+      },
+      "required": ["type", "path"],
+      "additionalProperties": false
+    },
+    "openDeepLinkAction": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "openDeepLink"
+        },
+        "url": {
+          "$ref": "#/$defs/stringTemplate"
+        }
+      },
+      "patternProperties": {
+        "^x-[A-Za-z0-9][A-Za-z0-9._-]*$": true
+      },
+      "required": ["type", "url"],
+      "additionalProperties": false
+    },
+    "simulateLifecycleAction": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "simulateLifecycle"
+        },
+        "state": {
+          "oneOf": [
+            {
+              "enum": [
+                "resumed",
+                "inactive",
+                "hidden",
+                "paused",
+                "detached",
+                "memoryPressure"
+              ]
+            },
+            {
+              "$ref": "#/$defs/variableReference"
+            }
+          ]
+        }
+      },
+      "patternProperties": {
+        "^x-[A-Za-z0-9][A-Za-z0-9._-]*$": true
+      },
+      "required": ["type", "state"],
+      "additionalProperties": false
+    },
+    "setClipboardAction": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "setClipboard"
+        },
+        "text": {
+          "$ref": "#/$defs/stringTemplate"
+        }
+      },
+      "patternProperties": {
+        "^x-[A-Za-z0-9][A-Za-z0-9._-]*$": true
+      },
+      "required": ["type", "text"],
+      "additionalProperties": false
+    },
     "assertScreenshotAction": {
       "type": "object",
       "properties": {
@@ -2002,6 +2224,40 @@ const String cockpitTestV2SchemaJson = r'''
         },
         "captureOptions": {
           "$ref": "#/$defs/captureOptionsTemplate"
+        },
+        "ignoreRegions": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "minProperties": 1
+              }
+            },
+            {
+              "$ref": "#/$defs/variableReference"
+            }
+          ]
+        },
+        "comparisonMode": {
+          "oneOf": [
+            {
+              "enum": ["exact", "perceptual"]
+            },
+            {
+              "$ref": "#/$defs/variableReference"
+            }
+          ]
+        },
+        "captureLayer": {
+          "oneOf": [
+            {
+              "enum": ["auto", "flutter", "native"]
+            },
+            {
+              "$ref": "#/$defs/variableReference"
+            }
+          ]
         }
       },
       "patternProperties": {
@@ -2122,6 +2378,9 @@ const String cockpitTestV2SchemaJson = r'''
       "properties": {
         "type": {
           "const": "describeApp"
+        },
+        "namespaces": {
+          "$ref": "#/$defs/nonEmptyStringListTemplate"
         }
       },
       "patternProperties": {

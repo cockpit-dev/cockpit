@@ -98,12 +98,39 @@ final class CockpitRemoteAutomationAdapter
     final maxDifferingPixelRatio =
         (command.parameters['maxDifferingPixelRatio'] as num?)?.toDouble() ??
         0.01;
+    final CockpitVisualComparisonMode comparisonMode;
+    final String captureLayer;
+    try {
+      comparisonMode = parseCockpitVisualComparisonMode(
+        command.parameters['comparisonMode'],
+      );
+      captureLayer = parseCockpitVisualCaptureLayer(
+        command.parameters['captureLayer'],
+      );
+    } on FormatException catch (error) {
+      return _failure(
+        command,
+        stopwatch,
+        CockpitCommandError(
+          code: 'invalidVisualAssertion',
+          message: error.message,
+        ),
+      );
+    }
     final stem = _artifactStem(
       command.parameters['name'] as String? ??
           command.parameters['artifactName'] as String? ??
           command.commandId,
     );
     final configuredCapture = command.screenshotRequest;
+    final captureProfile = switch (captureLayer) {
+      'flutter' => CockpitCaptureProfile.flutterPreferred,
+      'native' => CockpitCaptureProfile.nativePreferred,
+      _ => configuredCapture?.profile ?? CockpitCaptureProfile.flutterPreferred,
+    };
+    final allowFallback = captureLayer == 'flutter'
+        ? false
+        : configuredCapture?.allowFallback ?? false;
     final capture = await _client.executeDetailed(
       command.copyWith(
         commandType: CockpitCommandType.captureScreenshot,
@@ -115,10 +142,8 @@ final class CockpitRemoteAutomationAdapter
               configuredCapture?.includeSnapshot ?? command.locator != null,
           attachToStep: configuredCapture?.attachToStep ?? true,
           snapshotOptions: configuredCapture?.snapshotOptions,
-          profile:
-              configuredCapture?.profile ??
-              CockpitCaptureProfile.flutterPreferred,
-          allowFallback: configuredCapture?.allowFallback ?? false,
+          profile: captureProfile,
+          allowFallback: allowFallback,
           cropLocator: configuredCapture?.cropLocator ?? command.locator,
         ),
       ),
@@ -188,11 +213,21 @@ final class CockpitRemoteAutomationAdapter
     }
 
     try {
+      final ignoreRegions = await resolveCockpitVisualIgnoreRegions(
+        command.parameters['ignoreRegions'],
+        resolveSelector: (selectorJson) => _resolveIgnoreRegion(
+          selectorJson,
+          cropLocator: configuredCapture?.cropLocator ?? command.locator,
+          cancellation: cancellation,
+        ),
+      );
       final comparison = await _visualMatcher.compareScreenshot(
         screenshotPath: actualSourcePath,
         baselineReference: baseline,
         pixelTolerance: pixelTolerance,
         maxDifferingPixelRatio: maxDifferingPixelRatio,
+        comparisonMode: comparisonMode,
+        ignoreRegions: ignoreRegions,
       );
       final baselinePath =
           'visual/$stem-baseline${p.extension(comparison.baselineSourcePath)}';
@@ -200,6 +235,13 @@ final class CockpitRemoteAutomationAdapter
       final diffPath = 'visual/$stem-diff.png';
       final snapshot = <String, Object?>{
         'adapter': 'flutterViewVisual',
+        'comparisonMode': comparison.comparisonMode.name,
+        'captureLayer': captureLayer,
+        'ignoredPixelCount': comparison.ignoredPixelCount,
+        if (comparison.diffRegions.isNotEmpty)
+          'diffRegions': comparison.diffRegions
+              .map((region) => region.toJson())
+              .toList(growable: false),
         'matchingPixelRatio': comparison.matchingPixelRatio,
         'differingPixelRatio': comparison.differingPixelRatio,
         'differingPixelCount': comparison.differingPixelCount,
@@ -283,6 +325,65 @@ final class CockpitRemoteAutomationAdapter
     } finally {
       await temporaryDirectory?.delete(recursive: true);
     }
+  }
+
+  Future<CockpitVisualIgnoreRegion> _resolveIgnoreRegion(
+    Map<String, Object?> selectorJson, {
+    required CockpitLocator? cropLocator,
+    required Future<void> cancellation,
+  }) async {
+    final testLocator = CockpitTestLocator.fromJson(
+      selectorJson,
+      path: r'$.ignoreRegions',
+    );
+    final locator = CockpitLocator(
+      key: testLocator.testId,
+      text: testLocator.text,
+      tooltip: testLocator.label,
+      matchMode: testLocator.matchMode,
+      type: testLocator.type,
+      path: testLocator.path,
+      index: testLocator.index,
+    );
+    final style = await _client.readStyle(
+      maxNodes: 1,
+      selector: locator,
+      cancellation: cancellation,
+    );
+    if (style.nodes.isEmpty ||
+        style.viewportWidth <= 0 ||
+        style.viewportHeight <= 0) {
+      throw const FormatException(
+        'ignoreRegions selector did not match a visible element.',
+      );
+    }
+    final rect = style.nodes.first.rect;
+    var left = rect.x / style.viewportWidth;
+    var top = rect.y / style.viewportHeight;
+    var width = rect.width / style.viewportWidth;
+    var height = rect.height / style.viewportHeight;
+    if (cropLocator != null) {
+      final cropStyle = await _client.readStyle(
+        maxNodes: 1,
+        selector: cropLocator,
+        cancellation: cancellation,
+      );
+      if (cropStyle.nodes.isNotEmpty &&
+          cropStyle.nodes.first.rect.width > 0 &&
+          cropStyle.nodes.first.rect.height > 0) {
+        final crop = cropStyle.nodes.first.rect;
+        left = (rect.x - crop.x) / crop.width;
+        top = (rect.y - crop.y) / crop.height;
+        width = rect.width / crop.width;
+        height = rect.height / crop.height;
+      }
+    }
+    return CockpitVisualIgnoreRegion.normalized(
+      x: left,
+      y: top,
+      width: width,
+      height: height,
+    );
   }
 
   CockpitCommandExecution _failure(

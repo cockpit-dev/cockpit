@@ -315,6 +315,216 @@ void main() {
       throwsFormatException,
     );
   });
+
+  test('stage 3 action contracts validate fields and secrets', () {
+    final schema = JsonSchema.create(
+      jsonDecode(_schemaFile().readAsStringSync()),
+    );
+    final token = CockpitTestSecretToken('clipboard-secret');
+    final clipboard = CockpitTestAction(
+      kind: CockpitTestActionKind.setClipboard,
+      values: <CockpitTestActionField, Object?>{
+        CockpitTestActionField.text: token,
+      },
+    );
+    expect(clipboard.containsSecret, isTrue);
+    expect(clipboard.toJson()['text'], '<secret>');
+
+    final nav = CockpitTestAction.fromJson(const <String, Object?>{
+      'type': 'navigate',
+      'path': '/tasks/42',
+      'query': <String, Object?>{'tab': 'history'},
+      'params': <String, Object?>{'readOnly': true},
+      'mode': 'push',
+    }, path: r'$.steps[0].action');
+    expect(nav.value<String>(CockpitTestActionField.path), '/tasks/42');
+    expect(nav.value<String>(CockpitTestActionField.navigationMode), 'push');
+
+    expect(
+      () => CockpitTestAction.fromJson(const <String, Object?>{
+        'type': 'navigate',
+        'route': '/tasks/42',
+      }, path: r'$.steps[0].action'),
+      throwsFormatException,
+    );
+    expect(
+      () => CockpitTestAction.fromJson(const <String, Object?>{
+        'type': 'navigate',
+        'path': '/tasks/42',
+        'mode': 'pop',
+      }, path: r'$.steps[0].action'),
+      throwsFormatException,
+    );
+    expect(
+      () => CockpitTestAction.fromJson(const <String, Object?>{
+        'type': 'assertStyle',
+        'locator': <String, Object?>{'testId': 'title'},
+        'style': <String, Object?>{},
+      }, path: r'$.steps[0].action'),
+      throwsFormatException,
+    );
+    expect(
+      () => CockpitTestAction.fromJson(const <String, Object?>{
+        'type': 'assertNoRuntimeErrors',
+        'ignoreErrorPatterns': <Object?>['[unclosed'],
+      }, path: r'$.steps[0].action'),
+      throwsFormatException,
+    );
+    expect(
+      () => CockpitTestAction.fromJson(const <String, Object?>{
+        'type': 'simulateLifecycle',
+        'state': 'suspended',
+      }, path: r'$.steps[0].action'),
+      throwsFormatException,
+    );
+
+    final screenshotV2 = CockpitTestAction.fromJson(const <String, Object?>{
+      'type': 'assertScreenshot',
+      'baseline': 'baselines/home.png',
+      'ignoreRegions': <Object?>[
+        <String, Object?>{'x': 0, 'y': 0, 'w': 100, 'h': 24},
+        <String, Object?>{'testId': 'statusBar'},
+      ],
+      'comparisonMode': 'perceptual',
+      'captureLayer': 'flutter',
+    }, path: r'$.steps[0].action');
+    expect(
+      screenshotV2.value<String>(CockpitTestActionField.comparisonMode),
+      'perceptual',
+    );
+    expect(
+      screenshotV2.value<String>(CockpitTestActionField.captureLayer),
+      'flutter',
+    );
+    expect(
+      () => CockpitTestAction.fromJson(const <String, Object?>{
+        'type': 'assertScreenshot',
+        'baseline': 'baselines/home.png',
+        'comparisonMode': 'fuzzy',
+      }, path: r'$.steps[0].action'),
+      throwsFormatException,
+    );
+
+    final describeNs = CockpitTestAction.fromJson(const <String, Object?>{
+      'type': 'describeApp',
+      'namespaces': <Object?>['auth', 'cart'],
+    }, path: r'$.steps[0].action');
+    expect(
+      describeNs.value<List<Object?>>(CockpitTestActionField.namespaces),
+      <Object?>['auth', 'cart'],
+    );
+    expect(
+      () => CockpitTestAction.fromJson(const <String, Object?>{
+        'type': 'describeApp',
+        'namespaces': <Object?>[''],
+      }, path: r'$.steps[0].action'),
+      throwsFormatException,
+    );
+
+    expect(
+      schema
+          .validate(
+            _documentFor(<String, Object?>{
+              'type': 'assertScreenshot',
+              'baseline': 'baselines/home.png',
+              'ignoreRegions': <Object?>[
+                <String, Object?>{'x': 0, 'y': 0, 'w': 100, 'h': 24},
+                <String, Object?>{'testId': 'statusBar'},
+              ],
+              'comparisonMode': 'perceptual',
+              'captureLayer': 'flutter',
+            }),
+          )
+          .isValid,
+      isTrue,
+    );
+    expect(
+      schema
+          .validate(
+            _documentFor(<String, Object?>{
+              'type': 'describeApp',
+              'namespaces': <Object?>['auth', 'cart'],
+            }),
+          )
+          .isValid,
+      isTrue,
+    );
+    expect(
+      schema
+          .validate(
+            _documentFor(<String, Object?>{
+              'type': 'describeApp',
+              'namespaces': <Object?>[''],
+            }),
+          )
+          .isValid,
+      isFalse,
+    );
+    expect(
+      schema
+          .validate(
+            _documentFor(<String, Object?>{
+              'type': 'waitFor',
+              'condition': <String, Object?>{
+                'type': 'runtimeEvent',
+                'name': 'order.completed',
+                'where': <String, Object?>{'status': 'ok'},
+              },
+            }),
+          )
+          .isValid,
+      isTrue,
+    );
+    expect(
+      schema
+          .validate(
+            _documentFor(<String, Object?>{
+              'type': 'waitFor',
+              'condition': <String, Object?>{
+                'type': 'runtimeEvent',
+                'name': '   ',
+              },
+            }),
+          )
+          .isValid,
+      isFalse,
+    );
+    expect(
+      schema
+          .validate(
+            _documentFor(<String, Object?>{
+              'type': 'navigate',
+              'path': '/tasks/42',
+              'mode': 'pop',
+            }),
+          )
+          .isValid,
+      isFalse,
+    );
+    expect(
+      schema
+          .validate(
+            _documentFor(<String, Object?>{
+              'type': 'assertStyle',
+              'locator': <String, Object?>{'testId': 'title'},
+              'style': <String, Object?>{},
+            }),
+          )
+          .isValid,
+      isFalse,
+    );
+    expect(
+      schema
+          .validate(
+            _documentFor(<String, Object?>{
+              'type': 'simulateLifecycle',
+              'state': 'suspended',
+            }),
+          )
+          .isValid,
+      isFalse,
+    );
+  });
 }
 
 Map<String, Object?> _documentFor(Map<String, Object?> action) =>
@@ -531,6 +741,35 @@ Map<String, Object?> _actionJson(CockpitTestActionKind kind) {
       'locator': locator,
       'text': '^Ready',
       'matchMode': 'regex',
+    },
+    CockpitTestActionKind.assertStyle => <String, Object?>{
+      'type': kind.name,
+      'locator': locator,
+      'style': <String, Object?>{'fontSize': 16, 'color': '#FF112233'},
+    },
+    CockpitTestActionKind.assertNoRuntimeErrors => <String, Object?>{
+      'type': kind.name,
+      'includeWarnings': true,
+      'ignoreErrorPatterns': <Object?>['^debug:'],
+    },
+    CockpitTestActionKind.navigate => <String, Object?>{
+      'type': kind.name,
+      'path': '/tasks/42',
+      'query': <String, Object?>{'tab': 'history'},
+      'params': <String, Object?>{'readOnly': true},
+      'mode': 'push',
+    },
+    CockpitTestActionKind.openDeepLink => <String, Object?>{
+      'type': kind.name,
+      'url': 'myapp://tasks/42?tab=history',
+    },
+    CockpitTestActionKind.simulateLifecycle => <String, Object?>{
+      'type': kind.name,
+      'state': 'memoryPressure',
+    },
+    CockpitTestActionKind.setClipboard => <String, Object?>{
+      'type': kind.name,
+      'text': 'copied text',
     },
     CockpitTestActionKind.assertScreenshot => <String, Object?>{
       'type': kind.name,

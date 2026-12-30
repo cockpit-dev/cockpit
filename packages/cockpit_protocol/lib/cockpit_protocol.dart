@@ -138,6 +138,7 @@ export 'src/session/cockpit_session_controller.dart';
 export 'src/session/cockpit_session_closed_error.dart';
 export 'src/session/cockpit_step_recorder.dart';
 export 'src/session/cockpit_timestamp_provider.dart';
+export 'src/style/cockpit_style_snapshot.dart';
 export 'src/test/cockpit_test_action.dart';
 export 'src/test/cockpit_test_action_contract.dart';
 export 'src/test/cockpit_test_bundle.dart';

@@ -109,6 +109,66 @@ void main() {
     }
   });
 
+  test('runtimeEvent condition lowers to waitFor with name and where', () {
+    final lowered = flutterLowerer.lowerCondition(
+      condition: CockpitTestCondition(
+        kind: CockpitTestConditionKind.runtimeEvent,
+        eventName: 'order.saved',
+        where: const <String, Object?>{'status': 'ok'},
+      ),
+      commandId: 'wait-event',
+      timeoutMs: 5000,
+      requestedPlane: CockpitTestPlane.semantic,
+      capabilities: capabilities,
+    );
+    expect(lowered.isSuccess, isTrue);
+    expect(lowered.value?.command.commandType, CockpitCommandType.waitFor);
+    expect(lowered.value?.command.parameters, const <String, Object?>{
+      'name': 'order.saved',
+      'where': <String, Object?>{'status': 'ok'},
+    });
+  });
+
+  test('stage 3 assertScreenshot and describeApp fields survive lowering', () {
+    final screenshot = flutterLowerer
+        .lower(
+          action: CockpitTestAction.fromJson(const <String, Object?>{
+            'type': 'assertScreenshot',
+            'baseline': 'baselines/home.png',
+            'ignoreRegions': <Object?>[
+              <String, Object?>{'x': 0, 'y': 0, 'w': 100, 'h': 24},
+              <String, Object?>{'testId': 'statusBar'},
+            ],
+            'comparisonMode': 'perceptual',
+            'captureLayer': 'flutter',
+          }, path: r'$.action'),
+          commandId: 'shot-v2',
+          timeoutMs: 5000,
+          requestedPlane: CockpitTestPlane.semantic,
+          capabilities: capabilities,
+        )
+        .value!
+        .command;
+    expect(screenshot.parameters['comparisonMode'], 'perceptual');
+    expect(screenshot.parameters['captureLayer'], 'flutter');
+    expect(screenshot.parameters['ignoreRegions'], hasLength(2));
+
+    final describe = flutterLowerer
+        .lower(
+          action: CockpitTestAction.fromJson(const <String, Object?>{
+            'type': 'describeApp',
+            'namespaces': <Object?>['auth', 'cart'],
+          }, path: r'$.action'),
+          commandId: 'describe-ns',
+          timeoutMs: 5000,
+          requestedPlane: CockpitTestPlane.semantic,
+          capabilities: capabilities,
+        )
+        .value!
+        .command;
+    expect(describe.parameters['namespaces'], <Object?>['auth', 'cart']);
+  });
+
   test('gesture parameters survive lowering without default coercion', () {
     final actions = <Map<String, Object?>>[
       <String, Object?>{

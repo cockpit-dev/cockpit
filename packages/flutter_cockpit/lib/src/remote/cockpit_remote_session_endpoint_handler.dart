@@ -293,6 +293,57 @@ final class CockpitRemoteSessionEndpointHandler {
                 ? snapshotResponse.snapshot.toJson()
                 : snapshotResponse.toJson(),
           );
+        case ('GET', '/style'):
+          final rawMaxNodes = request.uri.queryParameters['maxNodes'];
+          final maxNodes = rawMaxNodes == null
+              ? null
+              : int.tryParse(rawMaxNodes);
+          if (rawMaxNodes != null && (maxNodes == null || maxNodes < 1)) {
+            return const CockpitRemoteSessionEndpointResponse.json(
+              <String, Object?>{
+                'error': 'invalidMaxNodes',
+                'message':
+                    'Query parameter "maxNodes" must be a positive integer.',
+              },
+              statusCode: HttpStatus.badRequest,
+            );
+          }
+          final rawSelector = request.uri.queryParameters['selector']?.trim();
+          final locator = rawSelector == null || rawSelector.isEmpty
+              ? null
+              : _decodePayload(() => CockpitSelector.parse(rawSelector));
+          final (
+            :execution,
+            runtimeSteps: _,
+          ) = await _serializeCommandExecution(
+            () async => (
+              execution: await _executeCommandWithinBudget(
+                CockpitCommand(
+                  commandId: 'style-${DateTime.now().microsecondsSinceEpoch}',
+                  commandType: CockpitCommandType.inspectStyle,
+                  locator: locator,
+                  parameters: <String, Object?>{'maxNodes': ?maxNodes},
+                ),
+              ),
+              runtimeSteps: const <CockpitStepRecord>[],
+            ),
+          );
+          if (!execution.result.success) {
+            final error = execution.result.error;
+            final statusCode =
+                error?.code == CockpitCommandError.targetNotFoundCode
+                ? HttpStatus.notFound
+                : error?.code == 'invalidParameters'
+                ? HttpStatus.badRequest
+                : HttpStatus.internalServerError;
+            return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+              'error': error?.code ?? 'styleInspectionFailed',
+              'message': error?.message ?? 'Style inspection failed.',
+            }, statusCode: statusCode);
+          }
+          return CockpitRemoteSessionEndpointResponse.json(
+            execution.result.snapshot ?? const <String, Object?>{},
+          );
         case ('GET', '/artifacts/download'):
           return await _artifactResponseFor(request);
         case ('POST', '/commands/execute'):

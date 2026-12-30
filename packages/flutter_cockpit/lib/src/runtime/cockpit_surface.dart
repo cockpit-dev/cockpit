@@ -14,6 +14,8 @@ import '../control/cockpit_locator.dart';
 import '../control/cockpit_locator_resolution.dart';
 import '../errors/cockpit_command_error.dart';
 import '../executor/cockpit_execution_cancellation_token.dart';
+import '../extensions/cockpit_app_extension.dart';
+import '../extensions/cockpit_extension_registry.dart';
 import '../gesture/cockpit_gesture_engine.dart';
 import '../control/cockpit_screenshot_request.dart';
 import '../gesture/cockpit_gesture_action.dart';
@@ -87,6 +89,7 @@ final class CockpitSurface extends StatefulWidget {
     this.discoveryPolicy = const CockpitDiscoveryPolicy(),
     this.rebuildTracker,
     this.tapFeedbackController,
+    this.extensionRegistry,
   });
 
   final String routeName;
@@ -96,6 +99,7 @@ final class CockpitSurface extends StatefulWidget {
   final CockpitDiscoveryPolicy discoveryPolicy;
   final CockpitRebuildTracker? rebuildTracker;
   final CockpitTapFeedbackController? tapFeedbackController;
+  final CockpitExtensionRegistry? extensionRegistry;
 
   static CockpitSurfaceState of(BuildContext context) {
     final state = maybeOf(context);
@@ -760,12 +764,23 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
       return const <CockpitTarget>[];
     }
 
+    final adapters =
+        widget.extensionRegistry?.widgetAdapters ??
+        const <CockpitWidgetAdapter>[];
+    final adapterContext = adapters.isEmpty
+        ? null
+        : CockpitWidgetAdapterContext(
+            events: widget.extensionRegistry!.events,
+            routeName: _registry.routeName,
+          );
     final discovered = _discoveryEngine.discover(
       rootContext: rootContext,
       routeName: _registry.routeName,
       explicitTargets: _registry.registeredTargets,
       includeClippedTargets: includeClippedTargets,
       includeCoveredRoutes: includeCoveredRoutes,
+      widgetAdapters: adapters,
+      widgetAdapterContext: adapterContext,
     );
     _syncRouteFromDiscoveredTargets(discovered);
     if (discovered.isNotEmpty ||
@@ -784,6 +799,8 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
       allowInactiveRouteFallback: true,
       includeClippedTargets: includeClippedTargets,
       includeCoveredRoutes: includeCoveredRoutes,
+      widgetAdapters: adapters,
+      widgetAdapterContext: adapterContext,
     );
     _syncRouteFromDiscoveredTargets(fallbackDiscovered);
     return fallbackDiscovered;
@@ -891,11 +908,21 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
     if (rootContext == null) {
       return false;
     }
+    final adapters =
+        widget.extensionRegistry?.widgetAdapters ??
+        const <CockpitWidgetAdapter>[];
     return _discoveryEngine.hasDiscoverableTarget(
       rootContext: rootContext,
       routeName: routeName ?? _registry.routeName,
       explicitTargets: _registry.registeredTargets,
       allowInactiveRouteFallback: allowRouteFallback,
+      widgetAdapters: adapters,
+      widgetAdapterContext: adapters.isEmpty
+          ? null
+          : CockpitWidgetAdapterContext(
+              events: widget.extensionRegistry!.events,
+              routeName: routeName ?? _registry.routeName,
+            ),
     );
   }
 
@@ -934,6 +961,20 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
       scrollableLocator: scrollableLocator,
     );
     if (search.earlyResult case final CockpitScrollStepResult earlyResult) {
+      if (earlyResult.didScroll || earlyResult.strategy == 'alreadyVisible') {
+        return earlyResult;
+      }
+      final adapterScroll = await _tryWidgetAdapterScrollBy(
+        rootElement,
+        reverse: reverse,
+        viewportFraction: viewportFraction,
+        targetLocator: targetLocator,
+        scrollableLocator: scrollableLocator,
+        cancellationToken: cancellationToken,
+      );
+      if (adapterScroll != null) {
+        return adapterScroll;
+      }
       return earlyResult;
     }
     final targetElement = search.targetElement;
@@ -1110,6 +1151,104 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
         registryTarget: _registryTargetForScrollableCandidate(scrollable),
       );
     });
+  }
+
+  Future<CockpitScrollStepResult?> _tryWidgetAdapterScrollBy(
+    Element rootElement, {
+    required bool reverse,
+    required double viewportFraction,
+    required CockpitLocator? targetLocator,
+    required CockpitLocator? scrollableLocator,
+    required CockpitExecutionCancellationToken? cancellationToken,
+  }) async {
+    final extensionRegistry = widget.extensionRegistry;
+    if (extensionRegistry == null) {
+      return null;
+    }
+    final adapters = extensionRegistry.widgetAdapters;
+    if (adapters.isEmpty) {
+      return null;
+    }
+    final adapterContext = CockpitWidgetAdapterContext(
+      events: extensionRegistry.events,
+      cancellationToken: cancellationToken,
+      routeName: _registry.routeName,
+    );
+    final isExplicitScrollableLocator =
+        scrollableLocator != null &&
+        (scrollableLocator.ref != null ||
+            scrollableLocator.cockpitId != null ||
+            scrollableLocator.semanticId != null ||
+            scrollableLocator.key != null ||
+            scrollableLocator.text != null ||
+            scrollableLocator.tooltip != null ||
+            scrollableLocator.type != null ||
+            scrollableLocator.path != null);
+    final candidates = <Element>[];
+    if (isExplicitScrollableLocator) {
+      final explicitElement = _findResolvedElementForLocator(
+        rootElement,
+        scrollableLocator,
+      );
+      if (explicitElement != null) {
+        candidates.add(explicitElement);
+      }
+    } else if (scrollableLocator?.index == null ||
+        scrollableLocator!.index == 0) {
+      void collect(Element element) {
+        if (!element.mounted || !cockpitIsVisibleInRuntimeTree(element)) {
+          return;
+        }
+        candidates.add(element);
+        element.visitChildElements(collect);
+      }
+
+      collect(rootElement);
+    }
+
+    for (final element in candidates) {
+      final geometry = CockpitTargetGeometryResolver.maybeFromElement(element);
+      final extent = geometry?.height ?? 200.0;
+      final delta = Offset(
+        0,
+        (reverse ? -1.0 : 1.0) * extent * viewportFraction.clamp(0.1, 0.95),
+      );
+      for (final adapter in adapters) {
+        try {
+          if (!adapter.matches(element)) {
+            continue;
+          }
+          final result = await adapter.scrollBy(element, delta, adapterContext);
+          if (result == null) {
+            continue;
+          }
+          final resolvedTarget = targetLocator == null
+              ? null
+              : _findResolvedElementForLocator(rootElement, targetLocator);
+          return CockpitScrollStepResult(
+            didScroll: result.didScroll,
+            strategy: result.strategy,
+            pixelsBefore: result.pixelsBefore,
+            pixelsAfter: result.pixelsAfter,
+            minScrollExtent: result.minScrollExtent,
+            maxScrollExtent: result.maxScrollExtent,
+            viewportDimension: result.viewportDimension,
+            targetVisibilityObserved: targetLocator != null,
+            targetMounted: resolvedTarget != null,
+            targetVisible:
+                resolvedTarget != null &&
+                _elementIsFullyVisible(resolvedTarget),
+          );
+        } on Object catch (error) {
+          extensionRegistry.events.emit('extension.error', <String, Object?>{
+            'component': '${adapter.id}.scrollBy',
+            'code': 'widgetAdapterScrollFailed',
+            'message': '$error',
+          });
+        }
+      }
+    }
+    return null;
   }
 
   Future<CockpitScrollStepResult> _scrollScrollableByViewport(
@@ -1765,25 +1904,64 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
   }) {
     final semanticId = _elementSemanticSignal(element);
     final keyValue = _stableKeyValue(element.widget.key);
+    CockpitWidgetInspection? adapterInspection;
+    final extensionRegistry = widget.extensionRegistry;
+    if (extensionRegistry != null) {
+      final adapters = extensionRegistry.widgetAdapters;
+      if (adapters.isNotEmpty) {
+        final adapterContext = CockpitWidgetAdapterContext(
+          events: extensionRegistry.events,
+          routeName: widget.routeName,
+        );
+        for (final adapter in adapters) {
+          try {
+            if (!adapter.matches(element)) {
+              continue;
+            }
+            adapterInspection = adapter.inspect(element, adapterContext);
+            if (adapterInspection != null) {
+              break;
+            }
+          } on Object catch (error) {
+            extensionRegistry.events.emit('extension.error', <String, Object?>{
+              'component': '${adapter.id}.inspect',
+              'code': 'widgetAdapterInspectFailed',
+              'message': '$error',
+            });
+          }
+        }
+      }
+    }
+    final probeCommands = <CockpitCommandType>{
+      if (allowGestureFallback && requiredCommand != null) requiredCommand,
+      ...?adapterInspection?.supportedCommands,
+    };
     final probeTarget = CockpitTarget(
       registrationId: 'probe:${identityHashCode(element)}',
       cockpitId: semanticId ?? keyValue,
       semanticId: semanticId,
       keyValue: keyValue,
-      text: _elementTextSignal(element),
-      tooltip: _elementTooltipSignal(element),
-      typeName: element.widget.runtimeType.toString(),
+      text:
+          adapterInspection?.value ??
+          adapterInspection?.label ??
+          _elementTextSignal(element),
+      tooltip: adapterInspection?.hint ?? _elementTooltipSignal(element),
+      typeName:
+          adapterInspection?.role ?? element.widget.runtimeType.toString(),
       path: _locatorPathForElement(element),
       routeName: widget.routeName,
-      supportedCommands: allowGestureFallback && requiredCommand != null
-          ? <CockpitCommandType>{requiredCommand}
-          : const <CockpitCommandType>{},
+      supportedCommands: probeCommands,
+      control: adapterInspection?.control,
       locatorAncestors: _extractLocatorAncestors(element),
       diagnosticNodeProvider: () => element,
       geometryProvider: () =>
           CockpitTargetGeometryResolver.maybeFromElement(element),
     );
     if (requiredCommand == null) {
+      return CockpitTargetResolutionResult.success(target: probeTarget);
+    }
+    if (adapterInspection != null &&
+        adapterInspection.supportedCommands.contains(requiredCommand)) {
       return CockpitTargetResolutionResult.success(target: probeTarget);
     }
     final relatedTargets = _relatedActionTargets(

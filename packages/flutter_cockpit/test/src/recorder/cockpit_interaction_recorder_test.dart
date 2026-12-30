@@ -613,4 +613,104 @@ void main() {
       expect(recorder.steps, hasLength(1));
     });
   });
+
+  group('lifecycle state machine edge cases (H-4)', () {
+    test(
+      'full lifecycle idle -> recording -> paused -> resumed -> stopped -> exported',
+      () {
+        final clock = FakeClock();
+        final recorder = CockpitInteractionRecorder(now: clock.call);
+
+        expect(recorder.phase, CockpitRecorderPhase.idle);
+        expect(recorder.export, throwsStateError);
+
+        recorder.start(const CockpitInteractionRecordingRequest(name: 'flow'));
+        expect(recorder.phase, CockpitRecorderPhase.recording);
+
+        recorder.recordInteractionStep(
+          CockpitInteractionStep(
+            stepId: 'pending',
+            kind: CockpitInteractionStepKind.tap,
+            locatorCandidates: <CockpitLocatorCandidate>[
+              CockpitLocatorCandidate(
+                kind: 'key',
+                selector: CockpitSelector.format(
+                  const CockpitLocator(key: 'submit'),
+                ),
+                score: 4,
+              ),
+            ],
+            phase: CockpitRecorderPhase.idle,
+            recordedAt: clock.current,
+          ),
+        );
+
+        clock.advance(const Duration(seconds: 1));
+        recorder.pause();
+        expect(recorder.phase, CockpitRecorderPhase.paused);
+        recorder.recordInteractionStep(incomingStep());
+        expect(recorder.steps, hasLength(1));
+
+        clock.advance(const Duration(seconds: 2));
+        recorder.resume();
+        expect(recorder.phase, CockpitRecorderPhase.recording);
+
+        clock.advance(const Duration(seconds: 1));
+        final stopped = recorder.stop();
+        expect(stopped.session.phase, CockpitRecorderPhase.stopped);
+        expect(recorder.phase, CockpitRecorderPhase.stopped);
+
+        final exported = recorder.export();
+        expect(exported.session.phase, CockpitRecorderPhase.stopped);
+        expect(exported.caseYaml, contains('schemaVersion: cockpit.test/v2'));
+        expect(exported.caseYaml, contains('submit'));
+      },
+    );
+
+    test(
+      'concurrent re-entrant stop inside beforeStopHook throws StateError',
+      () {
+        final recorder = CockpitInteractionRecorder(now: FakeClock().call);
+        StateError? reentrantError;
+        recorder.beforeStopHook = () {
+          try {
+            recorder.stop();
+          } on StateError catch (error) {
+            reentrantError = error;
+          }
+        };
+
+        recorder.start();
+        final result = recorder.stop();
+
+        expect(reentrantError, isNotNull);
+        expect(result.session.phase, CockpitRecorderPhase.stopped);
+        expect(recorder.phase, CockpitRecorderPhase.stopped);
+        // After stop completes, a subsequent stop still throws phase error.
+        expect(recorder.stop, throwsStateError);
+      },
+    );
+
+    test(
+      'throwing beforeStopHook resets stopping guard and keeps phase intact',
+      () {
+        final recorder = CockpitInteractionRecorder(now: FakeClock().call);
+        var shouldThrow = true;
+        recorder.beforeStopHook = () {
+          if (shouldThrow) {
+            shouldThrow = false;
+            throw StateError('flush failed');
+          }
+        };
+
+        recorder.start();
+        expect(recorder.stop, throwsStateError);
+        expect(recorder.phase, CockpitRecorderPhase.recording);
+
+        // Retry stop succeeds cleanly once the transient failure clears.
+        final result = recorder.stop();
+        expect(result.session.phase, CockpitRecorderPhase.stopped);
+      },
+    );
+  });
 }

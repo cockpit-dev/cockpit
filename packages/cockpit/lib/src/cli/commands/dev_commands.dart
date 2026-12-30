@@ -59,6 +59,10 @@ final class CockpitDevCommand extends Command<int> {
       addSubcommand(_lifecycle(runtime, dev, action));
     }
     addSubcommand(cockpitDevDescribeAppCommand(runtime, dev));
+    addSubcommand(cockpitDevInspectStyleCommand(runtime, dev));
+    addSubcommand(cockpitDevRoutesCommand(runtime, dev));
+    addSubcommand(cockpitDevGotoCommand(runtime, dev));
+    addSubcommand(cockpitDevActionsCommand(runtime, dev));
     addSubcommand(cockpitDevAppActionCommand(runtime, dev));
     addSubcommand(_read(runtime, dev, name: 'diagnose'));
   }

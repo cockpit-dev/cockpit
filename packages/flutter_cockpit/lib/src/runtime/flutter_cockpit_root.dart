@@ -707,6 +707,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
             discoveryPolicy: binding.configuration.discoveryPolicy,
             rebuildTracker: binding.rebuildTracker,
             tapFeedbackController: _tapFeedbackController,
+            extensionRegistry: binding.extensionRegistry,
             child: child ?? const SizedBox.shrink(),
           );
           // The capture layer wraps the surface so its translucent Listener is
@@ -1016,6 +1017,9 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       dismissActionResolver: () => _surfaceStateOrNull?.resolveDismissAction(),
       appStateProvider: _rootAppStateProvider,
       appActions: _rootAppActions,
+      extensionRegistry: FlutterCockpit.binding.extensionRegistry,
+      runtimeObserver: FlutterCockpit.binding.runtimeObserver,
+      rootContextProvider: _rootContextProvider,
       platform: platform,
       transportType: transportType,
     );

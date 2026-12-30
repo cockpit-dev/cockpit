@@ -149,10 +149,20 @@ final class CockpitControlPlanner {
       CockpitIntentAction.dismissKeyboard ||
       CockpitIntentAction.waitFor ||
       CockpitIntentAction.assertVisible ||
-      CockpitIntentAction.assertText => true,
+      CockpitIntentAction.assertText ||
+      CockpitIntentAction.assertStyle ||
+      CockpitIntentAction.assertNoRuntimeErrors ||
+      CockpitIntentAction.navigate ||
+      CockpitIntentAction.openDeepLink ||
+      CockpitIntentAction.simulateLifecycle => true,
       CockpitIntentAction.copyText ||
+      CockpitIntentAction.setClipboard ||
+      CockpitIntentAction.getClipboard ||
       CockpitIntentAction.captureScreenshot ||
       CockpitIntentAction.collectSnapshot ||
+      CockpitIntentAction.inspectStyle ||
+      CockpitIntentAction.describeRoutes ||
+      CockpitIntentAction.describeActions ||
       CockpitIntentAction.describeApp ||
       CockpitIntentAction.appAction ||
       CockpitIntentAction.runShell => false,
@@ -181,11 +191,17 @@ final class CockpitControlPlanner {
       CockpitIntentAction.dismiss ||
       CockpitIntentAction.waitFor ||
       CockpitIntentAction.assertVisible ||
-      CockpitIntentAction.assertText => CockpitActionCapability.tap,
+      CockpitIntentAction.assertText ||
+      CockpitIntentAction.assertStyle ||
+      CockpitIntentAction.navigate ||
+      CockpitIntentAction.openDeepLink ||
+      CockpitIntentAction.simulateLifecycle => CockpitActionCapability.tap,
       CockpitIntentAction.enterText ||
       CockpitIntentAction.eraseText ||
       CockpitIntentAction.copyText ||
       CockpitIntentAction.pasteText ||
+      CockpitIntentAction.setClipboard ||
+      CockpitIntentAction.getClipboard ||
       CockpitIntentAction.focusTextInput ||
       CockpitIntentAction.setTextEditingValue ||
       CockpitIntentAction.sendTextInputAction ||
@@ -196,6 +212,10 @@ final class CockpitControlPlanner {
       CockpitIntentAction.captureScreenshot =>
         CockpitActionCapability.captureScreenshot,
       CockpitIntentAction.collectSnapshot ||
+      CockpitIntentAction.inspectStyle ||
+      CockpitIntentAction.assertNoRuntimeErrors ||
+      CockpitIntentAction.describeRoutes ||
+      CockpitIntentAction.describeActions ||
       CockpitIntentAction.describeApp ||
       CockpitIntentAction.appAction ||
       CockpitIntentAction.clearNetworkActivity ||

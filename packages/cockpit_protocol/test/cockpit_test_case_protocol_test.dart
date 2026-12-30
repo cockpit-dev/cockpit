@@ -374,6 +374,49 @@ void main() {
       ),
     );
   });
+
+  test('runtimeEvent condition round-trips name and where subset', () {
+    final condition = CockpitTestCondition.fromJson(const <String, Object?>{
+      'type': 'runtimeEvent',
+      'name': 'analytics.track',
+      'where': <String, Object?>{'event': 'checkout_submit', 'amount': 99},
+    }, path: r'$.condition');
+    expect(condition.kind, CockpitTestConditionKind.runtimeEvent);
+    expect(condition.eventName, 'analytics.track');
+    expect(condition.where, const <String, Object?>{
+      'event': 'checkout_submit',
+      'amount': 99,
+    });
+    expect(condition.toJson(), const <String, Object?>{
+      'type': 'runtimeEvent',
+      'name': 'analytics.track',
+      'where': <String, Object?>{'event': 'checkout_submit', 'amount': 99},
+    });
+
+    final minimal = CockpitTestCondition.fromJson(const <String, Object?>{
+      'type': 'runtimeEvent',
+      'name': 'push.received',
+    }, path: r'$.condition');
+    expect(minimal.where, isNull);
+    expect(minimal.toJson(), const <String, Object?>{
+      'type': 'runtimeEvent',
+      'name': 'push.received',
+    });
+
+    for (final invalid in const <Map<String, Object?>>[
+      <String, Object?>{'type': 'runtimeEvent'},
+      <String, Object?>{'type': 'runtimeEvent', 'name': '   '},
+      <String, Object?>{'type': 'runtimeEvent', 'name': 'ev', 'where': 'bad'},
+      <String, Object?>{'type': 'runtimeEvent', 'name': 'ev', 'quietMs': 100},
+      <String, Object?>{'type': 'uiIdle', 'name': 'ev'},
+    ]) {
+      expect(
+        () => CockpitTestCondition.fromJson(invalid, path: r'$.condition'),
+        throwsFormatException,
+        reason: '$invalid',
+      );
+    }
+  });
 }
 
 void _expectRoundTrip<T>(T value, T Function(Object?, {String path}) fromJson) {

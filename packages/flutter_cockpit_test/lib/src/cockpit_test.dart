@@ -125,9 +125,24 @@ void cockpitTestWidgets(
       );
     }
     addTearDown(() async {
-      await cockpit._closeManualPerformanceCaptures();
+      Object? teardownError;
+      StackTrace? teardownStack;
+      void recordTeardownError(Object error, StackTrace stack) {
+        teardownError ??= error;
+        teardownStack ??= stack;
+      }
+
+      try {
+        await cockpit._closeManualPerformanceCaptures();
+      } on Object catch (error, stack) {
+        recordTeardownError(error, stack);
+      }
       _publishIntegrationReport(cockpit.report);
-      await cockpit._closePerformanceArchives();
+      try {
+        await cockpit._closePerformanceArchives();
+      } on Object catch (error, stack) {
+        recordTeardownError(error, stack);
+      }
       await cockpit.debugger.close();
       cockpit.debug.restore();
       await cockpit.native.close();
@@ -137,6 +152,9 @@ void cockpitTestWidgets(
       await flutterTester.pump();
       if (!ownsRuntime) {
         FlutterCockpit.dispose();
+      }
+      if (teardownError != null) {
+        Error.throwWithStackTrace(teardownError!, teardownStack!);
       }
     });
 
@@ -315,10 +333,13 @@ final class CockpitPerformanceCapture {
 
   final Future<CockpitPerformanceReport> Function() _endAction;
   Future<CockpitPerformanceReport>? _result;
+  bool _endCalled = false;
 
   /// Ends this window and returns its report. Repeated calls share one result.
-  Future<CockpitPerformanceReport> end() =>
-      _result ??= Future<CockpitPerformanceReport>.sync(_endAction);
+  Future<CockpitPerformanceReport> end() {
+    _endCalled = true;
+    return _result ??= Future<CockpitPerformanceReport>.sync(_endAction);
+  }
 }
 
 /// One geographic point used by the explicit host/device travel action.
@@ -356,6 +377,7 @@ final class CockpitTester
        ) {
     _validateTimeout(options.commandTimeout, name: 'commandTimeout');
     _validateTimeout(options.nativeTimeout, name: 'nativeTimeout');
+    _validateTimeout(options.performanceTimeout, name: 'performanceTimeout');
   }
 
   /// The underlying official Flutter tester for advanced widget assertions.
@@ -490,17 +512,51 @@ final class CockpitTester
     return archive;
   }
 
+  @visibleForTesting
+  Future<void> closePerformanceResourcesForTesting() async {
+    Object? firstError;
+    StackTrace? firstStack;
+    try {
+      await _closeManualPerformanceCaptures();
+    } on Object catch (error, stack) {
+      firstError ??= error;
+      firstStack ??= stack;
+    }
+    try {
+      await _closePerformanceArchives();
+    } on Object catch (error, stack) {
+      firstError ??= error;
+      firstStack ??= stack;
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstStack!);
+    }
+  }
+
   Future<void> _closePerformanceArchives() async {
+    Object? firstError;
+    StackTrace? firstStack;
     for (final archive in List<CockpitPerformanceArchive>.of(
       _performanceArchives,
     )) {
       try {
-        await archive.close();
-      } on Object {
-        // The test result already contains the archive error metadata.
+        final info = await archive.close();
+        if (info.state == 'failed' || info.errors > 0) {
+          throw StateError(
+            'Performance archive "${info.manifest}" failed during teardown'
+            '${info.reason == null ? '' : ': ${info.reason}'} '
+            '(errors: ${info.errors}).',
+          );
+        }
+      } on Object catch (error, stack) {
+        firstError ??= error;
+        firstStack ??= stack;
       }
     }
     _performanceArchives.clear();
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstStack!);
+    }
   }
 
   /// Renders the captures completed by this tester as one offline HTML file.
@@ -686,14 +742,21 @@ final class CockpitTester
   }
 
   Future<void> _closeManualPerformanceCaptures() async {
+    Object? firstError;
+    StackTrace? firstStack;
     for (final capture in List<CockpitPerformanceCapture>.of(_manualCaptures)) {
+      if (capture._endCalled) continue;
       try {
         await capture.end();
-      } on Object {
-        // Preserve the primary test result; the profile future owns its error.
+      } on Object catch (error, stack) {
+        firstError ??= error;
+        firstStack ??= stack;
       }
     }
     _manualCaptures.clear();
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstStack!);
+    }
   }
 
   Future<void> _trackProfileAction(Future<void> Function() action) {
@@ -913,8 +976,12 @@ final class CockpitTester
                             null)
                           'hz': performance.devTools!.display!.refreshRateHz,
                         if (performance.devTools!.display!.frameBudgetUs !=
-                            null)
+                            null) ...<String, Object?>{
                           'bud': performance.devTools!.display!.frameBudgetUs,
+                          'budgetMs':
+                              performance.devTools!.display!.frameBudgetUs! /
+                              1000.0,
+                        },
                       },
                     if (performance.devTools!.rebuild != null)
                       'rebuild': <String, Object?>{
@@ -1190,7 +1257,7 @@ final class CockpitTester
         'Must contain no more than 20 class ids.',
       );
     }
-    final effectiveTimeout = timeout ?? options.commandTimeout;
+    final effectiveTimeout = timeout ?? options.performanceTimeout;
     _validateTimeout(effectiveTimeout, name: 'timeout');
     if (_unfinishedProfileAction != null) {
       throw StateError(
@@ -1470,10 +1537,15 @@ final class CockpitTester
         if (archive != null && archiveCaptureId != null) {
           archive.endCapture(archiveCaptureId, report);
           await archive.flush();
-          completedReport = report.copyWithArchive(
-            archive.info,
-            retainSamples: false,
-          );
+          final info = archive.info;
+          if (info.state == 'failed' || info.errors > 0) {
+            throw StateError(
+              'Performance archive "${info.manifest}" failed to export'
+              '${info.reason == null ? '' : ': ${info.reason}'} '
+              '(errors: ${info.errors}).',
+            );
+          }
+          completedReport = report.copyWithArchive(info, retainSamples: false);
         }
         _performances.add(completedReport);
         final binding =

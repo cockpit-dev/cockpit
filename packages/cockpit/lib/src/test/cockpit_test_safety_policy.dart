@@ -116,6 +116,8 @@ bool cockpitTestActionIsMutation(CockpitTestActionKind kind) => switch (kind) {
   CockpitTestActionKind.waitFor ||
   CockpitTestActionKind.assertVisible ||
   CockpitTestActionKind.assertText ||
+  CockpitTestActionKind.assertStyle ||
+  CockpitTestActionKind.assertNoRuntimeErrors ||
   CockpitTestActionKind.assertScreenshot ||
   CockpitTestActionKind.assertWorldHits ||
   CockpitTestActionKind.captureScreenshot ||

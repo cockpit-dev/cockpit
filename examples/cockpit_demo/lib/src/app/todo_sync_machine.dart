@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../model/todo_task.dart';
 import '../network/todo_sync_contract.dart';
 import '../network/todo_sync_gateway.dart';
@@ -11,15 +13,42 @@ final class TodoSyncMachine {
 
   final TodoSyncGatewayClient _gateway;
   final DateTime Function() _clock;
+  int _activeCount = 0;
+  Future<void>? _tail;
 
-  Future<TodoSyncRunOutcome> sync({required List<TodoTask> tasks}) async {
-    final result = await _gateway.syncTasks(
-      TodoSyncBatchRequest.fromTasks(
-        tasks: tasks,
-        triggeredAt: _clock().toUtc(),
-      ),
-    );
-    return TodoSyncRunOutcome.fromGatewayResult(result);
+  /// True while a sync batch is executing or queued behind an active batch.
+  bool get isSyncing => _activeCount > 0;
+
+  /// Serializes overlapping sync requests so concurrent callers never race
+  /// against the gateway with stale revision snapshots.
+  Future<TodoSyncRunOutcome> sync({required List<TodoTask> tasks}) {
+    final previous = _tail;
+    final done = Completer<void>();
+    _tail = done.future;
+    _activeCount += 1;
+
+    Future<TodoSyncRunOutcome> run() async {
+      try {
+        if (previous != null) {
+          await previous.catchError((Object _, StackTrace _) {});
+        }
+        final result = await _gateway.syncTasks(
+          TodoSyncBatchRequest.fromTasks(
+            tasks: tasks,
+            triggeredAt: _clock().toUtc(),
+          ),
+        );
+        return TodoSyncRunOutcome.fromGatewayResult(result);
+      } finally {
+        _activeCount -= 1;
+        if (identical(_tail, done.future)) {
+          _tail = null;
+        }
+        done.complete();
+      }
+    }
+
+    return run();
   }
 }
 

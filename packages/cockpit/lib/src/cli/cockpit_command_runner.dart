@@ -15,6 +15,7 @@ import 'commands/dev_commands.dart';
 import 'commands/doctor_command.dart';
 import 'commands/explain_command.dart';
 import 'commands/init_command.dart';
+import 'commands/perf_command.dart';
 import 'commands/record_commands.dart';
 import 'commands/report_command.dart';
 import 'commands/resource_commands.dart';
@@ -56,6 +57,7 @@ final class CockpitCommandRunner {
       ..addCommand(cockpitUpdateCommand(this.runtime, service: updateService))
       ..addCommand(CockpitDaemonCommand(this.runtime))
       ..addCommand(CockpitDevCommand(this.runtime))
+      ..addCommand(CockpitPerfCommand(this.runtime))
       ..addCommand(CockpitRecordCommand(this.runtime))
       ..addCommand(cockpitExplainCommand(this.runtime))
       ..addCommand(CockpitOpCommand(this.runtime))

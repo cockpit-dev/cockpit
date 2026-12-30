@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../../app/todo_app_service.dart';
 import '../../app/todo_list_state.dart';
+import '../../l10n/todo_strings.dart';
+import '../../model/todo_date_helpers.dart';
 import '../../model/todo_filter.dart';
 import '../../model/todo_priority.dart';
 import '../../model/todo_settings.dart';
@@ -17,6 +19,8 @@ import '../widgets/empty_state_view.dart';
 import '../widgets/planning_surface_card.dart';
 import '../widgets/task_filter_bar.dart';
 import '../widgets/task_list_item.dart';
+import '../widgets/todo_live_sync_feed.dart';
+import '../widgets/todo_progress_chart.dart';
 
 final class TodoCollectionScreen extends StatefulWidget {
   const TodoCollectionScreen({
@@ -29,6 +33,7 @@ final class TodoCollectionScreen extends StatefulWidget {
     required this.onOpenTask,
     required this.onOpenSettings,
     required this.onNavigateToIndex,
+    this.liveFeedUri,
     super.key,
   });
 
@@ -41,6 +46,7 @@ final class TodoCollectionScreen extends StatefulWidget {
   final Future<void> Function(TodoTask task) onOpenTask;
   final Future<void> Function() onOpenSettings;
   final void Function(int index) onNavigateToIndex;
+  final Uri? liveFeedUri;
 
   @override
   State<TodoCollectionScreen> createState() => _TodoCollectionScreenState();
@@ -51,6 +57,7 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
   late final ScrollController _scrollController;
   bool _highPriorityOnly = false;
   bool _conflictsOnly = false;
+  TodoPriority? _selectedChartPriority;
   late final Set<String> _selectedTagIds;
   final Set<String> _selectedTaskIds = <String>{};
   double _planningZoom = 1.0;
@@ -340,14 +347,14 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
     if (selectedTasks.isEmpty) {
       return;
     }
-    final dueAt = await showModalBottomSheet<DateTime?>(
+    final selection = await showModalBottomSheet<({DateTime? value})>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
       builder: (context) {
         final theme = Theme.of(context);
         final colorScheme = theme.colorScheme;
-        final today = DateTime.now();
+        final now = widget.service.now();
         final presets = <({String label, String detail, DateTime? dueAt})>[
           (
             label: 'No date',
@@ -357,18 +364,18 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
           (
             label: 'Today',
             detail: 'Anchor the selected tasks to today at 17:00.',
-            dueAt: DateTime(today.year, today.month, today.day, 17),
+            dueAt: todoDuePreset(0, now: now),
           ),
           (
             label: 'Tomorrow',
             detail: 'Move the selected tasks into tomorrow’s review lane.',
-            dueAt: DateTime(today.year, today.month, today.day + 1, 17),
+            dueAt: todoDuePreset(1, now: now),
           ),
           (
             label: 'Next week',
             detail:
                 'Push the selection one week forward without changing scope.',
-            dueAt: DateTime(today.year, today.month, today.day + 7, 17),
+            dueAt: todoDuePreset(7, now: now),
           ),
         ];
         return SafeArea(
@@ -400,7 +407,8 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
                             : Icons.event_available_rounded,
                         color: colorScheme.primary,
                       ),
-                      onTap: () => Navigator.of(context).pop(preset.dueAt),
+                      onTap: () =>
+                          Navigator.of(context).pop((value: preset.dueAt)),
                     ),
                   ),
                 ),
@@ -410,10 +418,13 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
         );
       },
     );
+    if (selection == null) {
+      return;
+    }
 
     final updated = await widget.service.updateTasksDueDate(
       taskIds: selectedTasks.map((task) => task.id).toList(growable: false),
-      dueAt: dueAt,
+      dueAt: selection.value,
     );
     if (updated && mounted) {
       setState(_selectedTaskIds.clear);
@@ -580,6 +591,7 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
       builder: (context, _) {
         final theme = Theme.of(context);
         final colorScheme = theme.colorScheme;
+        final strings = TodoStrings.of(context);
         final listState = widget.service.listState;
         final settingsState = widget.service.settingsState;
         final tasks = listState.tasks;
@@ -641,7 +653,7 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
                   key: const ValueKey<String>('open-task-editor-action'),
                   onPressed: _openEditor,
                   icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('New task'),
+                  label: Text(strings.newTask),
                   style: TextButton.styleFrom(
                     foregroundColor: colorScheme.onSurface,
                     padding: const EdgeInsets.symmetric(
@@ -681,7 +693,7 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
                     Expanded(
                       child: _NavigationButton(
                         icon: Icons.inbox_rounded,
-                        label: 'Inbox',
+                        label: strings.inboxTitle,
                         selected: widget.navigationIndex == 0,
                         onPressed: () => widget.onNavigateToIndex(0),
                       ),
@@ -689,7 +701,7 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
                     Expanded(
                       child: _NavigationButton(
                         icon: Icons.calendar_today_rounded,
-                        label: 'Today',
+                        label: strings.todayTitle,
                         selected: widget.navigationIndex == 1,
                         onPressed: () => widget.onNavigateToIndex(1),
                       ),
@@ -697,7 +709,7 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
                     Expanded(
                       child: _NavigationButton(
                         icon: Icons.task_alt_rounded,
-                        label: 'Completed',
+                        label: strings.completedTitle,
                         selected: widget.navigationIndex == 2,
                         onPressed: () => widget.onNavigateToIndex(2),
                       ),
@@ -1020,6 +1032,10 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
                               ),
                             ),
                           ),
+                        if (widget.liveFeedUri != null) ...<Widget>[
+                          TodoLiveSyncFeed(feedUri: widget.liveFeedUri!),
+                          const SizedBox(height: 18),
+                        ],
                         if (listState.isLoading)
                           const Padding(
                             padding: EdgeInsets.only(top: 32),
@@ -1027,9 +1043,9 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
                           )
                         else if (tasks.isEmpty) ...<Widget>[
                           CollectionOverviewCard(
-                            eyebrow: _eyebrowForRoute(),
-                            headline: _headlineForRoute(),
-                            message: _messageForRoute(),
+                            eyebrow: _eyebrowForRoute(strings),
+                            headline: _headlineForRoute(strings),
+                            message: _messageForRoute(strings),
                             statusBanner: showEmptyState
                                 ? 'Fresh canvas'
                                 : null,
@@ -1044,19 +1060,19 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
                             ),
                             metrics: <CollectionMetricData>[
                               CollectionMetricData(
-                                label: 'Open',
+                                label: strings.metricOpen,
                                 value: '$activeCount',
                                 caption: 'Active work in the current view.',
                                 icon: Icons.stacked_line_chart_rounded,
                               ),
                               CollectionMetricData(
-                                label: 'Today',
+                                label: strings.metricToday,
                                 value: '$dueTodayCount',
                                 caption: 'Tasks due before the day closes.',
                                 icon: Icons.watch_later_rounded,
                               ),
                               CollectionMetricData(
-                                label: 'Priority',
+                                label: strings.metricPriority,
                                 value: '$priorityCount',
                                 caption: 'High and urgent tasks in the queue.',
                                 icon: Icons.priority_high_rounded,
@@ -1126,9 +1142,9 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
                           ),
                           const SizedBox(height: 18),
                           CollectionOverviewCard(
-                            eyebrow: _eyebrowForRoute(),
-                            headline: _headlineForRoute(),
-                            message: _messageForRoute(),
+                            eyebrow: _eyebrowForRoute(strings),
+                            headline: _headlineForRoute(strings),
+                            message: _messageForRoute(strings),
                             trailing: _OverviewActionRail(
                               modeTitle: settingsState.settings.compactMode
                                   ? 'Compact'
@@ -1139,24 +1155,38 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
                             ),
                             metrics: <CollectionMetricData>[
                               CollectionMetricData(
-                                label: 'Open',
+                                label: strings.metricOpen,
                                 value: '$activeCount',
                                 caption: 'Active work in the current view.',
                                 icon: Icons.stacked_line_chart_rounded,
                               ),
                               CollectionMetricData(
-                                label: 'Today',
+                                label: strings.metricToday,
                                 value: '$dueTodayCount',
                                 caption: 'Tasks due before the day closes.',
                                 icon: Icons.watch_later_rounded,
                               ),
                               CollectionMetricData(
-                                label: 'Priority',
+                                label: strings.metricPriority,
                                 value: '$priorityCount',
                                 caption: 'High and urgent tasks in the queue.',
                                 icon: Icons.priority_high_rounded,
                               ),
                             ],
+                          ),
+                          const SizedBox(height: 18),
+                          TodoProgressChart(
+                            key: const ValueKey<String>('todo-progress-chart'),
+                            tasks: tasks,
+                            selectedPriority: _selectedChartPriority,
+                            onPrioritySelected: (priority) {
+                              setState(() {
+                                _selectedChartPriority =
+                                    _selectedChartPriority == priority
+                                    ? null
+                                    : priority;
+                              });
+                            },
                           ),
                           const SizedBox(height: 18),
                           PlanningSurfaceCard(
@@ -1193,40 +1223,30 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
   }
 
   bool _isDueToday(TodoTask task) {
-    final dueAt = task.dueAt;
-    if (dueAt == null) {
-      return false;
-    }
-    final now = DateTime.now();
-    return dueAt.year == now.year &&
-        dueAt.month == now.month &&
-        dueAt.day == now.day;
+    return isTodoDueToday(task.dueAt, now: widget.service.now());
   }
 
-  String _eyebrowForRoute() {
+  String _eyebrowForRoute(TodoStrings strings) {
     return switch (widget.routeName) {
-      '/today' => 'Today',
-      '/completed' => 'Completed',
-      _ => 'Inbox',
+      '/today' => strings.todayEyebrow,
+      '/completed' => strings.completedEyebrow,
+      _ => strings.inboxEyebrow,
     };
   }
 
-  String _headlineForRoute() {
+  String _headlineForRoute(TodoStrings strings) {
     return switch (widget.routeName) {
-      '/today' => 'Today queue',
-      '/completed' => 'Finished work',
-      _ => 'Work queue',
+      '/today' => strings.todayHeadline,
+      '/completed' => strings.completedHeadline,
+      _ => strings.inboxHeadline,
     };
   }
 
-  String _messageForRoute() {
+  String _messageForRoute(TodoStrings strings) {
     return switch (widget.routeName) {
-      '/today' =>
-        'Only the commitments due today stay in view, with search and priority filters ready for triage.',
-      '/completed' =>
-        'Closed tasks remain searchable, reversible, and ready for final review or archive cleanup.',
-      _ =>
-        'The main queue keeps due dates, urgency, and notes visible without burying the working surface in chrome.',
+      '/today' => strings.todayMessage,
+      '/completed' => strings.completedMessage,
+      _ => strings.inboxMessage,
     };
   }
 

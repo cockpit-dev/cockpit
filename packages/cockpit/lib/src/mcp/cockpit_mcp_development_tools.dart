@@ -454,10 +454,23 @@ List<CockpitMcpTool> _recorderTools(CockpitMcpClientProvider client) {
       description:
           'Start recording in-app interactions on a live development session.',
       readOnly: false,
-      properties: <String, Object?>{'name': _string()},
-      inputKeys: const <String>{'name'},
-      run: (service, arguments) =>
-          service.start(name: _optionalString(arguments, 'name')),
+      properties: <String, Object?>{
+        'name': _string(),
+        'captureWorld': const <String, Object?>{'type': 'boolean'},
+        'worldCaptureConfig': const <String, Object?>{'type': 'object'},
+      },
+      inputKeys: const <String>{'name', 'captureWorld', 'worldCaptureConfig'},
+      run: (service, arguments) {
+        final rawConfig = arguments['worldCaptureConfig'];
+        final config = rawConfig == null
+            ? null
+            : CockpitWorldCaptureConfig.fromJson(rawConfig);
+        return service.start(
+          name: _optionalString(arguments, 'name'),
+          captureWorld: _optionalBool(arguments, 'captureWorld') ?? false,
+          worldCaptureConfig: config,
+        );
+      },
     ),
     recorderTool(
       name: 'recorder_pause',
@@ -503,9 +516,35 @@ List<CockpitMcpTool> _recorderTools(CockpitMcpClientProvider client) {
       name: 'recorder_export',
       description:
           'Export the recording of a live development session as case YAML '
-          'returned in the response.',
+          'returned in the response, optionally with captured world YAML and '
+          'auto-generated assertions.',
       readOnly: false,
-      run: (service, _) async => service.exportDocument(await service.export()),
+      properties: <String, Object?>{
+        'captureWorld': const <String, Object?>{'type': 'boolean'},
+        'generateAssertions': const <String, Object?>{'type': 'boolean'},
+        'worldPath': _string(),
+        'worldCaptureConfig': const <String, Object?>{'type': 'object'},
+      },
+      inputKeys: const <String>{
+        'captureWorld',
+        'generateAssertions',
+        'worldPath',
+        'worldCaptureConfig',
+      },
+      run: (service, arguments) async {
+        final rawConfig = arguments['worldCaptureConfig'];
+        final config = rawConfig == null
+            ? null
+            : CockpitWorldCaptureConfig.fromJson(rawConfig);
+        final exported = await service.exportFlow(
+          captureWorld: _optionalBool(arguments, 'captureWorld'),
+          generateAssertions:
+              _optionalBool(arguments, 'generateAssertions') ?? false,
+          worldPath: _optionalString(arguments, 'worldPath'),
+          worldCaptureConfig: config,
+        );
+        return exported.toDocument();
+      },
     ),
   ];
 }

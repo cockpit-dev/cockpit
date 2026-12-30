@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:ui';
 
+import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
@@ -39,6 +41,8 @@ final class CockpitFlutterRuntimeObserver implements CockpitRuntimeObserver {
   final int maxStackTraceLines;
   final ListQueue<CockpitRuntimeEvent> _events =
       ListQueue<CockpitRuntimeEvent>();
+  final ListQueue<CockpitEmittedRuntimeEvent> _emittedEvents =
+      ListQueue<CockpitEmittedRuntimeEvent>();
 
   FlutterExceptionHandler? _previousFlutterErrorHandler;
   ErrorCallback? _previousPlatformErrorHandler;
@@ -129,9 +133,75 @@ final class CockpitFlutterRuntimeObserver implements CockpitRuntimeObserver {
     );
   }
 
+  /// Records a structured namespaced event emitted via `CockpitEventSink`
+  /// into both the typed event ring buffer (for `waitFor(runtimeEvent)`) and
+  /// the general runtime activity log.
+  void recordEmittedEvent(
+    String name, [
+    Map<String, Object?> payload = const <String, Object?>{},
+  ]) {
+    if (_disposed || name.trim().isEmpty) {
+      return;
+    }
+    final recordedAt = DateTime.now().toUtc();
+    final routeName = _routeNameProvider();
+    final frozenPayload = Map<String, Object?>.unmodifiable(payload);
+    _emittedEvents.add(
+      CockpitEmittedRuntimeEvent(
+        name: name,
+        payload: frozenPayload,
+        recordedAt: recordedAt,
+        routeName: routeName,
+      ),
+    );
+    while (_emittedEvents.length > maxRetainedEvents) {
+      _emittedEvents.removeFirst();
+    }
+    String? encodedPayload;
+    if (frozenPayload.isNotEmpty) {
+      try {
+        encodedPayload = jsonEncode(frozenPayload);
+      } on Object {
+        encodedPayload = '$frozenPayload';
+      }
+    }
+    _record(
+      CockpitRuntimeEvent(
+        eventId: _nextEventId(),
+        kind: CockpitRuntimeEventKind.debugLog,
+        severity: CockpitRuntimeEventSeverity.info,
+        message: _truncate(name, maxMessageLength),
+        recordedAt: recordedAt,
+        routeName: routeName,
+        source: 'extension',
+        details: _boundedDetails(<String, String>{
+          'eventType': 'runtimeEvent',
+          'eventName': name,
+          'payload': ?encodedPayload,
+        }),
+      ),
+    );
+  }
+
+  /// Returns retained emitted events matching [name] and optional JSON subset
+  /// [where].
+  List<CockpitEmittedRuntimeEvent> emittedEventsMatching({
+    required String name,
+    Map<String, Object?>? where,
+  }) {
+    return _emittedEvents
+        .where(
+          (event) =>
+              event.name == name &&
+              (where == null || _jsonSubsetMatches(event.payload, where)),
+        )
+        .toList(growable: false);
+  }
+
   @override
   void clear() {
     _events.clear();
+    _emittedEvents.clear();
   }
 
   @override
@@ -547,6 +617,44 @@ CockpitRuntimeErrorSummary _summarizeRuntimeEvents(
 bool _isLayoutOverflowError(String message) {
   return message.contains('A RenderFlex overflowed by') ||
       message.contains('RenderFlex overflowed');
+}
+
+/// Structured namespaced event emitted by a Cockpit app extension.
+final class CockpitEmittedRuntimeEvent {
+  CockpitEmittedRuntimeEvent({
+    required this.name,
+    required Map<String, Object?> payload,
+    required this.recordedAt,
+    this.routeName,
+  }) : payload = Map<String, Object?>.unmodifiable(payload);
+
+  final String name;
+  final Map<String, Object?> payload;
+  final DateTime recordedAt;
+  final String? routeName;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'name': name,
+    if (payload.isNotEmpty) 'payload': payload,
+    'recordedAt': recordedAt.toUtc().toIso8601String(),
+    if (routeName != null) 'routeName': routeName,
+  };
+}
+
+bool _jsonSubsetMatches(Object? actual, Object? expected) {
+  if (expected is Map) {
+    if (actual is! Map) {
+      return false;
+    }
+    for (final entry in expected.entries) {
+      if (!actual.containsKey(entry.key) ||
+          !_jsonSubsetMatches(actual[entry.key], entry.value)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return const DeepCollectionEquality().equals(actual, expected);
 }
 
 Rect? _resolveElementBounds(Element element) {

@@ -122,6 +122,7 @@ final class CockpitInteractionRecorder extends ChangeNotifier {
   DateTime? _pausedAt;
   DateTime? _endedAt;
   bool _replaying = false;
+  bool _stopping = false;
   bool _stepsTruncated = false;
 
   /// Hook invoked at the top of [stop], while the session is still in the
@@ -229,21 +230,32 @@ final class CockpitInteractionRecorder extends ChangeNotifier {
   /// [beforeStopHook] runs first, while the session still accepts steps, so
   /// its recordings are included in the result.
   CockpitInteractionRecordingResult stop() {
+    if (_stopping) {
+      throw StateError(
+        'Cannot stop an interaction recording while a stop is already in '
+        'progress.',
+      );
+    }
     if (_phase != CockpitRecorderPhase.recording &&
         _phase != CockpitRecorderPhase.paused) {
       throw StateError(
         'Cannot stop an interaction recording while ${_phase.name}.',
       );
     }
-    beforeStopHook?.call();
-    _phase = CockpitRecorderPhase.stopped;
-    _endedAt = _now();
-    final result = CockpitInteractionRecordingResult(
-      session: sessionSnapshot(),
-      steps: steps,
-    );
-    notifyListeners();
-    return result;
+    _stopping = true;
+    try {
+      beforeStopHook?.call();
+      _phase = CockpitRecorderPhase.stopped;
+      _endedAt = _now();
+      final result = CockpitInteractionRecordingResult(
+        session: sessionSnapshot(),
+        steps: steps,
+      );
+      notifyListeners();
+      return result;
+    } finally {
+      _stopping = false;
+    }
   }
 
   /// Builds the export bundle of the current session: the recorded steps,

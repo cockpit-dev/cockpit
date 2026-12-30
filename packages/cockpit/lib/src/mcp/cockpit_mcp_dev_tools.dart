@@ -83,6 +83,27 @@ List<CockpitMcpTool> cockpitMcpDevTools(
   ),
   _devSessionTool(
     client: client,
+    name: 'dev_inspect_style',
+    description:
+        'Collect a bounded live Flutter style snapshot for one session with '
+        'optional selector scoping.',
+    annotations: _devReadOnly,
+    categories: _devReadCategories,
+    properties: <String, Object?>{
+      'maxNodes': _integer(minimum: 1, maximum: 500),
+      'selector': _string(),
+    },
+    inputKeys: const <String>{'maxNodes', 'selector'},
+    defaultTimeoutMs: _defaultDevTimeoutMs,
+    kind: 'ui.inspectStyle',
+    buildInput: (sessionId, arguments, _) => <String, Object?>{
+      'sessionId': sessionId,
+      'maxNodes': ?_optionalInt(arguments, 'maxNodes'),
+      'selector': ?_optionalString(arguments, 'selector'),
+    },
+  ),
+  _devSessionTool(
+    client: client,
     name: 'dev_describe_app',
     description:
         'Read app-authored state, derived settings, and registered '

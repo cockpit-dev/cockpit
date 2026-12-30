@@ -56,6 +56,7 @@ export 'src/runtime/cockpit_runtime_observer_configuration.dart';
 export 'src/runtime/flutter_cockpit_root.dart';
 export 'src/runtime/cockpit_surface.dart';
 export 'src/runtime/cockpit_snapshot_options.dart';
+export 'src/runtime/cockpit_style_inspector.dart';
 export 'src/runtime/cockpit_target_geometry.dart';
 export 'src/runtime/cockpit_target_geometry_resolver.dart';
 export 'src/runtime/cockpit_text_input_request.dart';

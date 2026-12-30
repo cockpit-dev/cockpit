@@ -372,6 +372,7 @@ final class _BindingContext {
 
   CockpitTestCondition bindCondition(CockpitTestConditionTemplate template) {
     try {
+      final rawWhere = bindValue(template.where);
       return CockpitTestCondition(
         kind: template.kind,
         locator: template.locator == null
@@ -384,6 +385,10 @@ final class _BindingContext {
         quietMs: bindValue(template.quietMs) as int?,
         ruleId: bindValue(template.ruleId) as String?,
         minHits: bindValue(template.minHits) as int?,
+        eventName: bindValue(template.eventName) as String?,
+        where: rawWhere == null
+            ? null
+            : Map<String, Object?>.from(rawWhere as Map<Object?, Object?>),
       );
     } on FormatException catch (error) {
       throw _bindingError(

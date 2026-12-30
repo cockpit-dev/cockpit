@@ -171,6 +171,168 @@ void main() {
     expect(result.differingPixelCount, 0);
     expect(result.matchingPixelRatio, 1);
   });
+
+  test('excludes ignoreRegions from both diff count and denominator', () async {
+    final baseline = img.Image(width: 40, height: 30, numChannels: 4);
+    img.fill(baseline, color: img.ColorRgba8(240, 240, 240, 255));
+    final actual = img.copyResize(baseline, width: 40, height: 30);
+    // Mutate simulated status bar (top 6 rows).
+    for (var y = 0; y < 6; y += 1) {
+      for (var x = 0; x < 40; x += 1) {
+        actual.setPixelRgba(x, y, 20, 20, 20, 255);
+      }
+    }
+    await _writePng(workspace, 'baselines/status.png', baseline);
+    final actualFile = await _writePng(workspace, 'actual/status.png', actual);
+
+    final result = await CockpitVisualMatcher(workspaceRoot: workspace.path)
+        .compareScreenshot(
+          screenshotPath: actualFile.path,
+          baselineReference: 'baselines/status.png',
+          pixelTolerance: 0,
+          maxDifferingPixelRatio: 0,
+          ignoreRegions: const <CockpitVisualIgnoreRegion>[
+            CockpitVisualIgnoreRegion(x: 0, y: 0, width: 40, height: 6),
+          ],
+        );
+
+    expect(result.matched, isTrue);
+    expect(result.ignoredPixelCount, 240);
+    expect(result.totalPixelCount, 960);
+    expect(result.differingPixelCount, 0);
+    expect(result.diffRegions, isEmpty);
+  });
+
+  test(
+    'perceptual mode tolerates 1px AA shift but catches 4px shift with diffRegions',
+    () async {
+      final baseline = img.Image(width: 60, height: 40, numChannels: 4);
+      img.fill(baseline, color: img.ColorRgba8(255, 255, 255, 255));
+      for (var y = 10; y < 30; y += 1) {
+        for (var x = 16; x < 36; x += 1) {
+          baseline.setPixelRgba(x, y, 20, 40, 200, 255);
+        }
+      }
+      await _writePng(workspace, 'baselines/shift.png', baseline);
+
+      // 1px edge shift (simulating anti-aliasing / subpixel edge jitter).
+      final shifted1 = img.Image(width: 60, height: 40, numChannels: 4);
+      img.fill(shifted1, color: img.ColorRgba8(255, 255, 255, 255));
+      for (var y = 10; y < 30; y += 1) {
+        for (var x = 17; x < 37; x += 1) {
+          shifted1.setPixelRgba(x, y, 20, 40, 200, 255);
+        }
+      }
+      final shift1File = await _writePng(
+        workspace,
+        'actual/shift1.png',
+        shifted1,
+      );
+
+      final exact1 = await CockpitVisualMatcher(workspaceRoot: workspace.path)
+          .compareScreenshot(
+            screenshotPath: shift1File.path,
+            baselineReference: 'baselines/shift.png',
+            pixelTolerance: 0.05,
+            maxDifferingPixelRatio: 0,
+          );
+      expect(exact1.matched, isFalse);
+
+      final perceptual1 =
+          await CockpitVisualMatcher(
+            workspaceRoot: workspace.path,
+          ).compareScreenshot(
+            screenshotPath: shift1File.path,
+            baselineReference: 'baselines/shift.png',
+            pixelTolerance: 0.1,
+            maxDifferingPixelRatio: 0,
+            comparisonMode: CockpitVisualComparisonMode.perceptual,
+          );
+      expect(perceptual1.matched, isTrue);
+      expect(perceptual1.differingPixelCount, 0);
+
+      // 4px layout shift must fail and emit diffRegions.
+      final shifted4 = img.Image(width: 60, height: 40, numChannels: 4);
+      img.fill(shifted4, color: img.ColorRgba8(255, 255, 255, 255));
+      for (var y = 10; y < 30; y += 1) {
+        for (var x = 20; x < 40; x += 1) {
+          shifted4.setPixelRgba(x, y, 20, 40, 200, 255);
+        }
+      }
+      final shift4File = await _writePng(
+        workspace,
+        'actual/shift4.png',
+        shifted4,
+      );
+      final perceptual4 =
+          await CockpitVisualMatcher(
+            workspaceRoot: workspace.path,
+          ).compareScreenshotAsync(
+            screenshotPath: shift4File.path,
+            baselineReference: 'baselines/shift.png',
+            pixelTolerance: 0.1,
+            maxDifferingPixelRatio: 0.01,
+            comparisonMode: CockpitVisualComparisonMode.perceptual,
+          );
+      expect(perceptual4.matched, isFalse);
+      expect(
+        perceptual4.comparisonMode,
+        CockpitVisualComparisonMode.perceptual,
+      );
+      expect(perceptual4.diffRegions, isNotEmpty);
+      expect(perceptual4.diffRegions.first.differingPixels, greaterThan(0));
+      expect(perceptual4.diffRegions.first.ratio, greaterThan(0));
+    },
+  );
+
+  test('detects alpha-only differences', () async {
+    final baseline = img.Image(width: 8, height: 8, numChannels: 4);
+    img.fill(baseline, color: img.ColorRgba8(100, 150, 200, 255));
+    final actual = img.Image(width: 8, height: 8, numChannels: 4);
+    img.fill(actual, color: img.ColorRgba8(100, 150, 200, 128));
+    await _writePng(workspace, 'baselines/alpha.png', baseline);
+    final actualFile = await _writePng(workspace, 'actual/alpha.png', actual);
+
+    final result = await CockpitVisualMatcher(workspaceRoot: workspace.path)
+        .compareScreenshot(
+          screenshotPath: actualFile.path,
+          baselineReference: 'baselines/alpha.png',
+          pixelTolerance: 0.05,
+          maxDifferingPixelRatio: 0,
+        );
+    expect(result.matched, isFalse);
+    expect(result.differingPixelCount, 64);
+  });
+
+  test(
+    'ZNCC rejects textured template against flat low-contrast screenshot',
+    () async {
+      final template = img.Image(width: 16, height: 16, numChannels: 4);
+      for (var y = 0; y < 16; y += 1) {
+        for (var x = 0; x < 16; x += 1) {
+          final v = (x + y).isEven ? 210 : 190;
+          template.setPixelRgba(x, y, v, v, v, 255);
+        }
+      }
+      final flatScreenshot = img.Image(width: 64, height: 64, numChannels: 4);
+      img.fill(flatScreenshot, color: img.ColorRgba8(200, 200, 200, 255));
+      await _writePng(workspace, 'assets/checker.png', template);
+      final screenshotFile = await _writePng(
+        workspace,
+        'actual/flat.png',
+        flatScreenshot,
+      );
+
+      final match = await CockpitVisualMatcher(workspaceRoot: workspace.path)
+          .findTemplate(
+            screenshotPath: screenshotFile.path,
+            templateReference: 'assets/checker.png',
+            threshold: 0.5,
+          );
+      expect(match.matched, isFalse);
+      expect(match.similarity, 0);
+    },
+  );
 }
 
 void _copyImage(

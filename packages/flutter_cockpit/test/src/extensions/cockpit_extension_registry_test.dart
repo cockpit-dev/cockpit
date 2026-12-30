@@ -308,6 +308,46 @@ void main() {
   );
 
   test(
+    'maps FormatException from action.invoke to appActionFailed and invalid payloads to appActionInvalidResult',
+    () async {
+      final registry = CockpitExtensionRegistry(maxPayloadDepth: 2);
+      registry.register(
+        _FakeExtension(
+          id: 'app.actions',
+          controlActions: <CockpitControlAction>[
+            _FakeAction(
+              name: 'action.badFormat',
+              onInvoke: (_, _) => throw const FormatException('bad input'),
+            ),
+            _FakeAction(
+              name: 'action.tooDeep',
+              onInvoke: (_, _) => const <String, Object?>{
+                'a': <String, Object?>{
+                  'b': <String, Object?>{'c': 1},
+                },
+              },
+            ),
+          ],
+        ),
+      );
+
+      final invokeFailure = await registry.invokeControlAction(
+        'action.badFormat',
+      );
+      expect(invokeFailure.ok, isFalse);
+      expect(invokeFailure.error?.code, 'appActionFailed');
+      expect(invokeFailure.error?.message, contains('bad input'));
+
+      final sanitizeFailure = await registry.invokeControlAction(
+        'action.tooDeep',
+      );
+      expect(sanitizeFailure.ok, isFalse);
+      expect(sanitizeFailure.error?.code, 'appActionInvalidResult');
+      expect(sanitizeFailure.error?.message, contains('deeper than 2'));
+    },
+  );
+
+  test(
     'collects busy reasons and isolates interceptor/idle exceptions',
     () async {
       final events = _RecordingEventSink();

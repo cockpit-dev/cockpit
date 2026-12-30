@@ -85,13 +85,26 @@ void main() {
           tools[name]!.inputSchema['properties']! as Map<String, Object?>;
       expect(
         properties('recorder_start').keys,
-        containsAll(const <String>['name']),
+        containsAll(const <String>[
+          'name',
+          'captureWorld',
+          'worldCaptureConfig',
+        ]),
       );
       final after =
           properties('recorder_steps')['after']! as Map<String, Object?>;
       expect(after['type'], 'integer');
       expect(after['minimum'], 0);
       expect(properties('recorder_export').keys, isNot(contains('out')));
+      expect(
+        properties('recorder_export').keys,
+        containsAll(const <String>[
+          'captureWorld',
+          'generateAssertions',
+          'worldPath',
+          'worldCaptureConfig',
+        ]),
+      );
 
       // Every tool enforces strict string identity arguments and only its own
       // optional inputs; the wire schemas reject wrong types and bounds.
@@ -357,6 +370,48 @@ void main() {
       ),
     );
   });
+
+  test(
+    'recorder_start and recorder_export forward Recorder 2.0 options',
+    () async {
+      final harness = await _Harness.create();
+      addTearDown(harness.dispose);
+      harness.app.useValidCaseDocument = true;
+      final tools = <String, CockpitMcpTool>{
+        for (final tool in cockpitMcpDevelopmentTools(
+          () async => harness.client,
+        ))
+          tool.name: tool,
+      };
+
+      final started =
+          (await tools['recorder_start']!.call(const <String, Object?>{
+                'workspaceId': 'workspace-1',
+                'sessionId': 'session-1',
+                'name': 'checkout',
+                'captureWorld': true,
+              }))['structuredContent']!
+              as Map<String, Object?>;
+      expect(started['captureWorld'], isTrue);
+
+      final exported =
+          (await tools['recorder_export']!.call(const <String, Object?>{
+                'workspaceId': 'workspace-1',
+                'sessionId': 'session-1',
+                'captureWorld': true,
+                'generateAssertions': true,
+                'worldPath': 'checkout.world.yaml',
+              }))['structuredContent']!
+              as Map<String, Object?>;
+      expect(exported['worldPath'], 'checkout.world.yaml');
+      expect(
+        exported['worldYaml'],
+        contains('schemaVersion: cockpit.world/v1'),
+      );
+      expect(exported['document'], contains('checkout.world.yaml'));
+      expect(exported['generatedAssertions'], greaterThanOrEqualTo(1));
+    },
+  );
 }
 
 const String _caseYaml = 'schemaVersion: cockpit.test/v2\nid: recorded-r1\n';
@@ -494,7 +549,8 @@ final class _SupervisorStub {
       if (method == 'GET') return _page(_descriptors());
       if (method == 'POST') {
         final kind = body?['kind'];
-        if (kind is String && kind.startsWith('recorder.')) {
+        if (kind is String &&
+            (kind.startsWith('recorder.') || kind == 'network.read')) {
           return (await _recorderResult(kind, body!['input'])).toJson();
         }
       }
@@ -574,6 +630,7 @@ final class _SupervisorStub {
         ),
         null,
       ),
+      'network.read' => ('GET', _appUrl.replace(path: '/network/read'), null),
       _ => ('GET', _appUrl.replace(path: '/recorder/export'), null),
     };
     final client = HttpClient();
@@ -637,6 +694,7 @@ final class _RecorderAppServer {
   /// server error a pause from idle raises.
   bool idle = false;
   bool failPause = false;
+  bool useValidCaseDocument = false;
 
   static String get caseYaml => _caseYaml;
 
@@ -705,16 +763,59 @@ final class _RecorderAppServer {
           }),
         );
       case ('GET', '/recorder/export'):
+        final caseDocument = useValidCaseDocument
+            ? CockpitTestCase(
+                id: 'recorded-r1',
+                target: CockpitTestTargetRequirements(
+                  platform: 'flutter',
+                  targetKind: 'flutterApp',
+                  plane: CockpitTestPlane.semantic,
+                ),
+                steps: <CockpitTestStepTemplate>[
+                  CockpitTestStepTemplate(
+                    stepId: 'st1',
+                    operation: CockpitTestActionOperationTemplate(
+                      CockpitTestActionTemplate(
+                        kind: CockpitTestActionKind.tap,
+                        locator: CockpitTestLocatorTemplate(
+                          testId: CockpitTestTemplateValue.literal(
+                            'save',
+                            expectedType: CockpitTestValueType.string,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ).toJson()
+            : <String, Object?>{
+                'id': 'recorded-r1',
+                'schemaVersion': 'cockpit.test/v2',
+              };
         request.response.write(
           jsonEncode(<String, Object?>{
             'session': _session('recording'),
-            'steps': _steps,
-            'caseDocument': <String, Object?>{
-              'id': 'recorded-r1',
-              'schemaVersion': 'cockpit.test/v2',
-            },
-            'caseYaml': caseYaml,
+            'steps': useValidCaseDocument
+                ? <Map<String, Object?>>[
+                    ..._steps,
+                    <String, Object?>{
+                      'stepId': 's3',
+                      'kind': 'routeChange',
+                      'routeName': '/done',
+                      'phase': 'recording',
+                      'recordedAt': '2026-10-07T09:00:31.000Z',
+                    },
+                  ]
+                : _steps,
+            'caseDocument': caseDocument,
+            'caseYaml': useValidCaseDocument
+                ? const CockpitTestDocumentYamlWriter().write(caseDocument)
+                : caseYaml,
           }),
+        );
+      case ('GET', '/network/read'):
+        request.response.write(
+          jsonEncode(const <String, Object?>{'entries': <Object?>[]}),
         );
       default:
         request.response.statusCode = HttpStatus.notFound;

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:drift/drift.dart';
 
+import '../model/todo_date_helpers.dart';
 import '../model/todo_filter.dart';
 import '../model/todo_priority.dart';
 import '../model/todo_settings.dart';
@@ -105,15 +106,17 @@ abstract interface class TodoRepositoryClient {
 }
 
 final class TodoRepository implements TodoRepositoryClient {
-  TodoRepository(this._database);
+  TodoRepository(this._database, {DateTime Function()? clock})
+    : _clock = clock ?? DateTime.now;
 
   final CockpitDemoDatabase _database;
+  final DateTime Function() _clock;
   int _lastIdMicros = 0;
 
   /// Windows clocks can return identical timestamps for consecutive reads,
   /// so entity ids advance monotonically past the last issued value.
   String _nextEntityId(String prefix) {
-    var micros = DateTime.now().toUtc().microsecondsSinceEpoch;
+    var micros = _clock().toUtc().microsecondsSinceEpoch;
     if (micros <= _lastIdMicros) {
       micros = _lastIdMicros + 1;
     }
@@ -564,16 +567,14 @@ final class TodoRepository implements TodoRepositoryClient {
     }
 
     if (filter.onlyDueToday) {
-      final today = DateTime.now();
-      final dayStart = DateTime(today.year, today.month, today.day);
-      final nextDay = dayStart.add(const Duration(days: 1));
+      final bounds = todoLocalDayBoundsUtc(now: _clock());
       query.where(
         (table) =>
             table.dueAtEpochMs.isBiggerOrEqualValue(
-              dayStart.toUtc().millisecondsSinceEpoch,
+              bounds.startUtc.millisecondsSinceEpoch,
             ) &
             table.dueAtEpochMs.isSmallerThanValue(
-              nextDay.toUtc().millisecondsSinceEpoch,
+              bounds.nextDayUtc.millisecondsSinceEpoch,
             ),
       );
     }

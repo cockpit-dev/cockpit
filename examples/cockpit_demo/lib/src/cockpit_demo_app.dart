@@ -1,12 +1,15 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'app/todo_app_service.dart';
 import 'data/cockpit_demo_database.dart';
 import 'data/todo_repository.dart';
-import 'model/todo_settings.dart';
+import 'l10n/todo_strings.dart';
+import 'model/todo_date_helpers.dart';
 import 'model/todo_filter.dart';
+import 'model/todo_settings.dart';
 import 'model/todo_task.dart';
 import 'model/todo_task_sync_status.dart';
 import 'network/todo_sync_gateway.dart';
@@ -23,20 +26,30 @@ import 'ui/theme/orbit_todo_theme.dart';
 final class CockpitDemoApp extends StatefulWidget {
   const CockpitDemoApp({
     this.initialRouteName = '/inbox',
+    this.navigatorKey,
     this.navigatorObservers = const <NavigatorObserver>[],
     this.database,
     this.syncGateway,
+    this.locale,
+    this.themeModeOverride,
+    this.nowProvider,
+    this.liveFeedUri,
     this.onServiceReady,
     super.key,
   });
+
   final String initialRouteName;
+  final GlobalKey<NavigatorState>? navigatorKey;
   final List<NavigatorObserver> navigatorObservers;
   final CockpitDemoDatabase? database;
   final TodoSyncGatewayClient? syncGateway;
+  final Locale? locale;
+  final ThemeMode? themeModeOverride;
+  final DateTime Function()? nowProvider;
+  final Uri? liveFeedUri;
 
   /// Reports the live [TodoAppService] once it is constructed, so hosts such
-  /// as the development shell can surface app state through Cockpit's
-  /// `describeApp` command.
+  /// as the development shell can surface app state and wire extensions.
   final void Function(TodoAppService service)? onServiceReady;
 
   @override
@@ -44,10 +57,14 @@ final class CockpitDemoApp extends StatefulWidget {
 }
 
 final class _CockpitDemoAppState extends State<CockpitDemoApp> {
-  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  final GlobalKey<NavigatorState> _internalNavigatorKey =
+      GlobalKey<NavigatorState>();
   late final CockpitDemoDatabase _database =
       widget.database ?? CockpitDemoDatabase.local();
-  late final TodoRepository _repository = TodoRepository(_database);
+  late final TodoRepository _repository = TodoRepository(
+    _database,
+    clock: widget.nowProvider,
+  );
   late final TodoSyncGatewayClient _syncGateway =
       widget.syncGateway ??
       TodoLoopbackSyncGateway(
@@ -57,7 +74,13 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
   late final TodoAppService _service = TodoAppService(
     repository: _repository,
     syncGateway: _syncGateway,
+    clock: widget.nowProvider,
   );
+
+  GlobalKey<NavigatorState> get _navigatorKey =>
+      widget.navigatorKey ?? _internalNavigatorKey;
+
+  DateTime _now() => widget.nowProvider?.call() ?? DateTime.now();
 
   @override
   void initState() {
@@ -65,6 +88,14 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
     widget.onServiceReady?.call(_service);
     unawaited(_service.loadSettings());
     unawaited(_service.loadTags());
+  }
+
+  @override
+  void didUpdateWidget(CockpitDemoApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.nowProvider != widget.nowProvider) {
+      _service.clock = widget.nowProvider ?? DateTime.now;
+    }
   }
 
   @override
@@ -85,9 +116,19 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
         return MaterialApp(
           title: 'Super Cockpit',
           navigatorKey: _navigatorKey,
+          locale: widget.locale,
+          supportedLocales: TodoStrings.supportedLocales,
+          localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
+            TodoStrings.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
           theme: _buildTheme(Brightness.light),
           darkTheme: _buildTheme(Brightness.dark),
-          themeMode: _themeModeFor(_service.settingsState.settings),
+          themeMode:
+              widget.themeModeOverride ??
+              _themeModeFor(_service.settingsState.settings),
           navigatorObservers: widget.navigatorObservers,
           onGenerateInitialRoutes: (initialRoute) {
             return <Route<dynamic>>[
@@ -112,6 +153,7 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
               onOpenTask: _openTask,
               onOpenSettings: _openSettings,
               onNavigateToIndex: _navigateFromIndex,
+              liveFeedUri: widget.liveFeedUri,
             );
           case '/completed':
             return CompletedScreen(
@@ -120,20 +162,31 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
               onOpenTask: _openTask,
               onOpenSettings: _openSettings,
               onNavigateToIndex: _navigateFromIndex,
+              liveFeedUri: widget.liveFeedUri,
             );
           case '/editor':
             final task = settings.arguments as TodoTask?;
             return TaskEditorScreen(service: _service, task: task);
           case '/detail':
-            final task = settings.arguments;
-            if (task is! TodoTask) {
+            final arguments = settings.arguments;
+            if (arguments is TodoTaskDetailArgs) {
+              return TaskDetailScreen.fromArgs(
+                service: _service,
+                repository: _repository,
+                args: arguments,
+                onEdit: _editTask,
+                nowProvider: _now,
+              );
+            }
+            if (arguments is! TodoTask) {
               return _fallbackScreen();
             }
             return TaskDetailScreen(
               service: _service,
               repository: _repository,
-              task: task,
+              task: arguments,
               onEdit: _editTask,
+              nowProvider: _now,
             );
           case '/settings':
             return SettingsScreen(service: _service);
@@ -157,6 +210,7 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
               onOpenTask: _openTask,
               onOpenSettings: _openSettings,
               onNavigateToIndex: _navigateFromIndex,
+              liveFeedUri: widget.liveFeedUri,
             );
         }
       },
@@ -206,7 +260,7 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
       const TodoFilter(completionFilter: TodoCompletionFilter.all),
     );
     final settings = await _repository.readSettings();
-    final today = DateTime.now();
+    final now = _now();
     final activeCount = tasks.where((task) => !task.isCompleted).length;
     final completedCount = tasks.where((task) => task.isCompleted).length;
     final pendingCount = tasks
@@ -218,13 +272,9 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
     final conflictCount = tasks
         .where((task) => task.syncStatus == TodoTaskSyncStatus.conflicted)
         .length;
-    final dueTodayCount = tasks.where((task) {
-      final dueAt = task.dueAt;
-      return dueAt != null &&
-          dueAt.year == today.year &&
-          dueAt.month == today.month &&
-          dueAt.day == today.day;
-    }).length;
+    final dueTodayCount = tasks
+        .where((task) => isTodoDueToday(task.dueAt, now: now))
+        .length;
 
     return <String, Object?>{
       'status': 'ready',
@@ -240,7 +290,7 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
       'dueTodayCount': dueTodayCount,
       'sortMode': settings.sortMode.name,
       'compactMode': settings.compactMode,
-      'checkedAt': DateTime.now().toUtc().toIso8601String(),
+      'checkedAt': now.toUtc().toIso8601String(),
     };
   }
 

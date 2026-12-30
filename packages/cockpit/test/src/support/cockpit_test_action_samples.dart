@@ -142,6 +142,29 @@ Map<String, Object?> _sampleActionJson(CockpitTestActionKind kind) {
         'text': 'Ready',
         'matchMode': 'exact',
       },
+      CockpitTestActionKind.assertStyle => <String, Object?>{
+        'locator': locator,
+        'style': <String, Object?>{'fontSize': 16, 'color': '#FF112233'},
+      },
+      CockpitTestActionKind.assertNoRuntimeErrors => <String, Object?>{
+        'includeWarnings': true,
+        'ignoreErrorPatterns': <Object?>['^debug:'],
+      },
+      CockpitTestActionKind.navigate => <String, Object?>{
+        'path': '/tasks/42',
+        'query': <String, Object?>{'tab': 'history'},
+        'params': <String, Object?>{'readOnly': true},
+        'mode': 'push',
+      },
+      CockpitTestActionKind.openDeepLink => <String, Object?>{
+        'url': 'myapp://tasks/42',
+      },
+      CockpitTestActionKind.simulateLifecycle => <String, Object?>{
+        'state': 'memoryPressure',
+      },
+      CockpitTestActionKind.setClipboard => <String, Object?>{
+        'text': 'copied text',
+      },
       CockpitTestActionKind.assertScreenshot => <String, Object?>{
         'locator': locator,
         'baseline': 'baselines/home.png',

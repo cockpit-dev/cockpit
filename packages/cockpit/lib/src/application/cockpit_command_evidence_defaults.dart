@@ -124,19 +124,29 @@ bool _isKeyOperation(CockpitCommandType commandType) {
     CockpitCommandType.decrease ||
     CockpitCommandType.dismiss ||
     CockpitCommandType.dismissKeyboard ||
+    CockpitCommandType.navigate ||
+    CockpitCommandType.openDeepLink ||
+    CockpitCommandType.simulateLifecycle ||
     CockpitCommandType.system ||
     CockpitCommandType.travel ||
     CockpitCommandType.appAction => true,
     CockpitCommandType.copyText ||
+    CockpitCommandType.setClipboard ||
+    CockpitCommandType.getClipboard ||
     CockpitCommandType.clearNetworkActivity ||
     CockpitCommandType.waitForNetworkIdle ||
     CockpitCommandType.waitForUiIdle ||
     CockpitCommandType.waitFor ||
     CockpitCommandType.assertVisible ||
     CockpitCommandType.assertText ||
+    CockpitCommandType.assertStyle ||
+    CockpitCommandType.assertNoRuntimeErrors ||
     CockpitCommandType.assertScreenshot ||
     CockpitCommandType.captureScreenshot ||
     CockpitCommandType.collectSnapshot ||
+    CockpitCommandType.inspectStyle ||
+    CockpitCommandType.describeRoutes ||
+    CockpitCommandType.describeActions ||
     CockpitCommandType.describeApp => false,
   };
 }

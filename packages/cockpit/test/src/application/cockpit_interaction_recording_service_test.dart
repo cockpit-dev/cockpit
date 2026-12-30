@@ -3,6 +3,9 @@ import 'dart:io';
 
 import 'package:cockpit/src/application/cockpit_application_service_exception.dart';
 import 'package:cockpit/src/application/cockpit_interaction_recording_service.dart';
+import 'package:cockpit/src/application/cockpit_world_capture_service.dart';
+import 'package:cockpit/src/foundation/cockpit_world_document.dart';
+import 'package:cockpit/src/test/cockpit_test_document_compiler.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:test/test.dart';
 
@@ -456,6 +459,215 @@ void main() {
       );
     },
   );
+
+  test(
+    'exportFlow captures redacted world, deduplicates polling, generates assertions, and excludes baseline traffic',
+    () async {
+      final recordedSteps = <CockpitInteractionStep>[
+        CockpitInteractionStep(
+          stepId: 's1',
+          kind: CockpitInteractionStepKind.tap,
+          locatorCandidates: <CockpitLocatorCandidate>[
+            CockpitLocatorCandidate(
+              kind: 'key',
+              selector: CockpitSelector.format(
+                const CockpitLocator(key: 'login'),
+              ),
+              score: 4,
+            ),
+          ],
+          phase: CockpitRecorderPhase.recording,
+          settledAfterMs: 300,
+          recordedAt: DateTime.utc(2026, 12, 30, 10),
+        ),
+        CockpitInteractionStep(
+          stepId: 's2',
+          kind: CockpitInteractionStepKind.routeChange,
+          fromRouteName: '/login',
+          routeName: '/dashboard',
+          phase: CockpitRecorderPhase.recording,
+          recordedAt: DateTime.utc(2026, 12, 30, 10, 0, 1),
+        ),
+        CockpitInteractionStep(
+          stepId: 's3',
+          kind: CockpitInteractionStepKind.marker,
+          annotation: 'visible: Welcome back',
+          phase: CockpitRecorderPhase.recording,
+          recordedAt: DateTime.utc(2026, 12, 30, 10, 0, 2),
+        ),
+      ];
+      final testCase = CockpitTestCase(
+        id: 'recorded-r1',
+        name: 'login flow',
+        target: CockpitTestTargetRequirements(
+          platform: 'flutter',
+          targetKind: 'flutterApp',
+          plane: CockpitTestPlane.semantic,
+        ),
+        steps: <CockpitTestStepTemplate>[
+          CockpitTestStepTemplate(
+            stepId: 'st1',
+            operation: CockpitTestActionOperationTemplate(
+              CockpitTestActionTemplate(
+                kind: CockpitTestActionKind.tap,
+                locator: CockpitTestLocatorTemplate(
+                  testId: CockpitTestTemplateValue.literal(
+                    'login',
+                    expectedType: CockpitTestValueType.string,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+      final caseDoc = testCase.toJson();
+      final caseYaml = const CockpitTestDocumentYamlWriter().write(caseDoc);
+      final session = CockpitInteractionRecordingSession(
+        sessionId: 'r1',
+        phase: CockpitRecorderPhase.stopped,
+        startedAt: DateTime.utc(2026, 12, 30, 10),
+        stepCount: recordedSteps.length,
+      );
+
+      var exchanges = <CockpitCapturedHttpExchange>[
+        CockpitCapturedHttpExchange(
+          requestId: 'baseline-1',
+          method: 'GET',
+          uri: Uri.parse('https://api.example.com/stale'),
+          statusCode: 200,
+          responseBody: '{"stale":true}',
+        ),
+      ];
+      final service = CockpitInteractionRecordingService.forOperations(
+        sessionId: 'session-1',
+        httpExchangeProvider: () async => exchanges,
+        execute: (kind, input) async => _succeeded(
+          kind,
+          kind == 'recorder.export'
+              ? CockpitRecordedFlowBundle(
+                  session: session,
+                  steps: recordedSteps,
+                  caseDocument: caseDoc,
+                  caseYaml: caseYaml,
+                ).toJson()
+              : session.toJson(),
+        ),
+      );
+
+      final started = await service.start(
+        name: 'login flow',
+        captureWorld: true,
+      );
+      expect(started['captureWorld'], isTrue);
+
+      exchanges = <CockpitCapturedHttpExchange>[
+        ...exchanges,
+        // Auth header & token must be stripped/redacted.
+        CockpitCapturedHttpExchange(
+          requestId: 'req-auth',
+          method: 'POST',
+          uri: Uri.parse('https://api.example.com/auth/login'),
+          statusCode: 200,
+          responseHeaders: const <String, String>{
+            'content-type': 'application/json',
+            'set-cookie': 'sid=super-secret-cookie',
+          },
+          responseBody: '{"token":"raw-secret-jwt-value","user":"alice"}',
+        ),
+        // Duplicate polling responses collapse into a single rule.
+        CockpitCapturedHttpExchange(
+          requestId: 'req-poll-1',
+          method: 'GET',
+          uri: Uri.parse('https://api.example.com/status'),
+          statusCode: 200,
+          responseBody: '{"ok":true}',
+        ),
+        CockpitCapturedHttpExchange(
+          requestId: 'req-poll-2',
+          method: 'GET',
+          uri: Uri.parse('https://api.example.com/status'),
+          statusCode: 200,
+          responseBody: '{"ok":true}',
+        ),
+        // Loopback bridge noise is filtered out automatically.
+        CockpitCapturedHttpExchange(
+          requestId: 'req-noise',
+          method: 'GET',
+          uri: Uri.parse('http://127.0.0.1:43210/health'),
+          statusCode: 200,
+          responseBody: '{"ok":true}',
+        ),
+      ];
+
+      final exported = await service.exportFlow(
+        generateAssertions: true,
+        worldPath: 'flows/login.world.yaml',
+        visibleTextsAfterStep: const <String, List<String>>{
+          's1': <String>['Sign in'],
+          's2': <String>['Sign in', 'Dashboard'],
+        },
+      );
+
+      expect(exported.worldPath, 'flows/login.world.yaml');
+      expect(exported.worldYaml, isNotNull);
+      expect(exported.worldYaml, isNot(contains('raw-secret-jwt-value')));
+      expect(exported.worldYaml, isNot(contains('super-secret-cookie')));
+      expect(exported.worldYaml, isNot(contains('set-cookie')));
+      expect(exported.worldYaml, contains('mock-token-1'));
+      expect(exported.worldYaml, isNot(contains('/stale')));
+      expect(exported.worldYaml, isNot(contains('/health')));
+      expect(exported.generatedAssertionCount, 4);
+      expect(exported.bundle.caseYaml, contains('Welcome back'));
+
+      // Polling deduplicated to 1 rule for /status.
+      final world = cockpitDecodeWorld(
+        exported.worldYaml!,
+        path: 'flows/login.world.yaml',
+      );
+      expect(world.http.where((rule) => rule.path == '/status'), hasLength(1));
+      expect(world.http.any((rule) => rule.path == '/auth/login'), isTrue);
+
+      // Case compiles cleanly and begins with world: { file: ... }.
+      final compiled = const CockpitTestDocumentCompiler().compile(
+        exported.bundle.caseYaml,
+        format: CockpitDocumentFormat.yaml,
+      );
+      expect(compiled.isSuccess, isTrue, reason: '${compiled.diagnostics}');
+      final compiledCase = compiled.requireCase().testCase;
+      final firstOp = compiledCase.steps.first.operation;
+      expect(firstOp, isA<CockpitTestWorldOperationTemplate>());
+      expect(
+        (firstOp as CockpitTestWorldOperationTemplate).file?.value,
+        'flows/login.world.yaml',
+      );
+      expect(exported.bundle.caseYaml, contains('/dashboard'));
+      expect(exported.bundle.caseYaml, contains('assertVisible'));
+      expect(exported.bundle.caseYaml, contains('Dashboard'));
+      expect(exported.bundle.caseYaml, contains('Sign in'));
+    },
+  );
+
+  test('CockpitWorldCaptureConfig validates bounds and fields', () {
+    final config = CockpitWorldCaptureConfig.fromJson(const <String, Object?>{
+      'excludedHosts': <Object?>['telemetry.example.com'],
+      'excludedPorts': <Object?>[9999],
+      'includeBinary': true,
+      'maxInlineBodyBytes': 1024,
+      'unmatchedPolicy': 'fail',
+    });
+    expect(config.excludedHosts, <String>{'telemetry.example.com'});
+    expect(config.excludedPorts, <int>{9999});
+    expect(config.includeBinary, isTrue);
+    expect(config.maxInlineBodyBytes, 1024);
+    expect(config.unmatchedPolicy, CockpitWorldUnmatchedPolicy.fail);
+    expect(
+      () => CockpitWorldCaptureConfig.fromJson(const <String, Object?>{
+        'unknown': true,
+      }),
+      throwsFormatException,
+    );
+  });
 }
 
 CockpitOperationResult _succeeded(String kind, Map<String, Object?> output) {

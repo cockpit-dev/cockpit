@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../model/todo_date_helpers.dart';
 import '../../model/todo_priority.dart';
 import '../../model/todo_task.dart';
 import '../../model/todo_task_sync_status.dart';
@@ -220,9 +221,7 @@ final class TaskListItem extends StatelessWidget {
   }
 
   String _formatDate(DateTime date) {
-    final month = date.month.toString().padLeft(2, '0');
-    final day = date.day.toString().padLeft(2, '0');
-    return '$month/$day';
+    return formatTodoMonthDay(date);
   }
 }
 

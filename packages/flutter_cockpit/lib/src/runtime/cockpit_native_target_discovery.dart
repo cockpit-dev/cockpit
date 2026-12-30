@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../control/cockpit_command_type.dart';
+import '../extensions/cockpit_app_extension.dart';
 import 'cockpit_discovery_policy.dart';
 import 'cockpit_locator_scope.dart';
 import 'cockpit_runtime_tree_visibility.dart';
@@ -39,6 +40,8 @@ final class CockpitNativeTargetDiscovery {
     bool allowInactiveRouteFallback = false,
     bool includeClippedTargets = false,
     bool includeCoveredRoutes = false,
+    List<CockpitWidgetAdapter> widgetAdapters = const <CockpitWidgetAdapter>[],
+    CockpitWidgetAdapterContext? widgetAdapterContext,
   }) {
     final rootElement = rootContext as Element;
     final explicitTargetsByElement = _explicitTargetsByElement(explicitTargets);
@@ -92,11 +95,10 @@ final class CockpitNativeTargetDiscovery {
         fallbackRouteName: routeName,
         preserveUnnamedRoute: includeCoveredRoutes,
       );
-      final candidate =
-          explicitTarget == null &&
-              isRenderable &&
-              (includeClippedTargets ||
-                  _overlapsClippedViewport(element, effectiveViewport, session))
+      final inViewport =
+          includeClippedTargets ||
+          _overlapsClippedViewport(element, effectiveViewport, session);
+      final baseCandidate = explicitTarget == null && isRenderable && inViewport
           ? _buildTarget(
               element,
               routeName: targetRouteName,
@@ -108,6 +110,30 @@ final class CockpitNativeTargetDiscovery {
               session: session,
             )
           : null;
+      final inspection =
+          explicitTarget == null &&
+              isRenderable &&
+              inViewport &&
+              widgetAdapters.isNotEmpty &&
+              widgetAdapterContext != null
+          ? _inspectWithWidgetAdapters(
+              element,
+              widgetAdapters,
+              widgetAdapterContext,
+            )
+          : null;
+      final candidate = inspection == null
+          ? baseCandidate
+          : _applyWidgetInspection(
+              element,
+              base: baseCandidate,
+              inspection: inspection,
+              routeName: targetRouteName,
+              path: path,
+              parent: parent,
+              coveredByOverlay: coveredByOverlay,
+              session: session,
+            );
       final hasMeaningfulViewportExposure =
           candidate == null ||
           _hasMeaningfulClippedViewportExposure(
@@ -130,6 +156,28 @@ final class CockpitNativeTargetDiscovery {
               ? candidate
               : _copyWithVisibility(candidate, isVisible: false),
         );
+      }
+      if (inspection != null &&
+          inspection.virtualTargets.isNotEmpty &&
+          (includeClippedTargets || hasMeaningfulViewportExposure)) {
+        final ancestors = _extractLocatorAncestors(
+          element,
+          routeName: targetRouteName,
+          session: session,
+          parent: parent,
+        );
+        for (final virtualTarget in inspection.virtualTargets) {
+          discoveredTargets.add(
+            _buildVirtualTarget(
+              element,
+              virtualTarget: virtualTarget,
+              routeName: targetRouteName,
+              path: path,
+              coveredByOverlay: coveredByOverlay,
+              ancestors: ancestors,
+            ),
+          );
+        }
       }
       if (policy.stopsTraversal(element)) {
         return;
@@ -165,6 +213,8 @@ final class CockpitNativeTargetDiscovery {
     required String? routeName,
     List<CockpitTarget> explicitTargets = const <CockpitTarget>[],
     bool allowInactiveRouteFallback = false,
+    List<CockpitWidgetAdapter> widgetAdapters = const <CockpitWidgetAdapter>[],
+    CockpitWidgetAdapterContext? widgetAdapterContext,
   }) {
     final rootElement = rootContext as Element;
     final explicitTargetsByElement = _explicitTargetsByElement(explicitTargets);
@@ -213,11 +263,16 @@ final class CockpitNativeTargetDiscovery {
       final effectiveViewport = _marksViewportBoundary(element)
           ? _intersectViewports(scope.effectiveViewport, element, session)
           : scope.effectiveViewport;
-      final candidate =
+      final inViewport = _overlapsClippedViewport(
+        element,
+        effectiveViewport,
+        session,
+      );
+      final baseCandidate =
           explicitTarget == null &&
               candidateRouteMatches &&
               isRenderable &&
-              _overlapsClippedViewport(element, effectiveViewport, session)
+              inViewport
           ? _buildTarget(
               element,
               routeName: targetRouteName,
@@ -228,6 +283,31 @@ final class CockpitNativeTargetDiscovery {
               session: session,
             )
           : null;
+      final inspection =
+          explicitTarget == null &&
+              candidateRouteMatches &&
+              isRenderable &&
+              inViewport &&
+              widgetAdapters.isNotEmpty &&
+              widgetAdapterContext != null
+          ? _inspectWithWidgetAdapters(
+              element,
+              widgetAdapters,
+              widgetAdapterContext,
+            )
+          : null;
+      final candidate = inspection == null
+          ? baseCandidate
+          : _applyWidgetInspection(
+              element,
+              base: baseCandidate,
+              inspection: inspection,
+              routeName: targetRouteName,
+              path: path,
+              parent: parent,
+              coveredByOverlay: false,
+              session: session,
+            );
       final hasMeaningfulViewportExposure =
           candidate == null ||
           _hasMeaningfulClippedViewportExposure(
@@ -1530,6 +1610,209 @@ final class CockpitNativeTargetDiscovery {
       onSemanticDismiss: target.onSemanticDismiss,
       diagnosticNodeProvider: target.diagnosticNodeProvider,
       geometryProvider: target.geometryProvider,
+    );
+  }
+
+  CockpitWidgetInspection? _inspectWithWidgetAdapters(
+    Element element,
+    List<CockpitWidgetAdapter> adapters,
+    CockpitWidgetAdapterContext context,
+  ) {
+    for (final adapter in adapters) {
+      try {
+        if (!adapter.matches(element)) {
+          continue;
+        }
+        final inspection = adapter.inspect(element, context);
+        if (inspection != null) {
+          return inspection;
+        }
+      } on Object catch (error) {
+        context.events.emit('extension.error', <String, Object?>{
+          'component': '${adapter.id}.inspect',
+          'code': 'widgetAdapterInspectFailed',
+          'message': '$error',
+        });
+      }
+    }
+    return null;
+  }
+
+  CockpitTarget _applyWidgetInspection(
+    Element element, {
+    required CockpitTarget? base,
+    required CockpitWidgetInspection inspection,
+    required String? routeName,
+    required String path,
+    required Element? parent,
+    required bool coveredByOverlay,
+    required _DiscoverySession session,
+  }) {
+    final synthesizedControl =
+        inspection.control ??
+        ((inspection.enabled != null ||
+                inspection.selected != null ||
+                inspection.checked != null ||
+                inspection.value != null)
+            ? CockpitControlState(
+                enabled: inspection.enabled ?? base?.control?.enabled ?? true,
+                selected: inspection.selected ?? base?.control?.selected,
+                checked: inspection.checked == null
+                    ? base?.control?.checked
+                    : (inspection.checked!
+                          ? CockpitCheckState.on
+                          : CockpitCheckState.off),
+                focused: base?.control?.focused ?? false,
+                readOnly: base?.control?.readOnly ?? false,
+                obscured: base?.control?.obscured ?? false,
+                value: inspection.value ?? base?.control?.value,
+              )
+            : base?.control);
+    final mergedCommands = <CockpitCommandType>{
+      ...?base?.supportedCommands,
+      ...inspection.supportedCommands,
+    };
+    final textValue = inspection.value ?? inspection.label ?? base?.text;
+    final textParts = <String>{
+      ...?base?.textParts,
+      if (inspection.label != null && inspection.label!.isNotEmpty)
+        inspection.label!,
+      if (inspection.value != null && inspection.value!.isNotEmpty)
+        inspection.value!,
+    };
+    if (base != null) {
+      return CockpitTarget(
+        registrationId: base.registrationId,
+        cockpitId: base.cockpitId,
+        semanticId: base.semanticId,
+        keyValue: base.keyValue,
+        text: textValue,
+        textParts: textParts,
+        tooltip: inspection.hint ?? base.tooltip,
+        typeName: inspection.role ?? base.typeName,
+        path: base.path,
+        scrollablePath: base.scrollablePath,
+        scrollableKeyValue: base.scrollableKeyValue,
+        scrollableTypeName: base.scrollableTypeName,
+        routeName: base.routeName,
+        isVisible: base.isVisible,
+        coveredByOverlay: base.coveredByOverlay,
+        supportedCommands: mergedCommands,
+        control: synthesizedControl,
+        locatorAncestors: base.locatorAncestors,
+        onTap: base.onTap,
+        onLongPress: base.onLongPress,
+        onDoubleTap: base.onDoubleTap,
+        onEnterText: base.onEnterText,
+        onTextInput: base.onTextInput,
+        onSemanticTap: base.onSemanticTap,
+        onSemanticLongPress: base.onSemanticLongPress,
+        onSemanticEnterText: base.onSemanticEnterText,
+        onSemanticTextInput: base.onSemanticTextInput,
+        onSemanticShowOnScreen: base.onSemanticShowOnScreen,
+        onSemanticIncrease: base.onSemanticIncrease,
+        onSemanticDecrease: base.onSemanticDecrease,
+        onSemanticDismiss: base.onSemanticDismiss,
+        diagnosticNodeProvider: base.diagnosticNodeProvider,
+        geometryProvider: base.geometryProvider,
+      );
+    }
+
+    final typeName =
+        inspection.role ?? _publicTypeNameForElement(element, session);
+    final keyValue = _keyValueForElement(element);
+    final scrollableMetadata = _scrollableMetadataForElement(element, session);
+    return CockpitTarget(
+      registrationId: _registrationId(
+        routeName: routeName,
+        path: path,
+        typeName: typeName,
+        bestLabel: _firstNonEmpty(<String?>[
+          keyValue,
+          inspection.label,
+          inspection.value,
+        ]),
+      ),
+      cockpitId: keyValue,
+      keyValue: keyValue,
+      text: textValue,
+      textParts: textParts,
+      tooltip: inspection.hint,
+      typeName: typeName,
+      path: _locatorPathForElement(element, session),
+      scrollablePath: scrollableMetadata.path,
+      scrollableKeyValue: scrollableMetadata.keyValue,
+      scrollableTypeName: scrollableMetadata.typeName,
+      routeName: routeName ?? '',
+      coveredByOverlay: coveredByOverlay,
+      supportedCommands: mergedCommands,
+      control: synthesizedControl,
+      locatorAncestors: _extractLocatorAncestors(
+        element,
+        routeName: routeName,
+        session: session,
+        parent: parent,
+      ),
+      diagnosticNodeProvider: () => element,
+      geometryProvider: () =>
+          CockpitTargetGeometryResolver.maybeFromElement(element),
+    );
+  }
+
+  CockpitTarget _buildVirtualTarget(
+    Element element, {
+    required CockpitWidgetVirtualTarget virtualTarget,
+    required String? routeName,
+    required String path,
+    required bool coveredByOverlay,
+    required List<CockpitSnapshotAncestor> ancestors,
+  }) {
+    final typeName = virtualTarget.role ?? 'virtualTarget';
+    final textValue = virtualTarget.value ?? virtualTarget.label;
+    return CockpitTarget(
+      registrationId: _registrationId(
+        routeName: routeName,
+        path: '$path.virtual.${virtualTarget.id}',
+        typeName: typeName,
+        bestLabel: virtualTarget.id,
+      ),
+      cockpitId: virtualTarget.id,
+      semanticId: virtualTarget.id,
+      text: textValue,
+      textParts: <String>{
+        if (virtualTarget.label != null && virtualTarget.label!.isNotEmpty)
+          virtualTarget.label!,
+        if (virtualTarget.value != null && virtualTarget.value!.isNotEmpty)
+          virtualTarget.value!,
+      },
+      typeName: typeName,
+      path: '$path.virtual.${virtualTarget.id}',
+      routeName: routeName ?? '',
+      coveredByOverlay: coveredByOverlay,
+      supportedCommands: virtualTarget.supportedCommands,
+      control: virtualTarget.value == null
+          ? null
+          : CockpitControlState(value: virtualTarget.value),
+      locatorAncestors: ancestors,
+      diagnosticNodeProvider: () => element,
+      geometryProvider: () {
+        final owner = CockpitTargetGeometryResolver.maybeFromElement(element);
+        final rect = virtualTarget.bounds;
+        if (owner == null) {
+          return null;
+        }
+        return CockpitTargetGeometry(
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+          viewportLeft: owner.viewportLeft,
+          viewportTop: owner.viewportTop,
+          viewportWidth: owner.viewportWidth,
+          viewportHeight: owner.viewportHeight,
+          viewId: owner.viewId,
+        );
+      },
     );
   }
 

@@ -24,29 +24,45 @@ final class SyncConflictScreen extends StatefulWidget {
 
 final class _SyncConflictScreenState extends State<SyncConflictScreen> {
   bool _isResolving = false;
+  String? _errorMessage;
 
   Future<void> _resolve(TodoConflictResolution resolution) async {
     setState(() {
       _isResolving = true;
+      _errorMessage = null;
     });
-    await widget.service.resolveConflict(
-      taskId: widget.task.id,
-      resolution: resolution,
-    );
-    final refreshed = await widget.repository.getTask(widget.task.id);
-    if (!mounted) {
-      return;
+    try {
+      await widget.service.resolveConflict(
+        taskId: widget.task.id,
+        resolution: resolution,
+      );
+      final refreshed = await widget.repository.getTask(widget.task.id);
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(switch (resolution) {
+            TodoConflictResolution.keepLocal => 'Conflict resolved locally.',
+            TodoConflictResolution.keepRemote => 'Remote version restored.',
+            TodoConflictResolution.mergeFields => 'Conflict merged for retry.',
+          }),
+        ),
+      );
+      Navigator.of(context).pop(refreshed);
+    } on Object catch (error) {
+      if (!mounted) {
+        return;
+      }
+      final message = '$error';
+      setState(() {
+        _isResolving = false;
+        _errorMessage = message;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to resolve conflict: $message')),
+      );
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(switch (resolution) {
-          TodoConflictResolution.keepLocal => 'Conflict resolved locally.',
-          TodoConflictResolution.keepRemote => 'Remote version restored.',
-          TodoConflictResolution.mergeFields => 'Conflict merged for retry.',
-        }),
-      ),
-    );
-    Navigator.of(context).pop(refreshed);
   }
 
   @override
@@ -105,6 +121,15 @@ final class _SyncConflictScreenState extends State<SyncConflictScreen> {
                     style: theme.textTheme.bodyMedium,
                   ),
                 ],
+              ),
+            ),
+          ],
+          if (_errorMessage != null) ...<Widget>[
+            const SizedBox(height: 16),
+            Text(
+              _errorMessage!,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colorScheme.error,
               ),
             ),
           ],

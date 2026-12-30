@@ -579,9 +579,124 @@ void _validateActionValues(
       if (route != null || !partial) {
         _validateTravelRoute(route);
       }
+    case CockpitTestActionKind.assertStyle:
+      final style = values[CockpitTestActionField.style];
+      if (style != null || !partial) {
+        final map = CockpitTestValueReader.object(style, r'$.style');
+        if (map.isEmpty) {
+          throw const FormatException(
+            'assertStyle requires at least one style expectation.',
+          );
+        }
+      }
+    case CockpitTestActionKind.assertNoRuntimeErrors:
+      final patterns = values[CockpitTestActionField.ignoreErrorPatterns];
+      if (patterns != null) {
+        final list = CockpitTestValueReader.list(
+          patterns,
+          r'$.ignoreErrorPatterns',
+        );
+        for (var i = 0; i < list.length; i += 1) {
+          final pattern = CockpitTestValueReader.string(
+            list[i],
+            '\$.ignoreErrorPatterns[$i]',
+          );
+          RegExp(pattern);
+        }
+      }
+    case CockpitTestActionKind.navigate:
+      final path = string(CockpitTestActionField.path);
+      if (path != null && path.trim().isEmpty) {
+        throw const FormatException('navigate path must not be empty.');
+      }
+      final query = values[CockpitTestActionField.query];
+      if (query != null) {
+        CockpitTestValueReader.object(query, r'$.query');
+      }
+      final params = values[CockpitTestActionField.params];
+      if (params != null) {
+        CockpitTestValueReader.object(params, r'$.params');
+      }
+      final mode = string(CockpitTestActionField.navigationMode);
+      if (mode != null &&
+          !const <String>{'push', 'replace', 'reset'}.contains(mode)) {
+        throw const FormatException(
+          'navigate mode must be one of push, replace, or reset.',
+        );
+      }
+    case CockpitTestActionKind.openDeepLink:
+      final url = string(CockpitTestActionField.url);
+      if (url != null && url.trim().isEmpty) {
+        throw const FormatException('openDeepLink url must not be empty.');
+      }
+    case CockpitTestActionKind.simulateLifecycle:
+      final state = string(CockpitTestActionField.lifecycleState);
+      if (state != null &&
+          !const <String>{
+            'resumed',
+            'inactive',
+            'hidden',
+            'paused',
+            'detached',
+            'memoryPressure',
+          }.contains(state)) {
+        throw const FormatException('Unsupported simulateLifecycle state.');
+      }
     case CockpitTestActionKind.assertScreenshot ||
         CockpitTestActionKind.captureScreenshot:
       _validateCaptureOptions(values[CockpitTestActionField.captureOptions]);
+      if (kind == CockpitTestActionKind.assertScreenshot) {
+        final ignoreRegions = values[CockpitTestActionField.ignoreRegions];
+        if (ignoreRegions != null) {
+          final regions = CockpitTestValueReader.list(
+            ignoreRegions,
+            r'$.ignoreRegions',
+          );
+          for (var i = 0; i < regions.length; i += 1) {
+            final region = CockpitTestValueReader.object(
+              regions[i],
+              '\$.ignoreRegions[$i]',
+            );
+            if (region.isEmpty) {
+              throw FormatException(
+                'ignoreRegions[$i] must be a non-empty rect or selector object.',
+              );
+            }
+          }
+        }
+        final comparisonMode = string(CockpitTestActionField.comparisonMode);
+        if (comparisonMode != null &&
+            !const <String>{'exact', 'perceptual'}.contains(comparisonMode)) {
+          throw const FormatException(
+            'comparisonMode must be exact or perceptual.',
+          );
+        }
+        final captureLayer = string(CockpitTestActionField.captureLayer);
+        if (captureLayer != null &&
+            !const <String>{
+              'auto',
+              'flutter',
+              'native',
+            }.contains(captureLayer)) {
+          throw const FormatException(
+            'captureLayer must be auto, flutter, or native.',
+          );
+        }
+      }
+    case CockpitTestActionKind.describeApp:
+      final namespaces = values[CockpitTestActionField.namespaces];
+      if (namespaces != null) {
+        final list = CockpitTestValueReader.list(namespaces, r'$.namespaces');
+        for (var i = 0; i < list.length; i += 1) {
+          final ns = CockpitTestValueReader.string(
+            list[i],
+            '\$.namespaces[$i]',
+          );
+          if (ns.trim().isEmpty) {
+            throw FormatException('namespaces[$i] must not be empty.');
+          }
+        }
+      }
     case CockpitTestActionKind.assertWorldHits:
       if (declaredFields.isEmpty) {
         throw const FormatException(

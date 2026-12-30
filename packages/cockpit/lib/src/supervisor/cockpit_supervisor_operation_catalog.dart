@@ -486,6 +486,13 @@ List<CockpitOperationContract> _contracts() => <CockpitOperationContract>[
     description: 'Inspect Flutter UI with optional snapshot comparison.',
   ),
   _read(
+    'ui.inspectStyle',
+    CockpitOperationScope.workspace,
+    title: 'Inspect UI style',
+    description:
+        'Collect a bounded live Flutter style snapshot with optional selector scoping.',
+  ),
+  _read(
     'surface.inspect',
     CockpitOperationScope.workspace,
     title: 'Inspect surface',

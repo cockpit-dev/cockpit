@@ -14,9 +14,12 @@ dependencies:
   drift_flutter: ">=0.2.7 <0.2.8"
   flutter:
     sdk: flutter
+  flutter_localizations:
+    sdk: flutter
   path_provider: ^2.1.5
   sqlite3: ">=2.9.4 <3.0.0"
   sqlite3_flutter_libs: ">=0.5.42 <0.6.0"
+  web_socket_channel: ^3.0.3
 
 dev_dependencies:
   build_runner: ^2.4.0

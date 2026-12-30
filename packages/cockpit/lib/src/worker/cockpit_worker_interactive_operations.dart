@@ -32,6 +32,7 @@ import '../application/cockpit_wait_idle_service.dart';
 import '../development/cockpit_app_pause_guard.dart';
 import '../development/cockpit_development_session_status.dart';
 import '../development/cockpit_vm_network_profiler.dart';
+import '../remote/cockpit_app_session_client.dart';
 import '../platform/ios/cockpit_ios_device_connection.dart';
 import '../system_control/cockpit_system_control_action_service.dart';
 import '../system_control/cockpit_system_control_service.dart';
@@ -244,6 +245,7 @@ final class CockpitWorkerInteractiveOperations {
 
   static const Set<String> kinds = <String>{
     'ui.inspect',
+    'ui.inspectStyle',
     'surface.inspect',
     'logs.read',
     'network.read',
@@ -309,6 +311,12 @@ final class CockpitWorkerInteractiveOperations {
     required CockpitWorkerResultSanitizer sanitizer,
   }) => switch (kind) {
     'ui.inspect' => _inspectUiOperation(input, context, grants, sanitizer),
+    'ui.inspectStyle' => _inspectStyleOperation(
+      input,
+      context,
+      grants,
+      sanitizer,
+    ),
     'surface.inspect' => _inspectSurfaceOperation(
       input,
       context,
@@ -424,6 +432,39 @@ final class CockpitWorkerInteractiveOperations {
           profile.name == CockpitInteractiveResultProfileName.evidence,
     );
     return _sanitize(output, pair.binding, sanitizer);
+  }
+
+  Future<Map<String, Object?>> _inspectStyleOperation(
+    Map<String, Object?> input,
+    CockpitWorkspaceOperationContext context,
+    List<CockpitWorkerResourceGrant> grants,
+    CockpitWorkerResultSanitizer sanitizer,
+  ) async {
+    final pair = await _session(
+      input,
+      extra: const <String>{'maxNodes', 'selector'},
+    );
+    _requireSessionGrant(pair.binding, context, grants, allowUnleased: true);
+    await _requireRunningApp(pair.binding);
+    final app = await _registry.requireApp(pair.binding.appId);
+    final maxNodes = pair.input.optionalInteger(
+      'maxNodes',
+      minimum: 1,
+      maximum: 500,
+    );
+    final rawSelector = pair.input.optionalString('selector');
+    final selector = rawSelector == null
+        ? null
+        : CockpitSelector.parse(rawSelector);
+    final snapshot = await runWorkerApplicationOperation(
+      context: context,
+      operation: () => CockpitAppSessionClient.forApp(app.handle).readStyle(
+        maxNodes: maxNodes,
+        selector: selector,
+        requestTimeout: _commandTimeout(pair.input, context),
+      ),
+    );
+    return _sanitize(snapshot.toJson(), pair.binding, sanitizer);
   }
 
   Future<Map<String, Object?>> _inspectSurfaceOperation(

@@ -452,13 +452,28 @@ final class CockpitExtensionRegistry {
         timeout: budget,
         cancellationToken: cancellationToken,
       );
-      final sanitized = raw == null
-          ? null
-          : sanitizeCockpitExtensionPayload(
-              raw,
-              maxChars: maxPayloadChars,
-              maxDepth: maxPayloadDepth,
-            );
+      final Map<String, Object?>? sanitized;
+      try {
+        sanitized = raw == null
+            ? null
+            : sanitizeCockpitExtensionPayload(
+                raw,
+                maxChars: maxPayloadChars,
+                maxDepth: maxPayloadDepth,
+              );
+      } on FormatException catch (error) {
+        return CockpitActionInvocationResult.failure(
+          extensionId: extensionId,
+          actionName: name,
+          safetyEffects: action.safetyEffects,
+          error: CockpitExtensionError(
+            extensionId: extensionId,
+            component: name,
+            code: 'appActionInvalidResult',
+            message: error.message,
+          ),
+        );
+      }
       return CockpitActionInvocationResult.success(
         extensionId: extensionId,
         actionName: name,
@@ -488,18 +503,6 @@ final class CockpitExtensionRegistry {
           component: name,
           code: 'appActionCancelled',
           message: error.toString(),
-        ),
-      );
-    } on FormatException catch (error) {
-      return CockpitActionInvocationResult.failure(
-        extensionId: extensionId,
-        actionName: name,
-        safetyEffects: action.safetyEffects,
-        error: CockpitExtensionError(
-          extensionId: extensionId,
-          component: name,
-          code: 'appActionInvalidResult',
-          message: error.message,
         ),
       );
     } on Object catch (error) {
@@ -582,6 +585,32 @@ final class CockpitExtensionRegistry {
       return CockpitNavigationResult.error(
         code: 'navigationCancelled',
         message: error.toString(),
+        path: request.path,
+        mode: request.mode,
+        details: <String, Object?>{'extensionId': found.extensionId},
+      );
+    } on FormatException catch (error) {
+      return CockpitNavigationResult.error(
+        code: 'navigationInvalidParams',
+        message:
+            'Navigation params for "${request.path}" are invalid: ${error.message}',
+        path: request.path,
+        mode: request.mode,
+        details: <String, Object?>{'extensionId': found.extensionId},
+      );
+    } on ArgumentError catch (error) {
+      return CockpitNavigationResult.error(
+        code: 'navigationInvalidParams',
+        message: 'Navigation params for "${request.path}" are invalid: $error',
+        path: request.path,
+        mode: request.mode,
+        details: <String, Object?>{'extensionId': found.extensionId},
+      );
+    } on TypeError catch (error) {
+      return CockpitNavigationResult.error(
+        code: 'navigationInvalidParams',
+        message:
+            'Navigation params for "${request.path}" failed type decoding: $error',
         path: request.path,
         mode: request.mode,
         details: <String, Object?>{'extensionId': found.extensionId},

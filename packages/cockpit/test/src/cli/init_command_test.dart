@@ -107,6 +107,18 @@ void main() {
       projectPath: tempDir.path,
       entrypoint: 'cockpit/main.dart',
     );
+    final generatedMain = File(
+      p.join(tempDir.path, 'cockpit', 'main.dart'),
+    ).readAsStringSync();
+    expect(generatedMain, contains('Future<void> main() async'));
+    expect(
+      generatedMain,
+      contains('CockpitWidgetsFlutterBinding.ensureInitialized();'),
+    );
+    expect(
+      generatedMain,
+      contains('await FlutterCockpit.ensureInitialized(config);'),
+    );
   });
 
   test('module-mode uses e2e/cases relative path inside suite', () {

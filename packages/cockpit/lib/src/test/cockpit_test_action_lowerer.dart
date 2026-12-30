@@ -188,7 +188,8 @@ final class CockpitTestActionLowerer {
     }
     final commandType = switch (condition.kind) {
       CockpitTestConditionKind.visible ||
-      CockpitTestConditionKind.route => CockpitCommandType.waitFor,
+      CockpitTestConditionKind.route ||
+      CockpitTestConditionKind.runtimeEvent => CockpitCommandType.waitFor,
       CockpitTestConditionKind.text => CockpitCommandType.assertText,
       CockpitTestConditionKind.uiIdle => CockpitCommandType.waitForUiIdle,
       CockpitTestConditionKind.networkIdle =>
@@ -411,10 +412,18 @@ CockpitCommandType _commandType(
         ? CockpitCommandType.waitFor
         : CockpitCommandType.assertVisible,
   CockpitTestActionKind.assertText => CockpitCommandType.assertText,
+  CockpitTestActionKind.assertStyle => CockpitCommandType.assertStyle,
+  CockpitTestActionKind.assertNoRuntimeErrors =>
+    CockpitCommandType.assertNoRuntimeErrors,
   CockpitTestActionKind.assertScreenshot => CockpitCommandType.assertScreenshot,
   CockpitTestActionKind.assertWorldHits => throw StateError(
     'assertWorldHits actions are evaluated by the case runner.',
   ),
+  CockpitTestActionKind.navigate => CockpitCommandType.navigate,
+  CockpitTestActionKind.openDeepLink => CockpitCommandType.openDeepLink,
+  CockpitTestActionKind.simulateLifecycle =>
+    CockpitCommandType.simulateLifecycle,
+  CockpitTestActionKind.setClipboard => CockpitCommandType.setClipboard,
   CockpitTestActionKind.travel => CockpitCommandType.travel,
   CockpitTestActionKind.system => CockpitCommandType.system,
   CockpitTestActionKind.captureScreenshot =>
@@ -500,6 +509,10 @@ Map<String, Object?> _conditionParameters(CockpitTestCondition condition) =>
       },
       CockpitTestConditionKind.route => <String, Object?>{
         'routeName': condition.route,
+      },
+      CockpitTestConditionKind.runtimeEvent => <String, Object?>{
+        'name': condition.eventName,
+        if (condition.where != null) 'where': condition.where,
       },
       CockpitTestConditionKind.uiIdle ||
       CockpitTestConditionKind.networkIdle => <String, Object?>{

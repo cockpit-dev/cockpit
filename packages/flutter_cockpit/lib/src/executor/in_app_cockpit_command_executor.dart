@@ -25,6 +25,8 @@ import '../control/cockpit_screenshot_request.dart';
 import '../errors/cockpit_command_error.dart';
 import '../executor/cockpit_command_executor.dart';
 import '../executor/cockpit_execution_cancellation_token.dart';
+import '../extensions/cockpit_app_extension.dart';
+import '../extensions/cockpit_extension_registry.dart';
 import '../executor/in_app/cockpit_capture_orchestrator.dart';
 import '../executor/in_app/cockpit_command_context.dart';
 import '../executor/in_app/cockpit_command_router.dart';
@@ -39,13 +41,16 @@ import '../gesture/cockpit_gesture_profile.dart';
 import '../gesture/cockpit_multi_touch_sequence.dart';
 import '../model/cockpit_artifact_ref.dart';
 import '../runtime/cockpit_capabilities.dart';
+import '../runtime/cockpit_flutter_runtime_observer.dart';
 import '../runtime/cockpit_focus_snapshot_builder.dart';
 import '../runtime/cockpit_hit_test_miss_policy.dart';
 import '../runtime/cockpit_interaction_policy.dart';
 import '../runtime/cockpit_reveal_alignment.dart';
+import '../runtime/cockpit_runtime_observer.dart';
 import '../runtime/cockpit_scroll_step_result.dart';
 import '../runtime/cockpit_snapshot.dart';
 import '../runtime/cockpit_snapshot_options.dart';
+import '../runtime/cockpit_style_inspector.dart';
 import '../runtime/cockpit_target.dart';
 import '../runtime/cockpit_target_geometry.dart';
 import '../runtime/cockpit_target_geometry_resolver.dart';
@@ -54,6 +59,7 @@ import '../runtime/cockpit_target_registry.dart';
 import '../runtime/cockpit_ui_idle_waiter.dart';
 import '../runtime/cockpit_key_event_request.dart';
 import '../runtime/cockpit_text_input_request.dart';
+import '../runtime/flutter_cockpit.dart';
 
 const int _defaultAssertSettleTimeoutMs = 1000;
 const Duration _assertPollInterval = Duration(milliseconds: 16);
@@ -101,6 +107,9 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     CockpitRecordingActivityProbe? isRecordingActive,
     CockpitRecordingActivityProbe? interactionRecorderActive,
     CockpitRouteNameSynchronizer? routeNameSynchronizer,
+    CockpitExtensionRegistry? extensionRegistry,
+    CockpitRuntimeObserver? runtimeObserver,
+    BuildContext? Function()? rootContextProvider,
     String platform = 'flutter',
     String transportType = 'inApp',
   }) : _appStateProvider = appStateProvider,
@@ -130,6 +139,9 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
          interactionRecorderActive:
              interactionRecorderActive ?? _defaultRecordingActivityProbe,
          routeNameSynchronizer: routeNameSynchronizer,
+         extensionRegistry: extensionRegistry,
+         runtimeObserver: runtimeObserver,
+         rootContextProvider: rootContextProvider,
          platform: platform,
          transportType: transportType,
        ) {
@@ -252,6 +264,19 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       _context.interactionRecorderActive;
   CockpitRouteNameSynchronizer? get _routeNameSynchronizer =>
       _context.routeNameSynchronizer;
+  CockpitExtensionRegistry? get _extensionRegistry =>
+      _context.extensionRegistry;
+  CockpitRuntimeObserver? get _runtimeObserver => _context.runtimeObserver;
+  CockpitFlutterRuntimeObserver? get _flutterRuntimeObserver =>
+      _runtimeObserver is CockpitFlutterRuntimeObserver
+      ? _runtimeObserver! as CockpitFlutterRuntimeObserver
+      : null;
+  BuildContext? _rootBuildContext() => _context.rootContextProvider?.call();
+  Element? _rootElement() {
+    final ctx = _rootBuildContext();
+    return ctx is Element && ctx.mounted ? ctx : null;
+  }
+
   String get _platform => _context.platform;
   String get _transportType => _context.transportType;
 
@@ -312,10 +337,23 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       if (_backNavigationHandler != null) CockpitCommandType.back,
       CockpitCommandType.assertVisible,
       CockpitCommandType.assertText,
+      CockpitCommandType.inspectStyle,
+      CockpitCommandType.assertStyle,
+      CockpitCommandType.assertNoRuntimeErrors,
       CockpitCommandType.waitFor,
       CockpitCommandType.collectSnapshot,
-      if (_appStateProvider != null) CockpitCommandType.describeApp,
-      if (_appActions != null) CockpitCommandType.appAction,
+      CockpitCommandType.describeActions,
+      CockpitCommandType.describeRoutes,
+      CockpitCommandType.navigate,
+      CockpitCommandType.openDeepLink,
+      CockpitCommandType.simulateLifecycle,
+      CockpitCommandType.setClipboard,
+      CockpitCommandType.getClipboard,
+      if (_appStateProvider != null || _extensionRegistry != null)
+        CockpitCommandType.describeApp,
+      if (_appActions != null ||
+          (_extensionRegistry?.controlActions.isNotEmpty ?? false))
+        CockpitCommandType.appAction,
       if (_captureHandler != null) CockpitCommandType.captureScreenshot,
     };
 
@@ -357,6 +395,24 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
   /// route transition.  Callback-level pump serialization alone is not enough
   /// because target resolution and gesture dispatch also mutate shared state.
   Future<CockpitCommandExecution> _executeWithArtifacts(
+    CockpitCommand command, {
+    CockpitExecutionCancellationToken? cancellationToken,
+  }) async {
+    final registry = _extensionRegistry;
+    if (registry != null) {
+      await registry.runBeforeCommandInterceptors(command);
+    }
+    final execution = await _executeWithArtifactsCore(
+      command,
+      cancellationToken: cancellationToken,
+    );
+    if (registry != null) {
+      await registry.runAfterCommandInterceptors(command, execution.result);
+    }
+    return execution;
+  }
+
+  Future<CockpitCommandExecution> _executeWithArtifactsCore(
     CockpitCommand command, {
     CockpitExecutionCancellationToken? cancellationToken,
   }) async {
@@ -574,6 +630,9 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       CockpitCommandType.dismissKeyboard: _executeDismissKeyboard,
       CockpitCommandType.assertVisible: _waitAndAssertExecutor.execute,
       CockpitCommandType.assertText: _waitAndAssertExecutor.execute,
+      CockpitCommandType.inspectStyle: _executeInspectStyle,
+      CockpitCommandType.assertStyle: _executeAssertStyle,
+      CockpitCommandType.assertNoRuntimeErrors: _executeAssertNoRuntimeErrors,
       CockpitCommandType.waitFor: _waitAndAssertExecutor.execute,
       CockpitCommandType.collectSnapshot: (command, stopwatch) async {
         return _successExecution(
@@ -586,12 +645,19 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
           ).toJson(),
         );
       },
-      if (_appStateProvider case final provider?)
+      CockpitCommandType.describeActions: _executeDescribeActions,
+      CockpitCommandType.describeRoutes: _executeDescribeRoutes,
+      CockpitCommandType.navigate: _executeNavigate,
+      CockpitCommandType.openDeepLink: _executeOpenDeepLink,
+      CockpitCommandType.simulateLifecycle: _executeSimulateLifecycle,
+      CockpitCommandType.setClipboard: _executeSetClipboard,
+      CockpitCommandType.getClipboard: _executeGetClipboard,
+      if (_appStateProvider != null || _extensionRegistry != null)
         CockpitCommandType.describeApp: (command, stopwatch) =>
-            _executeDescribeApp(command, stopwatch, provider),
-      if (_appActions case final Map<String, CockpitAppActionHandler> actions)
+            _executeDescribeApp(command, stopwatch, _appStateProvider),
+      if (_appActions != null || _extensionRegistry != null)
         CockpitCommandType.appAction: (command, stopwatch) =>
-            _executeAppAction(command, stopwatch, actions),
+            _executeAppAction(command, stopwatch, _appActions),
       CockpitCommandType.captureScreenshot: _executeCaptureScreenshot,
     };
   }
@@ -629,6 +695,14 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     }
 
     final target = resolution.target!;
+    final adapterResult = await _tryWidgetAdapterPerform(
+      command,
+      resolution,
+      stopwatch,
+    );
+    if (adapterResult != null) {
+      return adapterResult;
+    }
     if (previousRouteName == null || previousRouteName.isEmpty) {
       previousRouteName = _currentRouteName();
     }
@@ -1057,6 +1131,14 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       );
     }
     final target = resolution.target!;
+    final adapterResult = await _tryWidgetAdapterPerform(
+      command,
+      resolution,
+      stopwatch,
+    );
+    if (adapterResult != null) {
+      return adapterResult;
+    }
     // Prefer the direct widget callback whenever the source element exposes
     // one. A Semantics wrapper can inherit a merged long-press action from a
     // different node; invoking that node may report success without reaching
@@ -1211,6 +1293,14 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       );
     }
     final target = resolution.target!;
+    final adapterResult = await _tryWidgetAdapterPerform(
+      command,
+      resolution,
+      stopwatch,
+    );
+    if (adapterResult != null) {
+      return adapterResult;
+    }
     if (!command.parameters.containsKey('intervalMs') &&
         target.supportedCommands.contains(CockpitCommandType.doubleTap) &&
         target.onDoubleTap != null) {
@@ -2597,9 +2687,14 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       waitTick: _waitTickHandler,
       waitForNetworkIdle: _waitForNetworkIdleHandler,
       ensureVisualFrame: _settleCoordinator.ensureVisualFrame,
+      isBusy: () =>
+          _extensionRegistry?.collectBusyReasons().isNotEmpty ?? false,
       includeNetworkIdle: includeNetworkIdle,
     );
     if (!didGoIdle) {
+      final busyReasons =
+          _extensionRegistry?.collectBusyReasons() ??
+          const <CockpitBusyReason>[];
       return _failureExecution(
         command: command,
         durationMs: stopwatch.elapsedMilliseconds,
@@ -2610,6 +2705,10 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
             'quietWindowMs': quietWindow.inMilliseconds,
             'timeoutMs': timeout.inMilliseconds,
             'includeNetworkIdle': includeNetworkIdle,
+            if (busyReasons.isNotEmpty)
+              'busyReasons': busyReasons
+                  .map((reason) => reason.toJson())
+                  .toList(growable: false),
           },
         ),
       );
@@ -2695,6 +2794,15 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     }
 
     final resolvedTarget = resolution.target!;
+    final adapterResult = await _tryWidgetAdapterTextInput(
+      command,
+      resolution,
+      request,
+      stopwatch,
+    );
+    if (adapterResult != null) {
+      return adapterResult;
+    }
     if (!resolvedTarget.supportedCommands.contains(
           CockpitCommandType.enterText,
         ) ||
@@ -3071,6 +3179,15 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     required CockpitTextInputRequest request,
   }) async {
     final target = resolution.target!;
+    final adapterResult = await _tryWidgetAdapterTextInput(
+      command,
+      resolution,
+      request,
+      stopwatch,
+    );
+    if (adapterResult != null) {
+      return adapterResult;
+    }
     if (!target.supportedCommands.contains(CockpitCommandType.enterText) ||
         target.onTextInput == null) {
       return _unsupportedExecution(
@@ -3488,6 +3605,15 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     }
 
     final resolvedTarget = resolution.target!;
+    final adapterResult = await _tryWidgetAdapterTextInput(
+      command,
+      resolution,
+      request,
+      stopwatch,
+    );
+    if (adapterResult != null) {
+      return adapterResult;
+    }
     if (!resolvedTarget.supportedCommands.contains(requiredCommand) ||
         resolvedTarget.onTextInput == null) {
       return _unsupportedExecution(
@@ -3706,6 +3832,14 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     }
 
     final target = resolution.target!;
+    final adapterResult = await _tryWidgetAdapterPerform(
+      command,
+      resolution,
+      stopwatch,
+    );
+    if (adapterResult != null) {
+      return adapterResult;
+    }
     final action = semanticAction(target);
     if (!target.supportedCommands.contains(requiredCommand) || action == null) {
       if (revealedWithEnsureVisible &&
@@ -4050,6 +4184,21 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
         );
       }
       final snapshot = _liveSnapshot();
+      final runtimeEventName = _expectedRuntimeEventName(command);
+      if (runtimeEventName != null) {
+        final matches = _flutterRuntimeObserver?.emittedEventsMatching(
+          name: runtimeEventName,
+          where: _expectedRuntimeEventWhere(command),
+        );
+        if (matches != null && matches.isNotEmpty) {
+          return _successExecution(
+            command: command,
+            durationMs: stopwatch.elapsedMilliseconds,
+            snapshot: snapshot.toJson(),
+            actionResult: <String, Object?>{'event': matches.last.toJson()},
+          );
+        }
+      }
       final routeName = _expectedRouteName(command);
       if (routeName != null &&
           snapshot.routeName == routeName &&
@@ -4255,6 +4404,39 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     required String waitCondition,
   }) {
     final absent = _boolParameter(command, 'absent') ?? false;
+    final runtimeEventName = _expectedRuntimeEventName(command);
+    if (runtimeEventName != null) {
+      final matches =
+          _flutterRuntimeObserver?.emittedEventsMatching(
+            name: runtimeEventName,
+            where: _expectedRuntimeEventWhere(command),
+          ) ??
+          const <CockpitEmittedRuntimeEvent>[];
+      final matched = matches.isNotEmpty;
+      if (matched != absent) {
+        return _successExecution(
+          command: command,
+          durationMs: stopwatch.elapsedMilliseconds,
+          actionResult: matched
+              ? <String, Object?>{'event': matches.last.toJson()}
+              : null,
+        );
+      }
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError.timeout(
+          message: absent
+              ? 'Runtime event "$runtimeEventName" has already been emitted.'
+              : 'Runtime event "$runtimeEventName" has not been emitted.',
+          details: <String, Object?>{
+            'probe': true,
+            'waitCondition': waitCondition,
+            'absent': absent,
+          },
+        ),
+      );
+    }
     final routeName = _expectedRouteName(command);
     if (routeName != null) {
       final minVisibleTargets = _minVisibleTargetsForWait(command);
@@ -5353,6 +5535,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     required int durationMs,
     String? degradationReason,
     bool? changed,
+    Map<String, Object?>? actionResult,
     List<Map<String, Object?>> warnings = const <Map<String, Object?>>[],
   }) async {
     final snapshot = _appendWarningsToSnapshot(
@@ -5379,6 +5562,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
           degradationReason,
           'afterActionCaptureFailed: $error',
         ),
+        actionResult: actionResult,
         changed: changed,
       );
     }
@@ -5389,6 +5573,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
         locatorResolution: resolution?.locatorResolution,
         snapshot: snapshot,
         degradationReason: degradationReason,
+        actionResult: actionResult,
         changed: changed,
       );
     }
@@ -5409,6 +5594,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
         degradationReason,
         capture.degradationReason,
       ),
+      actionResult: actionResult,
       changed: changed,
       artifactPayloads: capture.artifactPayloads,
     );
@@ -5424,17 +5610,265 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     return '$primary; $secondary';
   }
 
+  String? _expectedRuntimeEventName(CockpitCommand command) {
+    final raw = command.parameters['eventName'] ?? command.parameters['name'];
+    if (raw is! String) {
+      return null;
+    }
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  Map<String, Object?>? _expectedRuntimeEventWhere(CockpitCommand command) {
+    final raw = command.parameters['where'];
+    if (raw is! Map) {
+      return null;
+    }
+    return Map<String, Object?>.from(raw);
+  }
+
+  Future<CockpitCommandExecution?> _tryWidgetAdapterPerform(
+    CockpitCommand command,
+    CockpitTargetResolutionResult resolution,
+    Stopwatch stopwatch,
+  ) async {
+    final registry = _extensionRegistry;
+    final target = resolution.target;
+    if (registry == null || target == null) {
+      return null;
+    }
+    final adapters = registry.widgetAdapters;
+    if (adapters.isEmpty) {
+      return null;
+    }
+    final node = target.diagnosticNodeProvider?.call();
+    if (node is! Element || !node.mounted) {
+      return null;
+    }
+    final adapterContext = CockpitWidgetAdapterContext(
+      events: registry.events,
+      cancellationToken: _context.cancellationToken,
+      routeName: _currentRouteName(),
+    );
+    final effectiveCommand = command.locator == null && target.cockpitId != null
+        ? command.copyWith(locator: CockpitLocator(cockpitId: target.cockpitId))
+        : command;
+    for (final adapter in adapters) {
+      try {
+        if (!adapter.matches(node)) {
+          continue;
+        }
+        final result = await adapter.perform(
+          node,
+          effectiveCommand,
+          adapterContext,
+        );
+        if (result == null || !result.handled) {
+          continue;
+        }
+        if (!result.success) {
+          return _failureExecution(
+            command: command,
+            durationMs: stopwatch.elapsedMilliseconds,
+            locatorResolution: resolution.locatorResolution,
+            error: CockpitCommandError(
+              code: result.errorCode ?? 'widgetAdapterActionFailed',
+              message:
+                  result.errorMessage ??
+                  'Widget adapter "${adapter.id}" rejected '
+                      '${command.commandType.name}.',
+              details: <String, Object?>{'adapterId': adapter.id},
+            ),
+          );
+        }
+        try {
+          await _context.postActionSettler();
+        } on Object {
+          // Best-effort settling after adapter already handled the command.
+        }
+        return await _buildSuccessWithOptionalCapture(
+          command: command,
+          resolution: resolution,
+          durationMs: stopwatch.elapsedMilliseconds,
+          changed: result.changed,
+          actionResult: result.data,
+        );
+      } on Object catch (error) {
+        registry.events.emit('extension.error', <String, Object?>{
+          'component': '${adapter.id}.perform',
+          'code': 'widgetAdapterPerformFailed',
+          'message': '$error',
+        });
+        return _failureExecution(
+          command: command,
+          durationMs: stopwatch.elapsedMilliseconds,
+          locatorResolution: resolution.locatorResolution,
+          error: CockpitCommandError(
+            code: 'widgetAdapterPerformFailed',
+            message: 'Widget adapter "${adapter.id}" threw: $error',
+            details: <String, Object?>{'adapterId': adapter.id},
+          ),
+        );
+      }
+    }
+    return null;
+  }
+
+  Future<CockpitCommandExecution?> _tryWidgetAdapterTextInput(
+    CockpitCommand command,
+    CockpitTargetResolutionResult resolution,
+    CockpitTextInputRequest request,
+    Stopwatch stopwatch,
+  ) async {
+    final registry = _extensionRegistry;
+    final target = resolution.target;
+    if (registry == null || target == null) {
+      return null;
+    }
+    final adapters = registry.widgetAdapters;
+    if (adapters.isEmpty) {
+      return null;
+    }
+    final node = target.diagnosticNodeProvider?.call();
+    if (node is! Element || !node.mounted) {
+      return null;
+    }
+    final adapterContext = CockpitWidgetAdapterContext(
+      events: registry.events,
+      cancellationToken: _context.cancellationToken,
+      routeName: _currentRouteName(),
+    );
+    for (final adapter in adapters) {
+      try {
+        if (!adapter.matches(node)) {
+          continue;
+        }
+        final result = await adapter.handleTextInput(
+          node,
+          request,
+          adapterContext,
+        );
+        if (result == null || !result.handled) {
+          continue;
+        }
+        if (!result.success) {
+          return _failureExecution(
+            command: command,
+            durationMs: stopwatch.elapsedMilliseconds,
+            locatorResolution: resolution.locatorResolution,
+            error: CockpitCommandError(
+              code: result.errorCode ?? 'widgetAdapterTextInputFailed',
+              message:
+                  result.errorMessage ??
+                  'Widget adapter "${adapter.id}" rejected text input.',
+              details: <String, Object?>{'adapterId': adapter.id},
+            ),
+          );
+        }
+        try {
+          await _context.postActionSettler();
+        } on Object {
+          // Best-effort settling after adapter already handled text input.
+        }
+        return await _buildSuccessWithOptionalCapture(
+          command: command,
+          resolution: resolution,
+          durationMs: stopwatch.elapsedMilliseconds,
+          changed: result.changed,
+          actionResult: result.data,
+        );
+      } on Object catch (error) {
+        registry.events.emit('extension.error', <String, Object?>{
+          'component': '${adapter.id}.handleTextInput',
+          'code': 'widgetAdapterTextInputFailed',
+          'message': '$error',
+        });
+        return _failureExecution(
+          command: command,
+          durationMs: stopwatch.elapsedMilliseconds,
+          locatorResolution: resolution.locatorResolution,
+          error: CockpitCommandError(
+            code: 'widgetAdapterTextInputFailed',
+            message: 'Widget adapter "${adapter.id}" threw: $error',
+            details: <String, Object?>{'adapterId': adapter.id},
+          ),
+        );
+      }
+    }
+    return null;
+  }
+
   Future<CockpitCommandExecution> _executeDescribeApp(
     CockpitCommand command,
     Stopwatch stopwatch,
-    CockpitAppStateProvider provider,
+    CockpitAppStateProvider? provider,
   ) async {
+    final registry = _extensionRegistry;
+    if (command.parameters.containsKey('namespaces')) {
+      final rawNamespaces = command.parameters['namespaces'];
+      if (rawNamespaces is! List ||
+          rawNamespaces.any(
+            (entry) => entry is! String || entry.trim().isEmpty,
+          )) {
+        return _failureExecution(
+          command: command,
+          durationMs: stopwatch.elapsedMilliseconds,
+          error: CockpitCommandError(
+            code: 'appStateInvalid',
+            message:
+                'The describeApp "namespaces" parameter must be a list of non-empty strings.',
+          ),
+        );
+      }
+      if (registry == null) {
+        return _failureExecution(
+          command: command,
+          durationMs: stopwatch.elapsedMilliseconds,
+          error: CockpitCommandError.unsupportedCapability(
+            message:
+                'Namespaced state queries require a CockpitExtensionRegistry.',
+          ),
+        );
+      }
+      final stateRead = await registry.readStateNamespaces(
+        namespaces: rawNamespaces.cast<String>(),
+        context: _rootBuildContext(),
+        cancellationToken: _context.cancellationToken,
+      );
+      return _successExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        appState: <String, Object?>{
+          'namespaces': stateRead.values,
+          if (stateRead.errors.isNotEmpty)
+            'errors': stateRead.errors
+                .map((error) => error.toJson())
+                .toList(growable: false),
+        },
+      );
+    }
+
     try {
-      final appState = _normalizeAppState(provider());
+      final appState = provider == null
+          ? <String, Object?>{}
+          : _normalizeAppState(provider());
       // The registered action names are authoritative discovery metadata;
       // they overwrite any app-authored key of the same name.
       final actions = _appActions;
-      if (actions != null) {
+      if (registry != null) {
+        final summary = registry.describeExtensions();
+        final actionNames = <String>{
+          if (actions != null) ...actions.keys,
+          for (final action in registry.controlActions) action.name,
+        }.toList(growable: false)..sort();
+        if (actionNames.isNotEmpty) {
+          appState['actions'] = actionNames;
+        }
+        appState['stateNamespaces'] = summary['stateNamespaces'];
+        appState['actionDescriptors'] = summary['actions'];
+        appState['routes'] = summary['routes'];
+        appState['worldTransports'] = summary['worldTransports'];
+      } else if (actions != null) {
         appState['actions'] = actions.keys.toList(growable: false)..sort();
       }
       return _successExecution(
@@ -5466,7 +5900,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
   Future<CockpitCommandExecution> _executeAppAction(
     CockpitCommand command,
     Stopwatch stopwatch,
-    Map<String, CockpitAppActionHandler> actions,
+    Map<String, CockpitAppActionHandler>? actions,
   ) async {
     final name = command.parameters['action'];
     if (name is! String || name.isEmpty) {
@@ -5478,20 +5912,6 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
           message:
               'The appAction command requires a non-empty "action" name '
               'parameter.',
-        ),
-      );
-    }
-    final handler = actions[name];
-    if (handler == null) {
-      final registered = actions.keys.toList(growable: false)..sort();
-      return _failureExecution(
-        command: command,
-        durationMs: stopwatch.elapsedMilliseconds,
-        error: CockpitCommandError(
-          code: 'appActionNotFound',
-          message:
-              'The app has no registered action "$name". Registered actions: '
-              '${registered.isEmpty ? '<none>' : registered.join(', ')}.',
         ),
       );
     }
@@ -5509,6 +5929,57 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     final arguments = rawArguments == null
         ? const <String, Object?>{}
         : Map<String, Object?>.from(rawArguments as Map<Object?, Object?>);
+
+    final registry = _extensionRegistry;
+    if (registry != null && registry.findAction(name) != null) {
+      final invocation = await registry.invokeControlAction(
+        name,
+        arguments: arguments,
+        context: _rootBuildContext(),
+        cancellationToken: _context.cancellationToken,
+      );
+      if (!invocation.ok) {
+        final error = invocation.error!;
+        return _failureExecution(
+          command: command,
+          durationMs: stopwatch.elapsedMilliseconds,
+          error: CockpitCommandError(
+            code: error.code,
+            message: error.message,
+            details: error.toJson(),
+          ),
+        );
+      }
+      try {
+        await _context.postActionSettler();
+      } on Object {
+        // Settling is best effort: the action itself already applied.
+      }
+      return _successExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        actionResult: invocation.result,
+      );
+    }
+
+    final handler = actions?[name];
+    if (handler == null) {
+      final registered = <String>{
+        if (actions != null) ...actions.keys,
+        if (registry != null)
+          for (final action in registry.controlActions) action.name,
+      }.toList(growable: false)..sort();
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError(
+          code: 'appActionNotFound',
+          message:
+              'The app has no registered action "$name". Registered actions: '
+              '${registered.isEmpty ? '<none>' : registered.join(', ')}.',
+        ),
+      );
+    }
     Map<String, Object?>? actionResult;
     try {
       actionResult = await handler(arguments);
@@ -5547,6 +6018,710 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
         ),
       );
     }
+  }
+
+  Future<CockpitCommandExecution> _executeDescribeActions(
+    CockpitCommand command,
+    Stopwatch stopwatch,
+  ) async {
+    final descriptors = <Map<String, Object?>>[];
+    final seen = <String>{};
+    final registry = _extensionRegistry;
+    if (registry != null) {
+      final raw =
+          registry.describeExtensions()['actions']!
+              as List<Map<String, Object?>>;
+      for (final descriptor in raw) {
+        final name = descriptor['name'] as String?;
+        if (name != null) {
+          seen.add(name);
+        }
+        descriptors.add(descriptor);
+      }
+    }
+    final legacyActions = _appActions;
+    if (legacyActions != null) {
+      final names = legacyActions.keys.toList(growable: false)..sort();
+      for (final name in names) {
+        if (seen.add(name)) {
+          descriptors.add(<String, Object?>{'name': name});
+        }
+      }
+    }
+    return _successExecution(
+      command: command,
+      durationMs: stopwatch.elapsedMilliseconds,
+      actionResult: <String, Object?>{'actions': descriptors},
+    );
+  }
+
+  Future<CockpitCommandExecution> _executeDescribeRoutes(
+    CockpitCommand command,
+    Stopwatch stopwatch,
+  ) async {
+    final registry = _extensionRegistry;
+    final hasCustomAdapter = registry?.navigationAdapter != null;
+    final routes = hasCustomAdapter
+        ? registry!.describeExtensions()['routes']!
+              as List<Map<String, Object?>>
+        : const <Map<String, Object?>>[];
+    return _successExecution(
+      command: command,
+      durationMs: stopwatch.elapsedMilliseconds,
+      actionResult: <String, Object?>{
+        'adapter': hasCustomAdapter ? 'custom' : 'navigator1',
+        'routes': routes,
+      },
+    );
+  }
+
+  Future<CockpitCommandExecution> _executeNavigate(
+    CockpitCommand command,
+    Stopwatch stopwatch,
+  ) async {
+    late final CockpitNavigationRequest request;
+    try {
+      request = CockpitNavigationRequest.fromJson(command.parameters);
+    } on FormatException catch (error) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError(
+          code: 'navigationInvalidParams',
+          message: error.message,
+        ),
+      );
+    }
+
+    final registry = _extensionRegistry;
+    if (registry?.navigationAdapter != null) {
+      final result = await registry!.navigate(
+        request,
+        context: _rootBuildContext(),
+        cancellationToken: _context.cancellationToken,
+      );
+      if (!result.navigated) {
+        return _failureExecution(
+          command: command,
+          durationMs: stopwatch.elapsedMilliseconds,
+          error: CockpitCommandError(
+            code: result.errorCode ?? 'navigationFailed',
+            message:
+                result.errorMessage ??
+                'Navigation to "${request.path}" failed.',
+            details: result.toJson(),
+          ),
+        );
+      }
+      try {
+        await _context.postActionSettler();
+      } on Object {
+        // Best-effort settling after navigation completed.
+      }
+      return _successExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        actionResult: result.toJson(),
+      );
+    }
+
+    final navigator = _findActiveNavigator();
+    if (navigator == null) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError(
+          code: 'navigationUnavailable',
+          message:
+              'No Navigator is mounted and no custom CockpitNavigationAdapter '
+              'is registered.',
+        ),
+      );
+    }
+
+    final mode = request.mode ?? CockpitNavigationMode.push;
+    final routeName = request.query.isEmpty
+        ? request.path
+        : Uri(path: request.path, queryParameters: request.query).toString();
+    final arguments = request.params.isEmpty ? null : request.params;
+    try {
+      switch (mode) {
+        case CockpitNavigationMode.push:
+          unawaited(navigator.pushNamed(routeName, arguments: arguments));
+        case CockpitNavigationMode.replace:
+          unawaited(
+            navigator.pushReplacementNamed(routeName, arguments: arguments),
+          );
+        case CockpitNavigationMode.reset:
+          unawaited(
+            navigator.pushNamedAndRemoveUntil(
+              routeName,
+              (_) => false,
+              arguments: arguments,
+            ),
+          );
+      }
+    } on Object catch (error) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError(
+          code: 'navigationFailed',
+          message: 'Navigator 1.0 navigation to "$routeName" failed: $error',
+        ),
+      );
+    }
+    try {
+      await _context.postActionSettler();
+    } on Object {
+      // Best-effort settling after pushing route.
+    }
+    return _successExecution(
+      command: command,
+      durationMs: stopwatch.elapsedMilliseconds,
+      actionResult: CockpitNavigationResult.ok(
+        path: routeName,
+        mode: mode,
+        details: const <String, Object?>{'adapter': 'navigator1'},
+      ).toJson(),
+    );
+  }
+
+  NavigatorState? _findActiveNavigator() {
+    if (FlutterCockpit.isInitialized) {
+      final observed = FlutterCockpit.binding.navigatorObserver.navigator;
+      if (observed != null && observed.mounted) {
+        return observed;
+      }
+    }
+    final rootContext = _rootBuildContext();
+    if (rootContext == null) {
+      return null;
+    }
+    final ancestor = Navigator.maybeOf(rootContext);
+    if (ancestor != null && ancestor.mounted) {
+      return ancestor;
+    }
+    NavigatorState? found;
+    void visit(Element element) {
+      if (found != null || !element.mounted) {
+        return;
+      }
+      if (element is StatefulElement &&
+          element.state is NavigatorState &&
+          element.state.mounted) {
+        found = element.state as NavigatorState;
+        return;
+      }
+      element.visitChildElements(visit);
+    }
+
+    if (rootContext is Element) {
+      visit(rootContext);
+    }
+    return found;
+  }
+
+  Future<CockpitCommandExecution> _executeOpenDeepLink(
+    CockpitCommand command,
+    Stopwatch stopwatch,
+  ) async {
+    final url = command.parameters['url'];
+    if (url is! String || url.trim().isEmpty) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError(
+          code: 'invalidParameters',
+          message: 'openDeepLink requires a non-empty "url" string.',
+        ),
+      );
+    }
+    if (Uri.tryParse(url) == null) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError(
+          code: 'invalidParameters',
+          message: 'openDeepLink "url" is not a valid URI: "$url".',
+        ),
+      );
+    }
+    final completer = Completer<bool>();
+    const codec = JSONMethodCodec();
+    final message = codec.encodeMethodCall(
+      MethodCall('pushRouteInformation', <String, Object?>{'location': url}),
+    );
+    await ServicesBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
+      SystemChannels.navigation.name,
+      message,
+      (ByteData? reply) {
+        if (!completer.isCompleted) {
+          final decoded = reply == null ? null : codec.decodeEnvelope(reply);
+          completer.complete(decoded == true);
+        }
+      },
+    );
+    final handled = completer.isCompleted ? await completer.future : false;
+    try {
+      await _context.postActionSettler();
+    } on Object {
+      // Best-effort settling after dispatching deep link.
+    }
+    return _successExecution(
+      command: command,
+      durationMs: stopwatch.elapsedMilliseconds,
+      actionResult: <String, Object?>{'url': url, 'handled': handled},
+    );
+  }
+
+  Future<CockpitCommandExecution> _executeSimulateLifecycle(
+    CockpitCommand command,
+    Stopwatch stopwatch,
+  ) async {
+    final state = command.parameters['state'];
+    if (state is! String) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError(
+          code: 'invalidParameters',
+          message: 'simulateLifecycle requires a "state" string parameter.',
+        ),
+      );
+    }
+    final binding = WidgetsBinding.instance;
+    if (state == 'memoryPressure') {
+      binding.handleMemoryPressure();
+    } else {
+      final lifecycleState = switch (state) {
+        'resumed' => AppLifecycleState.resumed,
+        'inactive' => AppLifecycleState.inactive,
+        'hidden' => AppLifecycleState.hidden,
+        'paused' => AppLifecycleState.paused,
+        'detached' => AppLifecycleState.detached,
+        _ => null,
+      };
+      if (lifecycleState == null) {
+        return _failureExecution(
+          command: command,
+          durationMs: stopwatch.elapsedMilliseconds,
+          error: CockpitCommandError(
+            code: 'invalidParameters',
+            message:
+                'Unsupported simulateLifecycle state "$state". Expected '
+                'resumed, inactive, hidden, paused, detached, or memoryPressure.',
+          ),
+        );
+      }
+      binding.handleAppLifecycleStateChanged(lifecycleState);
+    }
+    try {
+      await _context.postActionSettler();
+    } on Object {
+      // Best-effort settling after dispatching lifecycle change.
+    }
+    return _successExecution(
+      command: command,
+      durationMs: stopwatch.elapsedMilliseconds,
+      actionResult: <String, Object?>{'state': state},
+    );
+  }
+
+  Future<CockpitCommandExecution> _executeSetClipboard(
+    CockpitCommand command,
+    Stopwatch stopwatch,
+  ) async {
+    final text = command.parameters['text'];
+    if (text is! String) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError(
+          code: 'invalidParameters',
+          message: 'setClipboard requires a "text" string parameter.',
+        ),
+      );
+    }
+    _inAppClipboardText = text;
+    var platformSynced = false;
+    if (!kIsWeb) {
+      final clipboardTimeout = _platformClipboardTimeout(command, stopwatch);
+      if (clipboardTimeout > Duration.zero) {
+        try {
+          await Clipboard.setData(
+            ClipboardData(text: text),
+          ).timeout(clipboardTimeout);
+          platformSynced = true;
+        } on Object {
+          // Keep deterministic internal clipboard state when the platform
+          // clipboard channel is unavailable or rejects background access.
+        }
+      }
+    }
+    return _successExecution(
+      command: command,
+      durationMs: stopwatch.elapsedMilliseconds,
+      actionResult: <String, Object?>{
+        'length': text.length,
+        'platformSynced': platformSynced,
+      },
+    );
+  }
+
+  Future<CockpitCommandExecution> _executeGetClipboard(
+    CockpitCommand command,
+    Stopwatch stopwatch,
+  ) async {
+    var text = _inAppClipboardText ?? '';
+    if (!kIsWeb) {
+      final clipboardTimeout = _platformClipboardTimeout(command, stopwatch);
+      if (clipboardTimeout > Duration.zero) {
+        try {
+          final platformText = (await Clipboard.getData(
+            Clipboard.kTextPlain,
+          ).timeout(clipboardTimeout))?.text;
+          if (platformText != null) {
+            text = platformText;
+          }
+        } on Object {
+          // Fall back to the deterministic internal clipboard value.
+        }
+      }
+    }
+    return _successExecution(
+      command: command,
+      durationMs: stopwatch.elapsedMilliseconds,
+      actionResult: <String, Object?>{'text': text},
+    );
+  }
+
+  Future<CockpitCommandExecution> _executeInspectStyle(
+    CockpitCommand command,
+    Stopwatch stopwatch,
+  ) async {
+    final rawMaxNodes = command.parameters['maxNodes'];
+    if (rawMaxNodes != null && (rawMaxNodes is! int || rawMaxNodes < 1)) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError(
+          code: 'invalidParameters',
+          message: 'inspectStyle "maxNodes" must be a positive integer.',
+        ),
+      );
+    }
+    final maxNodes =
+        rawMaxNodes as int? ?? CockpitStyleInspector.defaultMaxNodes;
+    final root = _rootElement();
+    final Element inspectRoot;
+    CockpitLocatorResolution? locatorResolution;
+    Size? viewportSize;
+    if (command.locator != null) {
+      final resolution = _resolve(command);
+      if (!resolution.isSuccess) {
+        return _failureExecution(
+          command: command,
+          durationMs: stopwatch.elapsedMilliseconds,
+          error:
+              resolution.error ??
+              CockpitCommandError.targetNotFound(
+                message: 'Could not resolve style inspection target.',
+              ),
+        );
+      }
+      final candidate = resolution.target?.diagnosticNodeProvider?.call();
+      if (candidate is! Element || !candidate.mounted) {
+        return _failureExecution(
+          command: command,
+          durationMs: stopwatch.elapsedMilliseconds,
+          error: CockpitCommandError.targetNotFound(
+            message: 'Style inspection target has no mounted Element.',
+          ),
+        );
+      }
+      inspectRoot = candidate;
+      locatorResolution = resolution.locatorResolution;
+      final rootBox = root?.findRenderObject();
+      if (rootBox is RenderBox && rootBox.hasSize) {
+        viewportSize = rootBox.size;
+      }
+    } else {
+      if (root == null) {
+        return _failureExecution(
+          command: command,
+          durationMs: stopwatch.elapsedMilliseconds,
+          error: CockpitCommandError.targetNotFound(
+            message: 'No mounted root element is available to inspect styles.',
+          ),
+        );
+      }
+      inspectRoot = root;
+    }
+    final devicePixelRatio = _devicePixelRatioFor(root ?? inspectRoot);
+    final styleSnapshot = CockpitStyleInspector.collect(
+      inspectRoot,
+      maxNodes: maxNodes,
+      viewportSize: viewportSize,
+      devicePixelRatio: devicePixelRatio,
+    );
+    return _successExecution(
+      command: command,
+      durationMs: stopwatch.elapsedMilliseconds,
+      locatorResolution: locatorResolution,
+      snapshot: styleSnapshot.toJson(),
+    );
+  }
+
+  Future<CockpitCommandExecution> _executeAssertStyle(
+    CockpitCommand command,
+    Stopwatch stopwatch,
+  ) async {
+    final rawStyle = command.parameters['style'];
+    if (rawStyle is! Map<Object?, Object?> || rawStyle.isEmpty) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError(
+          code: 'invalidParameters',
+          message: 'assertStyle requires a non-empty "style" object.',
+        ),
+      );
+    }
+    final rawTolerance = command.parameters['tolerance'];
+    if (rawTolerance != null &&
+        (rawTolerance is! num || !rawTolerance.isFinite || rawTolerance < 0)) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError(
+          code: 'invalidParameters',
+          message:
+              'assertStyle "tolerance" must be a finite non-negative number.',
+        ),
+      );
+    }
+    final tolerance = (rawTolerance as num?)?.toDouble() ?? 0.0;
+    final resolution = _resolve(command);
+    if (!resolution.isSuccess) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error:
+            resolution.error ??
+            CockpitCommandError.targetNotFound(
+              message: 'Could not resolve style assertion target.',
+            ),
+      );
+    }
+    final candidate = resolution.target?.diagnosticNodeProvider?.call();
+    if (candidate is! Element || !candidate.mounted) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError.targetNotFound(
+          message: 'Style assertion target has no mounted Element.',
+        ),
+      );
+    }
+    final styleNode = CockpitStyleInspector.inspectElement(
+      candidate,
+      devicePixelRatio: _devicePixelRatioFor(_rootElement() ?? candidate),
+    );
+    if (styleNode == null) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError.targetNotHittable(
+          message:
+              'Style assertion target does not have an attached laid-out '
+              'RenderBox.',
+        ),
+      );
+    }
+    final expected = Map<String, Object?>.from(rawStyle);
+    final CockpitStyleAssertionResult assertion;
+    try {
+      assertion = evaluateCockpitStyleExpectation(
+        styleNode,
+        expected,
+        tolerance: tolerance,
+      );
+    } on ArgumentError catch (error) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError(
+          code: 'invalidParameters',
+          message: error.message?.toString() ?? error.toString(),
+        ),
+      );
+    }
+    final details = <String, Object?>{
+      'node': styleNode.toJson(),
+      'expected': expected,
+      ...assertion.toJson(),
+    };
+    if (!assertion.matched) {
+      final summary = assertion.mismatches
+          .map((m) => '${m.field} (expected ${m.expected}, actual ${m.actual})')
+          .join(', ');
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        locatorResolution: resolution.locatorResolution,
+        snapshot: details,
+        error: CockpitCommandError.assertionFailed(
+          message:
+              'Style assertion failed with ${assertion.mismatches.length} '
+              'mismatch(es): $summary.',
+          details: details,
+        ),
+      );
+    }
+    return _successExecution(
+      command: command,
+      durationMs: stopwatch.elapsedMilliseconds,
+      locatorResolution: resolution.locatorResolution,
+      snapshot: details,
+      actionResult: assertion.toJson(),
+    );
+  }
+
+  double _devicePixelRatioFor(Element element) {
+    final view = View.maybeOf(element);
+    if (view != null && view.devicePixelRatio > 0) {
+      return view.devicePixelRatio;
+    }
+    return WidgetsBinding
+            .instance
+            .platformDispatcher
+            .implicitView
+            ?.devicePixelRatio ??
+        1.0;
+  }
+
+  Future<CockpitCommandExecution> _executeAssertNoRuntimeErrors(
+    CockpitCommand command,
+    Stopwatch stopwatch,
+  ) async {
+    final includeWarnings = _boolParameter(command, 'includeWarnings') ?? false;
+    final rawPatterns = command.parameters['ignoreErrorPatterns'];
+    final ignorePatterns = <RegExp>[];
+    if (rawPatterns != null) {
+      if (rawPatterns is! List) {
+        return _failureExecution(
+          command: command,
+          durationMs: stopwatch.elapsedMilliseconds,
+          error: CockpitCommandError(
+            code: 'invalidParameters',
+            message:
+                'assertNoRuntimeErrors "ignoreErrorPatterns" must be a list of regex strings.',
+          ),
+        );
+      }
+      for (final item in rawPatterns) {
+        if (item is! String) {
+          return _failureExecution(
+            command: command,
+            durationMs: stopwatch.elapsedMilliseconds,
+            error: CockpitCommandError(
+              code: 'invalidParameters',
+              message:
+                  'assertNoRuntimeErrors "ignoreErrorPatterns" entries must be strings.',
+            ),
+          );
+        }
+        try {
+          ignorePatterns.add(RegExp(item));
+        } on FormatException catch (error) {
+          return _failureExecution(
+            command: command,
+            durationMs: stopwatch.elapsedMilliseconds,
+            error: CockpitCommandError(
+              code: 'invalidParameters',
+              message:
+                  'Invalid regex "$item" in ignoreErrorPatterns: ${error.message}',
+            ),
+          );
+        }
+      }
+    }
+
+    bool matchesIgnore(String message) =>
+        ignorePatterns.any((pattern) => pattern.hasMatch(message));
+
+    final summary = summarizeRuntimeErrors(
+      observer: _runtimeObserver,
+      rootElement: _rootElement(),
+    );
+    var ignoredCount = 0;
+    final errors = <Map<String, Object?>>[];
+    for (final event in summary.errors) {
+      if (matchesIgnore(event.message)) {
+        ignoredCount += 1;
+      } else {
+        errors.add(event.toJson());
+      }
+    }
+    final mountedErrorWidgets = <Map<String, Object?>>[];
+    for (final widget in summary.mountedErrorWidgets) {
+      if (matchesIgnore(widget.message)) {
+        ignoredCount += 1;
+      } else {
+        mountedErrorWidgets.add(widget.toJson());
+      }
+    }
+    final warnings = <Map<String, Object?>>[];
+    if (includeWarnings && _runtimeObserver != null) {
+      final snapshot = _runtimeObserver!.snapshot(maxEntries: 10000);
+      for (final event in snapshot.entries) {
+        if (!event.isWarning) {
+          continue;
+        }
+        if (matchesIgnore(event.message)) {
+          ignoredCount += 1;
+        } else {
+          warnings.add(event.toJson());
+        }
+      }
+    }
+
+    final details = <String, Object?>{
+      'errorCount': errors.length,
+      'warningCount': includeWarnings ? warnings.length : summary.warningCount,
+      'mountedErrorWidgetCount': mountedErrorWidgets.length,
+      'layoutOverflowCount': summary.layoutOverflowCount,
+      'ignoredCount': ignoredCount,
+      if (errors.isNotEmpty) 'errors': errors,
+      if (mountedErrorWidgets.isNotEmpty)
+        'mountedErrorWidgets': mountedErrorWidgets,
+      if (includeWarnings && warnings.isNotEmpty) 'warnings': warnings,
+    };
+
+    final failed =
+        errors.isNotEmpty ||
+        mountedErrorWidgets.isNotEmpty ||
+        (includeWarnings && warnings.isNotEmpty);
+    if (failed) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError.assertionFailed(
+          message:
+              'Runtime error gate failed: ${errors.length} error(s), '
+              '${mountedErrorWidgets.length} ErrorWidget(s)'
+              '${includeWarnings ? ', ${warnings.length} warning(s)' : ''}.',
+          details: details,
+        ),
+      );
+    }
+
+    return _successExecution(
+      command: command,
+      durationMs: stopwatch.elapsedMilliseconds,
+      actionResult: details,
+    );
   }
 
   CockpitCommandExecution _successExecution({
@@ -7201,6 +8376,10 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
   }
 
   String? _describeWaitCondition(CockpitCommand command) {
+    final runtimeEventName = _expectedRuntimeEventName(command);
+    if (runtimeEventName != null) {
+      return 'runtimeEvent "$runtimeEventName"';
+    }
     final routeName = _expectedRouteName(command);
     if (routeName != null) {
       return 'route "$routeName"';

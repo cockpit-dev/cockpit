@@ -320,6 +320,7 @@ final Map<String, Map<String, Object?>> _responseSchemas =
         'development.probe.collect',
         'development.probe.compare',
         'ui.inspect',
+        'ui.inspectStyle',
         'surface.inspect',
         'logs.read',
         'network.read',

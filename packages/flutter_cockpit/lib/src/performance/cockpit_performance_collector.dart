@@ -35,10 +35,12 @@ final class CockpitPerformanceCollector {
     this.mode = CockpitPerformanceMode.light,
     this.maxFrames = 100000,
     int? frameBudgetUs,
+    double Function()? refreshRateProvider,
     DateTime Function()? now,
     String? platform,
     String? buildMode,
-  }) : _frameBudgetUs = frameBudgetUs ?? _defaultFrameBudgetUs(),
+  }) : _explicitFrameBudgetUs = frameBudgetUs,
+       _refreshRateProvider = refreshRateProvider,
        _now = now ?? (() => DateTime.now().toUtc()),
        platform = platform ?? (kIsWeb ? 'web' : defaultTargetPlatform.name),
        buildMode = buildMode ?? _defaultBuildMode() {
@@ -49,9 +51,9 @@ final class CockpitPerformanceCollector {
         'Must be between 1 and 1000000.',
       );
     }
-    if (_frameBudgetUs <= 0) {
+    if (frameBudgetUs != null && frameBudgetUs <= 0) {
       throw ArgumentError.value(
-        _frameBudgetUs,
+        frameBudgetUs,
         'frameBudgetUs',
         'Must be positive.',
       );
@@ -74,7 +76,8 @@ final class CockpitPerformanceCollector {
 
   final CockpitPerformanceMode mode;
   final int maxFrames;
-  final int _frameBudgetUs;
+  final int? _explicitFrameBudgetUs;
+  final double Function()? _refreshRateProvider;
   final DateTime Function() _now;
   final String platform;
   final String buildMode;
@@ -89,12 +92,38 @@ final class CockpitPerformanceCollector {
   bool _running = false;
   bool _windowEnded = false;
   CockpitPerformanceMode? _activeMode;
+  _ResolvedDisplay? _activeDisplay;
   Duration? _elapsed;
   DateTime? _finishedAt;
 
   bool get isRunning => _running;
   DateTime? get startedAt => _startedAt;
-  int get frameBudgetUs => _frameBudgetUs;
+
+  /// Active display refresh rate in Hz. Resolved dynamically from the active
+  /// view (or [refreshRateProvider]) on every capture and idle read.
+  double get refreshRateHz {
+    final display = _running ? _activeDisplay : _resolveDisplay();
+    if (display?.refreshRateHz case final hz?) return hz;
+    if (_explicitFrameBudgetUs case final explicit?) {
+      return 1000000.0 / explicit;
+    }
+    return 60.0;
+  }
+
+  /// Active frame budget in microseconds.
+  int get frameBudgetUs {
+    if (_explicitFrameBudgetUs case final explicit?) return explicit;
+    final display = _running ? _activeDisplay : _resolveDisplay();
+    return _frameBudgetUsFor(display?.refreshRateHz ?? 60.0);
+  }
+
+  /// Active frame budget in milliseconds (`1000.0 / refreshRateHz`, or
+  /// `frameBudgetUs / 1000.0` when an explicit budget override was provided).
+  double get frameBudgetMs {
+    if (_explicitFrameBudgetUs case final explicit?) return explicit / 1000.0;
+    return 1000.0 / refreshRateHz;
+  }
+
   int get frameCount => _seenFrames;
   int get invalidFrameCount => _invalidFrames;
 
@@ -128,6 +157,9 @@ final class CockpitPerformanceCollector {
     _seenFrames = 0;
     _invalidFrames = 0;
     _activeMode = mode ?? this.mode;
+    // Resolve display timing fresh per capture so moving windows between
+    // 60/90/120Hz displays immediately updates the frame budget.
+    _activeDisplay = _resolveDisplay();
     _startedAt = _now().toUtc();
     _clock = Stopwatch()..start();
     _elapsed = null;
@@ -223,9 +255,28 @@ final class CockpitPerformanceCollector {
           'A performance report cannot contain more than 200000 events.',
         );
       }
+      final activeBudgetUs =
+          _explicitFrameBudgetUs ??
+          _frameBudgetUsFor(_activeDisplay?.refreshRateHz ?? 60.0);
+      final displayProfile = _displayProfileFor(
+        _activeDisplay,
+        frameBudgetUs: activeBudgetUs,
+        explicitBudget: _explicitFrameBudgetUs != null,
+      );
+      final resolvedDevTools = displayProfile == null
+          ? devTools
+          : devTools == null
+          ? CockpitDevToolsProfile(
+              source: 'display',
+              state: 'available',
+              display: displayProfile,
+            )
+          : devTools.display == null
+          ? devTools.copyWith(display: displayProfile)
+          : devTools;
       final summary = CockpitPerformanceSummary.fromFrames(
         _frames,
-        frameBudgetUs: _frameBudgetUs,
+        frameBudgetUs: activeBudgetUs,
         newGenGcCount: newGenGcCount,
         oldGenGcCount: oldGenGcCount,
       );
@@ -245,7 +296,7 @@ final class CockpitPerformanceCollector {
         invalidFrames: _invalidFrames,
         invalidEvents: invalidEvents,
         memory: memory,
-        devTools: devTools,
+        devTools: resolvedDevTools,
         plugins: plugins,
         timelineSource: timelineSource,
         stepId: stepId,
@@ -373,6 +424,59 @@ final class CockpitPerformanceCollector {
     );
   }
 
+  _ResolvedDisplay? _resolveDisplay() {
+    final provider = _refreshRateProvider;
+    if (provider != null) {
+      final rate = provider();
+      if (rate.isFinite && rate > 0) {
+        return _ResolvedDisplay(refreshRateHz: rate);
+      }
+    }
+    final dispatcher = PlatformDispatcher.instance;
+    final implicitView = dispatcher.implicitView;
+    if (implicitView != null) {
+      final rate = implicitView.display.refreshRate;
+      if (rate.isFinite && rate > 0) {
+        return _ResolvedDisplay(
+          refreshRateHz: rate,
+          viewId: implicitView.viewId.toString(),
+        );
+      }
+    }
+    // Multi-view fallback when implicitView is null: select the active view
+    // with the highest valid refresh rate so a 120Hz window is never degraded
+    // to a 60Hz budget.
+    _ResolvedDisplay? best;
+    for (final view in dispatcher.views) {
+      final rate = view.display.refreshRate;
+      if (rate.isFinite &&
+          rate > 0 &&
+          (best == null || rate > best.refreshRateHz)) {
+        best = _ResolvedDisplay(
+          refreshRateHz: rate,
+          viewId: view.viewId.toString(),
+        );
+      }
+    }
+    return best;
+  }
+
+  CockpitDisplayProfile? _displayProfileFor(
+    _ResolvedDisplay? display, {
+    required int frameBudgetUs,
+    required bool explicitBudget,
+  }) {
+    final refreshRateHz =
+        display?.refreshRateHz ??
+        (explicitBudget ? 1000000.0 / frameBudgetUs : null);
+    if (refreshRateHz == null) return null;
+    return CockpitDisplayProfile(
+      refreshRateHz: refreshRateHz,
+      frameBudgetUs: frameBudgetUs,
+      viewId: display?.viewId,
+    );
+  }
+
   void _detach() {
     final callback = _timingsCallback;
     if (callback != null) {
@@ -381,11 +485,24 @@ final class CockpitPerformanceCollector {
     _timingsCallback = null;
     _clock = null;
     _activeMode = null;
+    _activeDisplay = null;
     _running = false;
     _windowEnded = false;
     _elapsed = null;
     _finishedAt = null;
   }
+}
+
+final class _ResolvedDisplay {
+  const _ResolvedDisplay({required this.refreshRateHz, this.viewId});
+
+  final double refreshRateHz;
+  final String? viewId;
+}
+
+int _frameBudgetUsFor(double refreshRateHz) {
+  final budget = (1000000.0 / refreshRateHz).round();
+  return budget > 0 ? budget : (1000000 / 60).round();
 }
 
 const Duration _captureTimeoutGrace = Duration(seconds: 2);
@@ -410,18 +527,6 @@ Future<void> _awaitCaptureAction(Future<void> action, Duration timeout) async {
     }
     Error.throwWithStackTrace(error, stack);
   }
-}
-
-int _defaultFrameBudgetUs() {
-  final view = PlatformDispatcher.instance.implicitView;
-  final refreshRate = view?.display.refreshRate;
-  if (refreshRate != null && refreshRate.isFinite && refreshRate > 0) {
-    final budget = (1000000 / refreshRate).round();
-    if (budget > 0) return budget;
-  }
-  // A 60Hz display has a 16.667ms frame interval. Keep the exact rounded
-  // interval rather than truncating it to 16ms, which would over-report jank.
-  return (1000000 / 60).round();
 }
 
 String _defaultBuildMode() {

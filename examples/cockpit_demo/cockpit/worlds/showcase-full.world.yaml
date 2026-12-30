@@ -1,0 +1,49 @@
+# Full 5.0 showcase world demonstrating:
+# - HTTP respond & JSONPath patch rules
+# - WebSocket scripted live-sync notices
+# - L2 Environment overrides (locale, brightness, frozen clock)
+# - Custom CockpitWorldTransport (`extensions.demoDb`) seeding Drift tasks
+schemaVersion: cockpit.world/v1
+world: showcase-full
+environment:
+  brightness: dark
+  locale: zh
+  clock: '2026-06-15T09:00:00Z'
+http:
+  - id: sync-health-patch
+    path: /sync/health
+    mode: patch
+    patch:
+      set:
+        $.summary: Relay patched by showcase-full world.
+  - id: showcase-notice
+    path: /showcase/notice
+    status: 200
+    json:
+      status: ok
+      message: Deterministic world active.
+ws:
+  - id: live-sync-script
+    path: /ws/sync
+    mode: script
+    frames:
+      - delayMs: 20
+        text: '{"summary":"World WS: 3 seeded tasks ready."}'
+extensions:
+  demoDb:
+    tasks:
+      - id: showcase-1
+        title: Verify Drift world seed
+        notes: Inserted declaratively via extensions.demoDb.
+        priority: urgent
+        dueOffsetDays: 0
+      - id: showcase-2
+        title: Inspect TodoProgressChart virtual bars
+        notes: Exposed through TodoProgressChartWidgetAdapter.
+        priority: high
+        dueOffsetDays: 0
+      - id: showcase-3
+        title: Review TaskDetailScreen history tab
+        notes: Mounted via typed TodoTaskDetailArgs navigation.
+        priority: medium
+        dueOffsetDays: 1

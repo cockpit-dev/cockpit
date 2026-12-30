@@ -19,12 +19,39 @@ final class TodoAppService extends ChangeNotifier {
   TodoAppService({
     required TodoRepositoryClient repository,
     TodoSyncGatewayClient? syncGateway,
+    DateTime Function()? clock,
   }) : _repository = repository,
-       _syncGateway = syncGateway;
+       _syncGateway = syncGateway,
+       _clock = clock ?? DateTime.now;
 
   final TodoRepositoryClient _repository;
   final TodoSyncGatewayClient? _syncGateway;
+  DateTime Function() _clock;
+  TodoSyncMachine? _syncMachine;
+  Future<void>? _activeSyncFuture;
   bool _isDisposed = false;
+
+  /// Optional pure Dart observer hooks used by host shells to record domain
+  /// lifecycle events without coupling production code to any tooling package.
+  void Function(TodoTask task)? onTaskSaved;
+  void Function(TodoSyncState state)? onSyncCompleted;
+
+  DateTime now() => _clock();
+
+  set clock(DateTime Function() provider) {
+    _clock = provider;
+    _syncMachine = null;
+  }
+
+  bool get isSyncing =>
+      _activeSyncFuture != null ||
+      _syncState.status == TodoSyncStatus.syncing ||
+      _syncState.status == TodoSyncStatus.checking;
+
+  TodoSyncMachine get _machine {
+    final gateway = _syncGateway!;
+    return _syncMachine ??= TodoSyncMachine(gateway: gateway, clock: _clock);
+  }
 
   TodoEditorState _editorState = TodoEditorState.empty;
   TodoListState _listState = const TodoListState();
@@ -269,6 +296,7 @@ final class TodoAppService extends ChangeNotifier {
       );
       _editorState = TodoEditorState.empty;
       await loadTasks(_listState.filter, queuedTask.id);
+      onTaskSaved?.call(queuedTask);
       return queuedTask;
     } on Object catch (error) {
       if (_isDisposed) {
@@ -630,10 +658,25 @@ final class TodoAppService extends ChangeNotifier {
       lastSyncedAt: updated.lastSyncedAt,
     );
     await loadTasks(_listState.filter, queued.id);
+    onTaskSaved?.call(queued);
     return queued;
   }
 
-  Future<void> runSyncNow() async {
+  Future<void> runSyncNow() {
+    final inFlight = _activeSyncFuture;
+    if (inFlight != null) {
+      return inFlight;
+    }
+    final future = _runSyncNowInternal();
+    _activeSyncFuture = future;
+    return future.whenComplete(() {
+      if (identical(_activeSyncFuture, future)) {
+        _activeSyncFuture = null;
+      }
+    });
+  }
+
+  Future<void> _runSyncNowInternal() async {
     final syncGateway = _syncGateway;
     if (syncGateway == null) {
       _syncState = _syncState.copyWith(
@@ -643,30 +686,7 @@ final class TodoAppService extends ChangeNotifier {
         lastRunSummary: () => 'No sync relay is attached to this app instance.',
       );
       _notifyListenersIfActive();
-      return;
-    }
-
-    final queuedTasks = await _repository.fetchTasks(
-      const TodoFilter(
-        completionFilter: TodoCompletionFilter.all,
-        syncStatuses: <TodoTaskSyncStatus>{
-          TodoTaskSyncStatus.pending,
-          TodoTaskSyncStatus.failed,
-          TodoTaskSyncStatus.conflicted,
-        },
-      ),
-    );
-    if (queuedTasks.isEmpty) {
-      _syncState = _syncState.copyWith(
-        status: TodoSyncStatus.synced,
-        headline: 'Sync complete',
-        detail: 'No queued task changes are waiting to sync.',
-        pendingTaskCount: 0,
-        failedTaskCount: 0,
-        conflictTaskCount: 0,
-        lastRunSummary: () => 'No queued task changes are waiting to sync.',
-      );
-      _notifyListenersIfActive();
+      onSyncCompleted?.call(_syncState);
       return;
     }
 
@@ -674,146 +694,208 @@ final class TodoAppService extends ChangeNotifier {
       status: TodoSyncStatus.syncing,
       headline: 'Syncing tasks…',
       detail: 'Pushing queued local edits through the sync boundary.',
-      pendingTaskCount: queuedTasks.length,
     );
     _notifyListenersIfActive();
 
-    final outcome = await TodoSyncMachine(
-      gateway: syncGateway,
-    ).sync(tasks: queuedTasks);
-    final queuedById = <String, TodoTask>{
-      for (final task in queuedTasks) task.id: task,
-    };
-
-    for (final taskId in outcome.succeededTaskIds) {
-      final task = queuedById[taskId];
-      if (task == null) {
-        continue;
-      }
-      await _repository.applySyncResolution(
-        taskId: task.id,
-        syncStatus: TodoTaskSyncStatus.synced,
-        localRevision: task.localRevision,
-        remoteRevision: task.localRevision,
-        pendingChanges: const <String>[],
-        conflict: null,
-        lastSyncFailure: null,
-        lastSyncedAt: DateTime.now().toUtc(),
+    try {
+      final queuedTasks = await _repository.fetchTasks(
+        const TodoFilter(
+          completionFilter: TodoCompletionFilter.all,
+          syncStatuses: <TodoTaskSyncStatus>{
+            TodoTaskSyncStatus.pending,
+            TodoTaskSyncStatus.failed,
+            TodoTaskSyncStatus.conflicted,
+          },
+        ),
       );
-    }
-
-    for (final failure in outcome.retryableFailures) {
-      final task = queuedById[failure.taskId];
-      if (task == null) {
-        continue;
+      if (_isDisposed) {
+        return;
       }
-      await _repository.applySyncResolution(
-        taskId: task.id,
-        syncStatus: TodoTaskSyncStatus.failed,
-        localRevision: task.localRevision,
-        remoteRevision: task.remoteRevision,
-        pendingChanges: task.pendingChanges,
-        conflict: null,
-        lastSyncFailure: failure.summary,
-        lastSyncedAt: task.lastSyncedAt,
-      );
-    }
-
-    for (final conflictEntry in outcome.conflicts) {
-      final task = queuedById[conflictEntry.taskId];
-      if (task == null) {
-        continue;
+      if (queuedTasks.isEmpty) {
+        _syncState = _syncState.copyWith(
+          status: TodoSyncStatus.synced,
+          headline: 'Sync complete',
+          detail: 'No queued task changes are waiting to sync.',
+          pendingTaskCount: 0,
+          failedTaskCount: 0,
+          conflictTaskCount: 0,
+          lastRunSummary: () => 'No queued task changes are waiting to sync.',
+        );
+        _notifyListenersIfActive();
+        onSyncCompleted?.call(_syncState);
+        return;
       }
-      await _repository.applySyncResolution(
-        taskId: task.id,
-        syncStatus: TodoTaskSyncStatus.conflicted,
-        localRevision: task.localRevision,
-        remoteRevision: task.remoteRevision + 1,
-        pendingChanges: task.pendingChanges,
-        conflict: conflictEntry.conflict,
-        lastSyncFailure: null,
-        lastSyncedAt: task.lastSyncedAt,
-      );
-    }
 
-    await loadTasks(_listState.filter);
-    final nextStatus = outcome.hasConflicts
-        ? TodoSyncStatus.conflicted
-        : outcome.hasFailures
-        ? TodoSyncStatus.failed
-        : TodoSyncStatus.synced;
-    _syncState = _syncState.copyWith(
-      status: nextStatus,
-      headline: switch (nextStatus) {
-        TodoSyncStatus.conflicted => 'Conflicts detected',
-        TodoSyncStatus.failed => 'Sync needs retry',
-        _ => 'Sync complete',
-      },
-      detail: switch (nextStatus) {
-        TodoSyncStatus.conflicted =>
-          'Resolve conflicts before running sync again.',
-        TodoSyncStatus.failed => 'Retry failed sync items after investigating.',
-        _ => 'All queued task changes synced successfully.',
-      },
-      pendingTaskCount: outcome.pendingTaskCount,
-      failedTaskCount: outcome.retryableFailures.length,
-      conflictTaskCount: outcome.conflicts.length,
-      lastRunSummary: () => switch (nextStatus) {
-        TodoSyncStatus.conflicted =>
-          'Conflicts detected for ${outcome.conflicts.length} tasks.',
-        TodoSyncStatus.failed =>
-          'Retry required for ${outcome.retryableFailures.length} tasks.',
-        _ => 'All queued task changes synced successfully.',
-      },
-    );
-    _notifyListenersIfActive();
+      _syncState = _syncState.copyWith(pendingTaskCount: queuedTasks.length);
+      _notifyListenersIfActive();
+
+      final outcome = await _machine.sync(tasks: queuedTasks);
+      if (_isDisposed) {
+        return;
+      }
+      final queuedById = <String, TodoTask>{
+        for (final task in queuedTasks) task.id: task,
+      };
+      final syncedAt = _clock().toUtc();
+
+      for (final taskId in outcome.succeededTaskIds) {
+        final task = queuedById[taskId];
+        if (task == null) {
+          continue;
+        }
+        await _repository.applySyncResolution(
+          taskId: task.id,
+          syncStatus: TodoTaskSyncStatus.synced,
+          localRevision: task.localRevision,
+          remoteRevision: task.localRevision,
+          pendingChanges: const <String>[],
+          conflict: null,
+          lastSyncFailure: null,
+          lastSyncedAt: syncedAt,
+        );
+      }
+
+      for (final failure in outcome.retryableFailures) {
+        final task = queuedById[failure.taskId];
+        if (task == null) {
+          continue;
+        }
+        await _repository.applySyncResolution(
+          taskId: task.id,
+          syncStatus: TodoTaskSyncStatus.failed,
+          localRevision: task.localRevision,
+          remoteRevision: task.remoteRevision,
+          pendingChanges: task.pendingChanges,
+          conflict: null,
+          lastSyncFailure: failure.summary,
+          lastSyncedAt: task.lastSyncedAt,
+        );
+      }
+
+      for (final conflictEntry in outcome.conflicts) {
+        final task = queuedById[conflictEntry.taskId];
+        if (task == null) {
+          continue;
+        }
+        await _repository.applySyncResolution(
+          taskId: task.id,
+          syncStatus: TodoTaskSyncStatus.conflicted,
+          localRevision: task.localRevision,
+          remoteRevision: task.remoteRevision + 1,
+          pendingChanges: task.pendingChanges,
+          conflict: conflictEntry.conflict,
+          lastSyncFailure: null,
+          lastSyncedAt: task.lastSyncedAt,
+        );
+      }
+
+      await loadTasks(_listState.filter);
+      if (_isDisposed) {
+        return;
+      }
+      final nextStatus = outcome.hasConflicts
+          ? TodoSyncStatus.conflicted
+          : outcome.hasFailures
+          ? TodoSyncStatus.failed
+          : TodoSyncStatus.synced;
+      _syncState = _syncState.copyWith(
+        status: nextStatus,
+        headline: switch (nextStatus) {
+          TodoSyncStatus.conflicted => 'Conflicts detected',
+          TodoSyncStatus.failed => 'Sync needs retry',
+          _ => 'Sync complete',
+        },
+        detail: switch (nextStatus) {
+          TodoSyncStatus.conflicted =>
+            'Resolve conflicts before running sync again.',
+          TodoSyncStatus.failed =>
+            'Retry failed sync items after investigating.',
+          _ => 'All queued task changes synced successfully.',
+        },
+        pendingTaskCount: outcome.pendingTaskCount,
+        failedTaskCount: outcome.retryableFailures.length,
+        conflictTaskCount: outcome.conflicts.length,
+        lastRunSummary: () => switch (nextStatus) {
+          TodoSyncStatus.conflicted =>
+            'Conflicts detected for ${outcome.conflicts.length} tasks.',
+          TodoSyncStatus.failed =>
+            'Retry required for ${outcome.retryableFailures.length} tasks.',
+          _ => 'All queued task changes synced successfully.',
+        },
+      );
+      _notifyListenersIfActive();
+      onSyncCompleted?.call(_syncState);
+    } on Object catch (error) {
+      if (_isDisposed) {
+        return;
+      }
+      final message = _errorMessage(error);
+      _syncState = _syncState.copyWith(
+        status: TodoSyncStatus.failed,
+        headline: 'Sync needs retry',
+        detail: message,
+        lastRunSummary: () => message,
+      );
+      _notifyListenersIfActive();
+      onSyncCompleted?.call(_syncState);
+    }
   }
 
   Future<void> resolveConflict({
     required String taskId,
     required TodoConflictResolution resolution,
   }) async {
-    final task = await _repository.getTask(taskId);
-    if (task == null) {
-      return;
-    }
+    try {
+      final task = await _repository.getTask(taskId);
+      if (task == null) {
+        return;
+      }
 
-    switch (resolution) {
-      case TodoConflictResolution.keepLocal:
-        await _repository.applySyncResolution(
-          taskId: task.id,
-          syncStatus: TodoTaskSyncStatus.pending,
-          localRevision: task.localRevision + 1,
-          remoteRevision: task.remoteRevision,
-          pendingChanges: const <String>['resolved_keep_local'],
-          conflict: null,
-          lastSyncFailure: null,
-          lastSyncedAt: task.lastSyncedAt,
+      switch (resolution) {
+        case TodoConflictResolution.keepLocal:
+          await _repository.applySyncResolution(
+            taskId: task.id,
+            syncStatus: TodoTaskSyncStatus.pending,
+            localRevision: task.localRevision + 1,
+            remoteRevision: task.remoteRevision,
+            pendingChanges: const <String>['resolved_keep_local'],
+            conflict: null,
+            lastSyncFailure: null,
+            lastSyncedAt: task.lastSyncedAt,
+          );
+        case TodoConflictResolution.mergeFields:
+          await _repository.applySyncResolution(
+            taskId: task.id,
+            syncStatus: TodoTaskSyncStatus.pending,
+            localRevision: task.localRevision + 1,
+            remoteRevision: task.remoteRevision,
+            pendingChanges: const <String>['merge_fields'],
+            conflict: null,
+            lastSyncFailure: null,
+            lastSyncedAt: task.lastSyncedAt,
+          );
+        case TodoConflictResolution.keepRemote:
+          await _repository.applySyncResolution(
+            taskId: task.id,
+            syncStatus: TodoTaskSyncStatus.synced,
+            localRevision: task.localRevision,
+            remoteRevision: task.remoteRevision,
+            pendingChanges: const <String>[],
+            conflict: null,
+            lastSyncFailure: null,
+            lastSyncedAt: _clock().toUtc(),
+          );
+      }
+      await loadTasks(_listState.filter, task.id);
+    } on Object catch (error) {
+      if (!_isDisposed) {
+        _listState = _listState.copyWith(
+          errorMessage: () => _errorMessage(error),
         );
-      case TodoConflictResolution.mergeFields:
-        await _repository.applySyncResolution(
-          taskId: task.id,
-          syncStatus: TodoTaskSyncStatus.pending,
-          localRevision: task.localRevision + 1,
-          remoteRevision: task.remoteRevision,
-          pendingChanges: const <String>['merge_fields'],
-          conflict: null,
-          lastSyncFailure: null,
-          lastSyncedAt: task.lastSyncedAt,
-        );
-      case TodoConflictResolution.keepRemote:
-        await _repository.applySyncResolution(
-          taskId: task.id,
-          syncStatus: TodoTaskSyncStatus.synced,
-          localRevision: task.localRevision,
-          remoteRevision: task.remoteRevision,
-          pendingChanges: const <String>[],
-          conflict: null,
-          lastSyncFailure: null,
-          lastSyncedAt: DateTime.now().toUtc(),
-        );
+        _notifyListenersIfActive();
+      }
+      rethrow;
     }
-    await loadTasks(_listState.filter, task.id);
   }
 
   Future<void> runSyncHealthCheck() async {
@@ -825,7 +907,7 @@ final class TodoAppService extends ChangeNotifier {
         detail: 'No sync relay is attached to this app instance.',
         endpoint: () => null,
         statusCode: () => null,
-        checkedAt: () => DateTime.now().toUtc(),
+        checkedAt: () => _clock().toUtc(),
       );
       _notifyListenersIfActive();
       return;
@@ -835,7 +917,7 @@ final class TodoAppService extends ChangeNotifier {
       status: TodoSyncStatus.checking,
       headline: 'Checking relay…',
       detail: 'Sending a health probe through the local sync boundary.',
-      checkedAt: () => DateTime.now().toUtc(),
+      checkedAt: () => _clock().toUtc(),
     );
     _notifyListenersIfActive();
 
@@ -869,7 +951,7 @@ final class TodoAppService extends ChangeNotifier {
         detail: _errorMessage(error),
         endpoint: () => null,
         statusCode: () => null,
-        checkedAt: () => DateTime.now().toUtc(),
+        checkedAt: () => _clock().toUtc(),
       );
     }
     _notifyListenersIfActive();

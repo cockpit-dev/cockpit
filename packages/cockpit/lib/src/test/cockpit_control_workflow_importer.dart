@@ -787,11 +787,30 @@ CockpitTestActionTemplate _action(
           );
     case CockpitTestActionKind.assertText:
       take(CockpitTestActionField.text);
+    case CockpitTestActionKind.assertStyle:
+      take(CockpitTestActionField.style);
+    case CockpitTestActionKind.assertNoRuntimeErrors:
+      take(CockpitTestActionField.includeWarnings);
+      take(CockpitTestActionField.ignoreErrorPatterns);
+    case CockpitTestActionKind.navigate:
+      take(CockpitTestActionField.path);
+      take(CockpitTestActionField.query);
+      take(CockpitTestActionField.params);
+      take(CockpitTestActionField.navigationMode);
+    case CockpitTestActionKind.openDeepLink:
+      take(CockpitTestActionField.url);
+    case CockpitTestActionKind.simulateLifecycle:
+      take(CockpitTestActionField.lifecycleState);
+    case CockpitTestActionKind.setClipboard:
+      take(CockpitTestActionField.text);
     case CockpitTestActionKind.assertScreenshot:
       take(CockpitTestActionField.baseline);
       take(CockpitTestActionField.pixelTolerance);
       take(CockpitTestActionField.maxDifferingPixelRatio);
       take(CockpitTestActionField.artifactName);
+      take(CockpitTestActionField.ignoreRegions);
+      take(CockpitTestActionField.comparisonMode);
+      take(CockpitTestActionField.captureLayer);
     case CockpitTestActionKind.travel:
       take(CockpitTestActionField.route);
       take(CockpitTestActionField.intervalMs);
@@ -871,7 +890,7 @@ CockpitTestActionTemplate _action(
             );
       }
     case CockpitTestActionKind.describeApp:
-      break;
+      take(CockpitTestActionField.namespaces);
     case CockpitTestActionKind.appAction:
       take(CockpitTestActionField.appActionName);
       take(CockpitTestActionField.appActionArguments);

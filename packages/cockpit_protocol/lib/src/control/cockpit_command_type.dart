@@ -42,7 +42,17 @@ enum CockpitCommandType {
   captureScreenshot,
   collectSnapshot,
   describeApp,
-  appAction;
+  appAction,
+  inspectStyle,
+  assertStyle,
+  assertNoRuntimeErrors,
+  navigate,
+  describeRoutes,
+  describeActions,
+  openDeepLink,
+  simulateLifecycle,
+  setClipboard,
+  getClipboard;
 
   static CockpitCommandType fromJson(
     Object? json, {

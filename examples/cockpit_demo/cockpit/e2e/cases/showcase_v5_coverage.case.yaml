@@ -1,0 +1,57 @@
+schemaVersion: cockpit.test/v2
+kind: case
+id: demoShowcaseV5Coverage
+name: Showcase v5 action coverage
+description: >-
+  Demonstrates the 5.0 declarative case actions (navigate, assertStyle,
+  openDeepLink, simulateLifecycle, setClipboard, and assertNoRuntimeErrors)
+  against the showcase world and typed TaskDetailScreen preview route.
+tags: [showcase, v5]
+target:
+  platform: flutter
+  targetKind: flutterApp
+  plane: semantic
+defaults:
+  commandTimeoutMs: 20000
+  cleanupTimeoutMs: 15000
+  failFast: true
+steps:
+  - stepId: applyShowcaseWorld
+    world: {file: worlds/showcase-full.world.yaml}
+  - stepId: previewTaskDetail
+    action:
+      type: navigate
+      path: /tasks/detail-preview
+      query: {tab: overview}
+      params:
+        task:
+          id: preview-42
+          title: Review 5.0 release checklist
+          priority: high
+        initialTab: 0
+        readOnly: true
+      mode: push
+  - stepId: verifyDetailStyle
+    action:
+      type: assertStyle
+      locator: {testId: task-detail-readonly-badge}
+      style: {visible: true}
+  - stepId: writeClipboardNotice
+    action:
+      type: setClipboard
+      text: cockpit-demo-showcase-token
+  - stepId: simulateBackgroundResume
+    action:
+      type: simulateLifecycle
+      state: resumed
+  - stepId: openInboxDeepLink
+    action:
+      type: openDeepLink
+      url: cockpitdemo://inbox
+  - stepId: verifyNoRuntimeErrors
+    action:
+      type: assertNoRuntimeErrors
+      includeWarnings: false
+finally:
+  - stepId: clearShowcaseWorld
+    clearWorld: {}

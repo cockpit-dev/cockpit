@@ -1,15 +1,19 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'package:flutter/widgets.dart';
+
 import '../../capture/cockpit_capture_result.dart';
 import '../../control/cockpit_command_type.dart';
 import '../../control/cockpit_locator.dart';
 import '../../control/cockpit_screenshot_request.dart';
+import '../../extensions/cockpit_extension_registry.dart';
 import '../../gesture/cockpit_gesture_action.dart';
 import '../../gesture/cockpit_gesture_profile.dart';
 import '../../runtime/cockpit_interaction_policy.dart';
 import '../../runtime/cockpit_key_event_request.dart';
 import '../../runtime/cockpit_reveal_alignment.dart';
+import '../../runtime/cockpit_runtime_observer.dart';
 import '../../runtime/cockpit_scroll_step_result.dart';
 import '../../runtime/cockpit_snapshot.dart';
 import '../../runtime/cockpit_snapshot_options.dart';
@@ -107,6 +111,9 @@ final class CockpitInAppCommandContext {
     required CockpitRouteNameSynchronizer? routeNameSynchronizer,
     required String platform,
     required String transportType,
+    CockpitExtensionRegistry? extensionRegistry,
+    CockpitRuntimeObserver? runtimeObserver,
+    BuildContext? Function()? rootContextProvider,
     CockpitExecutionCancellationToken? cancellationToken,
   }) {
     final callbacks = _CockpitSerializedCallbacks(
@@ -136,6 +143,9 @@ final class CockpitInAppCommandContext {
       routeNameSynchronizer: routeNameSynchronizer,
       platform: platform,
       transportType: transportType,
+      extensionRegistry: extensionRegistry,
+      runtimeObserver: runtimeObserver,
+      rootContextProvider: rootContextProvider,
       cancellationToken: cancellationToken,
     );
   }
@@ -163,6 +173,9 @@ final class CockpitInAppCommandContext {
     required this.routeNameSynchronizer,
     required this.platform,
     required this.transportType,
+    this.extensionRegistry,
+    this.runtimeObserver,
+    this.rootContextProvider,
     this.cancellationToken,
   });
 
@@ -188,6 +201,9 @@ final class CockpitInAppCommandContext {
   final CockpitRouteNameSynchronizer? routeNameSynchronizer;
   final String platform;
   final String transportType;
+  final CockpitExtensionRegistry? extensionRegistry;
+  final CockpitRuntimeObserver? runtimeObserver;
+  final BuildContext? Function()? rootContextProvider;
   CockpitExecutionCancellationToken? cancellationToken;
 
   CockpitSnapshot liveSnapshot() {

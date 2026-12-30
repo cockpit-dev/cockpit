@@ -1211,16 +1211,34 @@ final class CockpitSystemTestAutomationAdapter
     final maxDifferingPixelRatio =
         (command.parameters['maxDifferingPixelRatio'] as num?)?.toDouble() ??
         0.01;
+    final comparisonMode = parseCockpitVisualComparisonMode(
+      command.parameters['comparisonMode'],
+    );
+    final captureLayer = parseCockpitVisualCaptureLayer(
+      command.parameters['captureLayer'],
+    );
+    if (captureLayer == 'flutter') {
+      return _failure(
+        command,
+        stopwatch,
+        CockpitCommandError(
+          code: 'unsupportedAction',
+          message:
+              'System automation adapter cannot capture the Flutter-only layer.',
+        ),
+      );
+    }
     final stem = _artifactStem(
       command.parameters['name'] as String? ??
           command.parameters['artifactName'] as String? ??
           command.commandId,
     );
+    CockpitNativeUiSnapshot? ui;
     CockpitNativeUiResolution? cropResolution;
     CockpitVisualCrop? crop;
     final cropLocator = _locator(command);
     if (cropLocator != null) {
-      final ui = await _readSnapshot(_deadline(command));
+      ui = await _readSnapshot(_deadline(command));
       cropResolution = _resolve(ui, cropLocator);
       final resolutionError = _resolutionError(cropResolution);
       if (resolutionError != null) {
@@ -1243,6 +1261,47 @@ final class CockpitSystemTestAutomationAdapter
         bottom: (bounds.bottom - ui.viewportTop) / ui.viewportHeight,
       );
     }
+    final ignoreRegions = await resolveCockpitVisualIgnoreRegions(
+      command.parameters['ignoreRegions'],
+      resolveSelector: (selectorJson) async {
+        ui ??= await _readSnapshot(_deadline(command));
+        final locator = CockpitTestLocator.fromJson(
+          selectorJson,
+          path: r'$.ignoreRegions',
+        );
+        final resolution = _resolve(ui!, locator);
+        final resolutionError = _resolutionError(resolution);
+        if (resolutionError != null) {
+          throw FormatException(resolutionError.message);
+        }
+        final bounds = resolution.node?.bounds;
+        if (bounds == null || !bounds.hasArea) {
+          throw const FormatException(
+            'ignoreRegions selector target does not expose usable bounds.',
+          );
+        }
+        final normLeft = (bounds.left - ui!.viewportLeft) / ui!.viewportWidth;
+        final normTop = (bounds.top - ui!.viewportTop) / ui!.viewportHeight;
+        final normWidth = (bounds.right - bounds.left) / ui!.viewportWidth;
+        final normHeight = (bounds.bottom - bounds.top) / ui!.viewportHeight;
+        if (crop != null) {
+          final cropWidth = crop.right - crop.left;
+          final cropHeight = crop.bottom - crop.top;
+          return CockpitVisualIgnoreRegion.normalized(
+            x: (normLeft - crop.left) / cropWidth,
+            y: (normTop - crop.top) / cropHeight,
+            width: normWidth / cropWidth,
+            height: normHeight / cropHeight,
+          );
+        }
+        return CockpitVisualIgnoreRegion.normalized(
+          x: normLeft,
+          y: normTop,
+          width: normWidth,
+          height: normHeight,
+        );
+      },
+    );
     final captured = await _captureScreenshot(
       name: '$stem-actual',
       deadline: _deadline(command),
@@ -1256,6 +1315,8 @@ final class CockpitSystemTestAutomationAdapter
       pixelTolerance: pixelTolerance,
       maxDifferingPixelRatio: maxDifferingPixelRatio,
       crop: crop,
+      comparisonMode: comparisonMode,
+      ignoreRegions: ignoreRegions,
     );
     final baselinePath =
         'visual/$stem-baseline${p.extension(comparison.baselineSourcePath)}';
@@ -1278,6 +1339,13 @@ final class CockpitSystemTestAutomationAdapter
     };
     final snapshot = <String, Object?>{
       'adapter': 'visual',
+      'comparisonMode': comparison.comparisonMode.name,
+      'captureLayer': captureLayer,
+      'ignoredPixelCount': comparison.ignoredPixelCount,
+      if (comparison.diffRegions.isNotEmpty)
+        'diffRegions': comparison.diffRegions
+            .map((region) => region.toJson())
+            .toList(growable: false),
       'matchingPixelRatio': comparison.matchingPixelRatio,
       'differingPixelRatio': comparison.differingPixelRatio,
       'differingPixelCount': comparison.differingPixelCount,

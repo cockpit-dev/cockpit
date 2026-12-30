@@ -176,4 +176,28 @@ void main() {
       );
     },
   );
+
+  test(
+    'keeps waiting past maxRepeatingFrameWait while isBusy returns true',
+    () async {
+      final start = DateTime.utc(2026);
+      var now = start;
+
+      final settled = await waitForCockpitSchedulerQuiet(
+        deadline: start.add(const Duration(milliseconds: 600)),
+        quietWindow: const Duration(milliseconds: 48),
+        maxRepeatingFrameWait: const Duration(milliseconds: 96),
+        isBusy: () => now.difference(start) < const Duration(milliseconds: 240),
+        waitTick: (duration) async => now = now.add(duration),
+        isIdle: () => true,
+        clock: () => now,
+      );
+
+      expect(settled, isTrue);
+      expect(
+        now.difference(start),
+        greaterThanOrEqualTo(const Duration(milliseconds: 288)),
+      );
+    },
+  );
 }

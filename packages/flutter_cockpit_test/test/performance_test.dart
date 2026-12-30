@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -344,6 +345,91 @@ void main() {
         timeline: false,
       );
       expect(report.stepId, 'after-failure');
+    },
+  );
+
+  test(
+    'CockpitTestOptions gives performance windows an independent timeout',
+    () {
+      const defaults = CockpitTestOptions();
+      expect(defaults.commandTimeout, const Duration(seconds: 10));
+      expect(defaults.performanceTimeout, const Duration(minutes: 10));
+
+      const custom = CockpitTestOptions(
+        commandTimeout: Duration(milliseconds: 20),
+        performanceTimeout: Duration(seconds: 5),
+      );
+      expect(custom.commandTimeout, const Duration(milliseconds: 20));
+      expect(custom.performanceTimeout, const Duration(seconds: 5));
+    },
+  );
+
+  cockpitTestWidgets(
+    'profile uses performanceTimeout instead of commandTimeout (E-16)',
+    options: const CockpitTestOptions(
+      commandTimeout: Duration(milliseconds: 15),
+      performanceTimeout: Duration(seconds: 5),
+    ),
+    app: () => const MaterialApp(home: _ProfilePage()),
+    body: (cockpit) async {
+      final report = await cockpit.profile(
+        () => cockpit.flutter.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 60)),
+        ),
+        name: 'long-window',
+        timeline: false,
+      );
+      expect(report.stepId, 'long-window');
+    },
+  );
+
+  cockpitTestWidgets(
+    'teardown explicitly fails when archive export fails (E-16)',
+    app: () => const MaterialApp(home: _ProfilePage()),
+    body: (cockpit) async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit-perf-teardown-fail-',
+      );
+      final archiveDir = Directory('${tempDir.path}/archive');
+      final archive = await cockpit.openPerformanceArchive(
+        directory: archiveDir.path,
+        name: 'failing-export',
+        options: const CockpitPerformanceArchiveOptions(
+          flushEvery: Duration(minutes: 1),
+          pollEvery: Duration(minutes: 1),
+        ),
+      );
+      archive.addFrame(
+        const CockpitPerformanceFrame(
+          index: 0,
+          timestampUs: 0,
+          wallTimeUs: 0,
+          buildUs: 100,
+          rasterUs: 200,
+          vsyncUs: 0,
+          totalUs: 300,
+          layerCount: 0,
+          layerBytes: 0,
+          pictureCount: 0,
+          pictureBytes: 0,
+        ),
+      );
+      // Replace the archive directory with a regular file so close/rename
+      // fails deterministically instead of succeeding silently.
+      await archiveDir.delete(recursive: true);
+      await File(archiveDir.path).writeAsString('blocker');
+
+      await expectLater(
+        cockpit.closePerformanceResourcesForTesting(),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            contains('failed during teardown'),
+          ),
+        ),
+      );
+      await tempDir.delete(recursive: true);
     },
   );
 }

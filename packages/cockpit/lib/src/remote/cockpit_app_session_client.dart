@@ -213,6 +213,21 @@ final class CockpitAppSessionClient implements CockpitActiveOperationAborter {
     cancellation: cancellation,
   );
 
+  Future<CockpitStyleSnapshot> readStyle({
+    int? maxNodes,
+    CockpitLocator? selector,
+    Duration? requestTimeout,
+    Future<void>? cancellation,
+  }) => _run(
+    (effectiveCancellation) => _client.readStyle(
+      maxNodes: maxNodes,
+      selector: selector,
+      requestTimeout: requestTimeout,
+      cancellation: effectiveCancellation,
+    ),
+    cancellation: cancellation,
+  );
+
   Future<CockpitRemoteSnapshotResponse> readSnapshotDetailed({
     CockpitSnapshotOptions options = const CockpitSnapshotOptions.live(),
     bool? downloadDiagnosticsArtifacts,

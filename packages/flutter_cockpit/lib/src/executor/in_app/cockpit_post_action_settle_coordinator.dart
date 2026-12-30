@@ -51,6 +51,9 @@ final class CockpitPostActionSettleCoordinator {
     );
   }
 
+  bool _hasBusyIdleContributor() =>
+      _context.extensionRegistry?.collectBusyReasons().isNotEmpty ?? false;
+
   Future<void> bestEffortWaitForUiIdle({
     required bool includeNetworkIdle,
   }) async {
@@ -61,6 +64,7 @@ final class CockpitPostActionSettleCoordinator {
       waitForNetworkIdle: _context.waitForNetworkIdleHandler,
       ensureVisualFrame: ensureVisualFrame,
       isRouteTransitioning: _isRouteTransitioning,
+      isBusy: _hasBusyIdleContributor,
       maxRepeatingFrameWait: _repeatingFrameWait(
         multiplier: 3,
         minimum: _minPostActionRepeatingFrameWait,
@@ -92,6 +96,7 @@ final class CockpitPostActionSettleCoordinator {
       waitTick: _context.waitTickHandler,
       ensureVisualFrame: ensureVisualFrame,
       isRouteTransitioning: _isRouteTransitioning,
+      isBusy: _hasBusyIdleContributor,
       maxRepeatingFrameWait: maxRepeatingFrameWait,
       includeNetworkIdle: false,
     );

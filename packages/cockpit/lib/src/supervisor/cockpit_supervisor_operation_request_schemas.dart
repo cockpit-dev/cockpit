@@ -547,6 +547,12 @@ _applicationRequestSchemas = <String, Map<String, Object?>>{
       },
       precision: 'structural',
     ),
+  'ui.inspectStyle': _sessionRequest(
+    properties: <String, Object?>{
+      'maxNodes': _boundedInteger(1, 500),
+      'selector': _nonBlankBoundedString(4096),
+    },
+  ),
   for (final kind in <String>['logs.read', 'session.logs.read'])
     kind: _sessionRequest(
       properties: <String, Object?>{'maxLines': _boundedInteger(1, 5000)},

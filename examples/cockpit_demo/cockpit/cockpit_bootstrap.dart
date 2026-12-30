@@ -1,50 +1,62 @@
-import 'package:flutter/widgets.dart';
-import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
-
 import 'package:cockpit_demo/src/app/todo_app_service.dart';
 import 'package:cockpit_demo/src/cockpit_demo_app.dart';
+import 'package:cockpit_demo/src/data/cockpit_demo_database.dart';
 import 'package:cockpit_demo/src/model/todo_settings.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
 
 import 'cockpit_launch_environment.dart';
+import 'package:cockpit_demo_dev/cockpit_demo_extension.dart';
 
-Widget buildCockpitDemoDevelopmentApp() {
-  const acceptance = bool.fromEnvironment('COCKPIT_DEMO_ACCEPTANCE');
-  const acceptancePlatform = String.fromEnvironment(
-    'COCKPIT_DEMO_ACCEPTANCE_PLATFORM',
-  );
-  const defineFileValue = String.fromEnvironment('COCKPIT_DEMO_DEFINE_FILE');
-  const enableDebugDiagnostics = bool.fromEnvironment(
-    'FLUTTER_COCKPIT_ENABLE_DEBUG_DIAGNOSTICS',
-  );
-  const enableTapFeedback = bool.fromEnvironment(
-    'FLUTTER_COCKPIT_ENABLE_TAP_FEEDBACK',
-  );
-  const enableInteractionRecorder = bool.fromEnvironment(
-    'FLUTTER_COCKPIT_ENABLE_INTERACTION_RECORDER',
-  );
-  const enableHttpNetworkObserver = bool.fromEnvironment(
-    'FLUTTER_COCKPIT_ENABLE_HTTP_NETWORK_OBSERVER',
-    defaultValue: true,
-  );
-  const enableRuntimeObserver = bool.fromEnvironment(
-    'FLUTTER_COCKPIT_ENABLE_RUNTIME_OBSERVER',
-    defaultValue: true,
-  );
+const bool _acceptance = bool.fromEnvironment('COCKPIT_DEMO_ACCEPTANCE');
+const String _acceptancePlatform = String.fromEnvironment(
+  'COCKPIT_DEMO_ACCEPTANCE_PLATFORM',
+);
+const String _defineFileValue = String.fromEnvironment(
+  'COCKPIT_DEMO_DEFINE_FILE',
+);
+const bool _enableDebugDiagnostics = bool.fromEnvironment(
+  'FLUTTER_COCKPIT_ENABLE_DEBUG_DIAGNOSTICS',
+);
+const bool _enableTapFeedback = bool.fromEnvironment(
+  'FLUTTER_COCKPIT_ENABLE_TAP_FEEDBACK',
+);
+const bool _enableInteractionRecorder = bool.fromEnvironment(
+  'FLUTTER_COCKPIT_ENABLE_INTERACTION_RECORDER',
+);
+const bool _enableHttpNetworkObserver = bool.fromEnvironment(
+  'FLUTTER_COCKPIT_ENABLE_HTTP_NETWORK_OBSERVER',
+  defaultValue: true,
+);
+const bool _enableRuntimeObserver = bool.fromEnvironment(
+  'FLUTTER_COCKPIT_ENABLE_RUNTIME_OBSERVER',
+  defaultValue: true,
+);
+const String _liveFeedUriValue = String.fromEnvironment(
+  'COCKPIT_DEMO_LIVE_FEED_URI',
+);
 
-  TodoAppService? service;
-  final configuration = FlutterCockpitConfiguration(
+/// Builds the base 5.0 [FlutterCockpitConfig] shared by cold-start bootstrap
+/// and widget-tree mounting.
+FlutterCockpitConfig buildCockpitDemoConfig({
+  List<CockpitAppExtension> extensions = const <CockpitAppExtension>[],
+}) {
+  return FlutterCockpitConfig(
     initialRouteName: '/inbox',
-    recorder: FlutterCockpitRecorderConfig(enabled: enableInteractionRecorder),
-    httpNetworkObserver: !enableHttpNetworkObserver
+    recorder: const FlutterCockpitRecorderConfig(
+      enabled: _enableInteractionRecorder,
+    ),
+    httpNetworkObserver: !_enableHttpNetworkObserver
         ? null
         : CockpitHttpNetworkObserverConfiguration(maxRetainedEntries: 80),
-    runtimeObserverConfiguration: CockpitRuntimeObserverConfiguration(
-      enabled: enableRuntimeObserver,
+    runtimeObserverConfiguration: const CockpitRuntimeObserverConfiguration(
+      enabled: _enableRuntimeObserver,
     ),
-    diagnostics: CockpitDiagnosticsConfig(
-      enableRebuildTracking: enableDebugDiagnostics,
-      enableTapFeedback: enableTapFeedback,
+    diagnostics: const CockpitDiagnosticsConfig(
+      enableRebuildTracking: _enableDebugDiagnostics,
+      enableTapFeedback: _enableTapFeedback,
     ),
+    extensions: extensions,
     remoteSession: CockpitRemoteSessionConfiguration.resolveFromEnvironment(
       fallback: const CockpitRemoteSessionConfiguration(
         enabled: true,
@@ -53,20 +65,77 @@ Widget buildCockpitDemoDevelopmentApp() {
       ),
     ),
   );
+}
 
-  Widget child = CockpitDemoApp(
-    initialRouteName: configuration.initialRouteName,
-    navigatorObservers: <NavigatorObserver>[
-      FlutterCockpit.createNavigatorObserver(),
-    ],
-    onServiceReady: (ready) => service = ready,
+/// Initializes the cold-start bootstrap gate, L2 environment transport, and L3
+/// platform channel mocking before `runApp`.
+Future<FlutterCockpitBinding> ensureCockpitDemoInitialized() {
+  return FlutterCockpit.ensureInitialized(buildCockpitDemoConfig());
+}
+
+Widget buildCockpitDemoDevelopmentApp({
+  CockpitDemoDatabase? database,
+  GlobalKey<NavigatorState>? navigatorKey,
+}) {
+  final resolvedNavigatorKey = navigatorKey ?? GlobalKey<NavigatorState>();
+  final resolvedDatabase = database ?? CockpitDemoDatabase.local();
+  final liveFeedUri = _liveFeedUriValue.trim().isEmpty
+      ? null
+      : Uri.tryParse(_liveFeedUriValue.trim());
+
+  TodoAppService? service;
+  final envTransport = FlutterCockpit.binding.environmentWorldTransport
+    ..markLocaleBound()
+    ..markThemeModeBound();
+
+  final extension = CockpitDemoExtension(
+    serviceResolver: () => service,
+    database: resolvedDatabase,
+    navigatorKey: resolvedNavigatorKey,
+    nowProvider: envTransport.now,
+    liveFeedUri: liveFeedUri,
   );
-  if (acceptance) {
+  FlutterCockpit.registerExtension(extension, replaceExisting: true);
+
+  final config = buildCockpitDemoConfig();
+
+  Widget child = ValueListenableBuilder<CockpitEnvironmentOverride>(
+    valueListenable: FlutterCockpit.environment,
+    builder: (context, environment, _) {
+      final themeModeOverride = switch (environment.brightness) {
+        Brightness.dark => ThemeMode.dark,
+        Brightness.light => ThemeMode.light,
+        null => null,
+      };
+      return CockpitDemoApp(
+        initialRouteName: config.initialRouteName,
+        navigatorKey: resolvedNavigatorKey,
+        database: resolvedDatabase,
+        locale: environment.locale,
+        themeModeOverride: themeModeOverride,
+        nowProvider: envTransport.now,
+        liveFeedUri: liveFeedUri,
+        navigatorObservers: <NavigatorObserver>[
+          FlutterCockpit.createNavigatorObserver(),
+        ],
+        onServiceReady: (ready) {
+          service = ready;
+          extension.bindRuntime(
+            service: ready,
+            database: resolvedDatabase,
+            navigatorKey: resolvedNavigatorKey,
+          );
+        },
+      );
+    },
+  );
+
+  if (_acceptance) {
     final exposesRuntimeEnvironment = const <String>{
       'linux',
       'macos',
       'windows',
-    }.contains(acceptancePlatform);
+    }.contains(_acceptancePlatform);
     final environmentPlatform = exposesRuntimeEnvironment
         ? cockpitLaunchEnvironment('COCKPIT_ACCEPTANCE_PLATFORM')
         : null;
@@ -75,8 +144,8 @@ Widget buildCockpitDemoDevelopmentApp() {
         : null;
     final launchConfigurationLabel = <String>[
       'Cockpit launch configuration',
-      'platform=$acceptancePlatform',
-      'defineFile=$defineFileValue',
+      'platform=$_acceptancePlatform',
+      'defineFile=$_defineFileValue',
       if (environmentPlatform != null)
         'environmentPlatform=$environmentPlatform',
       if (environmentInvocation != null)
@@ -90,16 +159,17 @@ Widget buildCockpitDemoDevelopmentApp() {
       child: child,
     );
   }
+
   return FlutterCockpitApp(
-    config: FlutterCockpitConfig.fromRuntimeConfiguration(configuration),
+    config: config,
     appStateProvider: (context) => cockpitDemoAppState(
       service: service,
-      acceptance: acceptance,
-      acceptancePlatform: acceptancePlatform,
-      defineFile: defineFileValue,
-      httpNetworkObserverEnabled: enableHttpNetworkObserver,
-      runtimeObserverEnabled: enableRuntimeObserver,
-      interactionRecorderEnabled: enableInteractionRecorder,
+      acceptance: _acceptance,
+      acceptancePlatform: _acceptancePlatform,
+      defineFile: _defineFileValue,
+      httpNetworkObserverEnabled: _enableHttpNetworkObserver,
+      runtimeObserverEnabled: _enableRuntimeObserver,
+      interactionRecorderEnabled: _enableInteractionRecorder,
       bindingRecorderEnabled:
           FlutterCockpit.binding.configuration.recorder.enabled,
     ),
@@ -108,10 +178,8 @@ Widget buildCockpitDemoDevelopmentApp() {
   );
 }
 
-/// App-registered quick operations surfaced through Cockpit's `appAction`
-/// command. Each handler validates its arguments, persists the setting, and
-/// answers with the values now in effect; invalid input throws so the
-/// executor reports `appActionFailed` with the message.
+/// Legacy 4.x app-registered quick operations retained so existing tests and
+/// callers continue working unchanged alongside [CockpitDemoExtension].
 Map<String, CockpitAppAction> cockpitDemoAppActions(
   TodoAppService? Function() serviceResolver,
 ) {
@@ -156,7 +224,9 @@ Map<String, CockpitAppAction> cockpitDemoAppActions(
       final settings = _requireSettings(serviceResolver, 'setCompactMode');
       final enabled = arguments['enabled'];
       if (enabled is! bool) {
-        throw const FormatException(
+        throw ArgumentError.value(
+          enabled,
+          'enabled',
           'setCompactMode requires a boolean "enabled" argument.',
         );
       }
@@ -203,23 +273,24 @@ T _enumArgument<T extends Enum>(
 ) {
   final value = arguments[name];
   if (value is! String) {
-    throw FormatException(
+    throw ArgumentError.value(
+      value,
+      name,
       'Expected a "$name" string argument; got ${value.runtimeType}.',
     );
   }
   for (final candidate in values) {
     if (candidate.name == value) return candidate;
   }
-  throw FormatException(
+  throw ArgumentError.value(
+    value,
+    name,
     '"$name" must be one of ${values.map((value) => value.name).join(', ')}; '
     'got "$value".',
   );
 }
 
-/// The app-authored state surfaced through Cockpit's `describeApp` command:
-/// launch configuration plus the live todo service summary. Values under
-/// sensitive-looking keys would be masked before leaving the app process, so
-/// only non-secret facts belong here.
+/// Legacy 4.x app state snapshot surfaced through `describeApp`.
 Map<String, Object?> cockpitDemoAppState({
   required TodoAppService? service,
   required bool acceptance,

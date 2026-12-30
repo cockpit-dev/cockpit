@@ -207,7 +207,8 @@ import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
 ///
 /// Replace [_CockpitEntryPlaceholder] with your production app root widget so
 /// production `lib/` remains untouched.
-void main() {
+Future<void> main() async {
+  CockpitWidgetsFlutterBinding.ensureInitialized();
   final configuration = FlutterCockpitConfiguration(
     remoteSession: CockpitRemoteSessionConfiguration.resolveFromEnvironment(
       fallback: const CockpitRemoteSessionConfiguration(
@@ -218,7 +219,7 @@ void main() {
     ),
   );
   final config = FlutterCockpitConfig.fromRuntimeConfiguration(configuration);
-  FlutterCockpit.ensureInitialized(config);
+  await FlutterCockpit.ensureInitialized(config);
   runApp(
     FlutterCockpitApp(
       config: config,

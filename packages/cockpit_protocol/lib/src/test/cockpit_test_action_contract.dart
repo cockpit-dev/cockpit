@@ -36,8 +36,14 @@ enum CockpitTestActionKind {
   waitFor,
   assertVisible,
   assertText,
+  assertStyle,
+  assertNoRuntimeErrors,
   assertScreenshot,
   assertWorldHits,
+  navigate,
+  openDeepLink,
+  simulateLifecycle,
+  setClipboard,
   travel,
   system,
   captureScreenshot,
@@ -95,7 +101,20 @@ enum CockpitTestActionField {
   ruleId('ruleId', CockpitTestValueType.string),
   minHits('minHits', CockpitTestValueType.integer),
   maxHits('maxHits', CockpitTestValueType.integer),
-  assertNoUnmatched('assertNoUnmatched', CockpitTestValueType.boolean);
+  assertNoUnmatched('assertNoUnmatched', CockpitTestValueType.boolean),
+  style('style', CockpitTestValueType.json),
+  includeWarnings('includeWarnings', CockpitTestValueType.boolean),
+  ignoreErrorPatterns('ignoreErrorPatterns', CockpitTestValueType.json),
+  path('path', CockpitTestValueType.string),
+  query('query', CockpitTestValueType.json),
+  params('params', CockpitTestValueType.json),
+  navigationMode('mode', CockpitTestValueType.string),
+  url('url', CockpitTestValueType.string),
+  lifecycleState('state', CockpitTestValueType.string),
+  ignoreRegions('ignoreRegions', CockpitTestValueType.json),
+  comparisonMode('comparisonMode', CockpitTestValueType.string),
+  captureLayer('captureLayer', CockpitTestValueType.string),
+  namespaces('namespaces', CockpitTestValueType.json);
 
   /// Creates a CockpitTestActionField.
   const CockpitTestActionField(this.wireName, this.valueType);
@@ -419,6 +438,20 @@ cockpitTestActionSpecs = <CockpitTestActionKind, CockpitTestActionSpec>{
     requiredFields: <CockpitTestActionField>{CockpitTestActionField.text},
     settlement: CockpitTestSettlement.none,
   ),
+  CockpitTestActionKind.assertStyle: CockpitTestActionSpec(
+    locator: CockpitTestLocatorRequirement.required,
+    allowedFields: <CockpitTestActionField>{CockpitTestActionField.style},
+    requiredFields: <CockpitTestActionField>{CockpitTestActionField.style},
+    settlement: CockpitTestSettlement.none,
+  ),
+  CockpitTestActionKind.assertNoRuntimeErrors: CockpitTestActionSpec(
+    locator: CockpitTestLocatorRequirement.forbidden,
+    allowedFields: <CockpitTestActionField>{
+      CockpitTestActionField.includeWarnings,
+      CockpitTestActionField.ignoreErrorPatterns,
+    },
+    settlement: CockpitTestSettlement.none,
+  ),
   CockpitTestActionKind.assertScreenshot: CockpitTestActionSpec(
     locator: CockpitTestLocatorRequirement.optional,
     allowedFields: <CockpitTestActionField>{
@@ -427,6 +460,9 @@ cockpitTestActionSpecs = <CockpitTestActionKind, CockpitTestActionSpec>{
       CockpitTestActionField.maxDifferingPixelRatio,
       CockpitTestActionField.artifactName,
       CockpitTestActionField.captureOptions,
+      CockpitTestActionField.ignoreRegions,
+      CockpitTestActionField.comparisonMode,
+      CockpitTestActionField.captureLayer,
     },
     requiredFields: <CockpitTestActionField>{CockpitTestActionField.baseline},
     settlement: CockpitTestSettlement.none,
@@ -439,6 +475,40 @@ cockpitTestActionSpecs = <CockpitTestActionKind, CockpitTestActionSpec>{
       CockpitTestActionField.maxHits,
       CockpitTestActionField.assertNoUnmatched,
     },
+    settlement: CockpitTestSettlement.none,
+  ),
+  CockpitTestActionKind.navigate: CockpitTestActionSpec(
+    locator: CockpitTestLocatorRequirement.forbidden,
+    allowedFields: <CockpitTestActionField>{
+      CockpitTestActionField.path,
+      CockpitTestActionField.query,
+      CockpitTestActionField.params,
+      CockpitTestActionField.navigationMode,
+    },
+    requiredFields: <CockpitTestActionField>{CockpitTestActionField.path},
+    settlement: CockpitTestSettlement.uiIdle,
+  ),
+  CockpitTestActionKind.openDeepLink: CockpitTestActionSpec(
+    locator: CockpitTestLocatorRequirement.forbidden,
+    allowedFields: <CockpitTestActionField>{CockpitTestActionField.url},
+    requiredFields: <CockpitTestActionField>{CockpitTestActionField.url},
+    settlement: CockpitTestSettlement.uiIdle,
+  ),
+  CockpitTestActionKind.simulateLifecycle: CockpitTestActionSpec(
+    locator: CockpitTestLocatorRequirement.forbidden,
+    allowedFields: <CockpitTestActionField>{
+      CockpitTestActionField.lifecycleState,
+    },
+    requiredFields: <CockpitTestActionField>{
+      CockpitTestActionField.lifecycleState,
+    },
+    settlement: CockpitTestSettlement.uiIdle,
+  ),
+  CockpitTestActionKind.setClipboard: CockpitTestActionSpec(
+    locator: CockpitTestLocatorRequirement.forbidden,
+    allowedFields: <CockpitTestActionField>{CockpitTestActionField.text},
+    requiredFields: <CockpitTestActionField>{CockpitTestActionField.text},
+    secretFields: <CockpitTestActionField>{CockpitTestActionField.text},
     settlement: CockpitTestSettlement.none,
   ),
   CockpitTestActionKind.travel: CockpitTestActionSpec(
@@ -479,7 +549,7 @@ cockpitTestActionSpecs = <CockpitTestActionKind, CockpitTestActionSpec>{
   ),
   CockpitTestActionKind.describeApp: CockpitTestActionSpec(
     locator: CockpitTestLocatorRequirement.forbidden,
-    allowedFields: <CockpitTestActionField>{},
+    allowedFields: <CockpitTestActionField>{CockpitTestActionField.namespaces},
     settlement: CockpitTestSettlement.none,
   ),
   CockpitTestActionKind.appAction: CockpitTestActionSpec(

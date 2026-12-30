@@ -488,7 +488,8 @@ h1,h2,h3,p,dd,td,code,a,strong,time,.tag,.case-meta span{overflow-wrap:anywhere}
 @media(max-width:1100px){.workspace{grid-template-columns:minmax(0,1fr);gap:20px;padding-top:0}.lens-bar{position:sticky;top:0;z-index:20;margin-left:-28px;margin-right:-28px;padding:8px 28px;border-bottom:1px solid var(--line);background:rgba(243,245,245,.97);backdrop-filter:blur(10px)}.nav-kicker,.integrity{display:none}.lens-tabs{flex-direction:row;overflow:auto}.lens-tab{width:auto;min-height:44px;white-space:nowrap}.metrics{grid-template-columns:repeat(3,minmax(110px,1fr))}.report-main{padding-top:4px}}
 @media(max-width:760px){.shell{padding-left:16px;padding-right:16px}.header-inner{padding-top:16px;padding-bottom:17px}.title-row{grid-template-columns:1fr;margin-top:14px}.decision{min-width:0}.metrics{grid-template-columns:repeat(2,minmax(100px,1fr))}.workspace{padding-bottom:24px}.lens-bar{margin-left:-16px;margin-right:-16px;padding-left:16px;padding-right:16px}.section-head{display:block}.section-head>.subtle{display:block;margin-top:4px}.summary-band{grid-template-columns:1fr}.summary-verdict{border-right:0;border-bottom:1px solid var(--line)}.count-grid{grid-template-columns:repeat(2,minmax(90px,1fr))}.count-item:nth-child(2n){border-right:0}.count-item:nth-child(odd){border-right:1px solid var(--line)}.count-item:nth-last-child(-n+4){border-bottom:1px solid var(--line)}.count-item:nth-last-child(-n+2){border-bottom:0}.filter-bar{align-items:stretch;flex-direction:column}.field-search{min-width:0}.filter-count{margin-left:0;padding:0}input[type="search"],select,.quiet-button{min-height:44px}.button-group{flex-wrap:wrap}.case-row-head{display:block}.case-row-head>div:last-child{margin-top:7px}.gallery{grid-template-columns:1fr}.execution>summary{grid-template-columns:auto 1fr}.execution>summary>*:last-child{grid-column:2}.step{display:block}.step>*{display:block;margin-bottom:6px}.table-wrap{margin-right:-16px;border-right:0;border-radius:6px 0 0 6px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
-@media print{body{background:#fff}.report-header{border-bottom:2px solid #000}.workspace{display:block;padding:12px 0}.lens-bar,.filter-bar,.button-group{display:none!important}.js .lens{display:block!important;break-before:page}.shell{width:100%;padding-left:0;padding-right:0}.table-wrap{overflow:visible;box-shadow:none}.execution{break-inside:avoid;box-shadow:none}.gallery{grid-template-columns:repeat(2,1fr)}.report-footer{margin-top:24px}}
+@media print{body{background:#fff}.report-header{border-bottom:2px solid #000}.workspace{display:block;padding:12px 0}.lens-bar,.filter-bar,.button-group,.vdiff-controls{display:none!important}.js .lens{display:block!important;break-before:page}.shell{width:100%;padding-left:0;padding-right:0}.table-wrap{overflow:visible;box-shadow:none}.execution{break-inside:avoid;box-shadow:none}.gallery{grid-template-columns:repeat(2,1fr)}.report-footer{margin-top:24px}}
+.vdiff-list{display:grid;gap:14px;margin-top:12px}.vdiff{--split:50%;--opacity:0.5;border:1px solid #cbd4d2;border-radius:6px;background:var(--surface);overflow:hidden}.vdiff-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-bottom:1px solid var(--line);background:#f4f7f6}.vdiff-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;min-width:0}.vdiff-title strong{font-size:13px}.vdiff-meta{color:var(--muted);font-size:11px}.vdiff-controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.vdiff-tabs{display:inline-flex;flex-wrap:wrap;gap:2px;padding:2px;border:1px solid var(--line);border-radius:5px;background:#e6ecea}.vdiff-btn{min-height:28px;padding:4px 9px;border:0;border-radius:4px;background:transparent;color:var(--ink-soft);font-size:11px;font-weight:650;cursor:pointer}.vdiff-btn:hover{background:#dce5e2}.vdiff-btn[aria-pressed="true"]{background:#1f292b;color:#fff}.vdiff-slider-bar{display:none;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line);background:#fbfcfc;font-size:11px;color:var(--muted)}.vdiff-slider-bar input[type="range"]{flex:1;min-width:120px;accent-color:var(--accent)}.vdiff-slider-bar output{min-width:40px;text-align:right;color:var(--ink);font-weight:650}.vdiff[data-mode="curtain"] [data-vdiff-bar="curtain"],.vdiff[data-mode="onion"] [data-vdiff-bar="onion"]{display:flex}.vdiff-stage{padding:12px;background:#11191b}.vdiff-pane{display:none}.vdiff[data-mode="side-by-side"] .vdiff-pane-side{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.vdiff-side-card{margin:0}.vdiff-side-card figcaption{margin-top:5px;color:#c4cfcc;font-size:11px}.vdiff-side-card img{display:block;width:100%;height:auto;max-height:460px;object-fit:contain;background:#0b1012;border-radius:4px}.vdiff[data-mode="curtain"] .vdiff-pane-curtain,.vdiff[data-mode="onion"] .vdiff-pane-onion{display:grid;place-items:center}.vdiff-stack{position:relative;display:inline-block;max-width:100%;line-height:0;user-select:none}.vdiff-stack img{display:block;max-width:100%;max-height:480px;width:auto;height:auto}.vdiff-stack .vdiff-actual{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}.vdiff-stack-curtain{cursor:ew-resize}.vdiff-stack-curtain .vdiff-actual{clip-path:inset(0 calc(100% - var(--split)) 0 0)}.vdiff-divider{position:absolute;top:0;bottom:0;left:var(--split);width:2px;margin-left:-1px;background:#16a47d;box-shadow:0 0 0 1px rgba(0,0,0,.45);pointer-events:none}.vdiff-stack-onion .vdiff-actual{opacity:var(--opacity)}.vdiff[data-mode="heatmap"] .vdiff-pane-heatmap{display:grid;place-items:center}.vdiff-heatmap-wrap{position:relative;display:inline-block;max-width:100%;line-height:0}.vdiff-heatmap-wrap img{display:block;max-width:100%;max-height:480px;width:auto;height:auto}.vdiff-blend-actual{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;mix-blend-mode:difference}.vdiff-overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.vdiff-region{fill:rgba(255,64,64,.16);stroke:#ff4d4f;stroke-width:2;vector-effect:non-scaling-stroke;pointer-events:auto;cursor:help}.vdiff-region:hover{fill:rgba(255,64,64,.34);stroke:#ffd078}.vdiff-foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:8px 12px;border-top:1px solid var(--line);font-size:11px;color:var(--muted)}.vdiff-regions-list{display:flex;flex-wrap:wrap;gap:6px;padding:0 12px 10px}.vdiff-chip{padding:2px 7px;border:1px solid #ebaaa5;border-radius:999px;background:var(--fail-soft);color:var(--fail);font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}@media(max-width:760px){.vdiff[data-mode="side-by-side"] .vdiff-pane-side{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -519,6 +520,7 @@ tabs.forEach(function(tab,index){tab.addEventListener('click',function(){show(ta
 document.querySelectorAll('[data-filter-root]').forEach(function(root){var input=root.querySelector('[data-filter-input]'),select=root.querySelector('[data-filter-status]'),items=[].slice.call(root.querySelectorAll('[data-filter-item]')),count=root.querySelector('[data-filter-count]'),empty=root.querySelector('[data-filter-empty]');function apply(){var query=(input.value||'').trim().toLowerCase(),status=select.value,visible=0;items.forEach(function(item){var matchText=!query||(item.dataset.search||'').toLowerCase().indexOf(query)>=0,matchStatus=!status||item.dataset.status===status,showItem=matchText&&matchStatus;item.hidden=!showItem;if(showItem){visible++}});count.textContent=visible+' of '+items.length;empty.style.display=visible?'none':'block'}input.addEventListener('input',apply);select.addEventListener('change',apply);apply()});
 document.querySelectorAll('[data-details-action]').forEach(function(button){button.addEventListener('click',function(){var panel=document.getElementById(button.dataset.detailsTarget),open=button.dataset.detailsAction==='open';panel.querySelectorAll('details.execution:not([hidden])').forEach(function(item){item.open=open})})});
 document.querySelectorAll('time[datetime]').forEach(function(node){var value=new Date(node.getAttribute('datetime'));if(!isNaN(value.getTime())){node.textContent=value.toLocaleString()}});
+document.querySelectorAll('[data-vdiff]').forEach(function(root){var buttons=[].slice.call(root.querySelectorAll('[data-vdiff-mode]'));function setMode(mode){root.dataset.mode=mode;buttons.forEach(function(btn){btn.setAttribute('aria-pressed',String(btn.dataset.vdiffMode===mode))})}buttons.forEach(function(btn){btn.addEventListener('click',function(){setMode(btn.dataset.vdiffMode)})});var splitInput=root.querySelector('[data-vdiff-split]'),splitOut=root.querySelector('[data-vdiff-split-out]'),curtain=root.querySelector('.vdiff-stack-curtain');function setSplit(v){var n=Math.max(0,Math.min(100,Number(v)||0));root.style.setProperty('--split',n+'%');if(splitInput){splitInput.value=String(n)}if(splitOut){splitOut.textContent=Math.round(n)+'%'}}if(splitInput){splitInput.addEventListener('input',function(){setSplit(splitInput.value)})}if(curtain){var dragging=false;function updateFromEvent(ev){var rect=curtain.getBoundingClientRect();if(rect.width>0){setSplit(((ev.clientX-rect.left)/rect.width)*100)}}curtain.addEventListener('pointerdown',function(ev){dragging=true;if(curtain.setPointerCapture){curtain.setPointerCapture(ev.pointerId)}updateFromEvent(ev)});curtain.addEventListener('pointermove',function(ev){if(dragging){updateFromEvent(ev)}});curtain.addEventListener('pointerup',function(){dragging=false});curtain.addEventListener('pointercancel',function(){dragging=false})}var opacityInput=root.querySelector('[data-vdiff-opacity]'),opacityOut=root.querySelector('[data-vdiff-opacity-out]');function setOpacity(v){var n=Math.max(0,Math.min(100,Number(v)||0));root.style.setProperty('--opacity',String(n/100));if(opacityOut){opacityOut.textContent=Math.round(n)+'%'}}if(opacityInput){opacityInput.addEventListener('input',function(){setOpacity(opacityInput.value)})}var svg=root.querySelector('.vdiff-overlay'),himg=root.querySelector('.vdiff-heatmap-img');if(svg&&himg&&!svg.getAttribute('viewBox')){function syncBox(){if(himg.naturalWidth>0&&himg.naturalHeight>0){svg.setAttribute('viewBox','0 0 '+himg.naturalWidth+' '+himg.naturalHeight)}}if(himg.complete){syncBox()}else{himg.addEventListener('load',syncBox)}}});
 if(compact.addEventListener){compact.addEventListener('change',orientation)}orientation();window.addEventListener('hashchange',revealHash);revealHash();
 })();</script>
 </body>
@@ -702,10 +704,14 @@ String _evidence(CockpitTestReportBundle bundle) {
             '<tr><td><a href="${_attribute(artifact.relativePath)}"><strong>${_html(_humanize(artifact.kind))}</strong></a><span class="identity">${_html(artifact.relativePath)}</span></td><td>${_html(artifact.mediaType)}</td><td>${_html(_bytes(artifact.sizeBytes))}</td><td><code>${_html(artifact.attemptId)}</code>${artifact.stepExecutionId == null ? '' : '<span class="identity">${_html(artifact.stepExecutionId!)}</span>'}</td><td><time datetime="${_attribute(artifact.createdAt.toIso8601String())}">${_html(artifact.createdAt.toIso8601String())}</time></td><td><code>${_html(artifact.sha256)}</code></td></tr>',
       )
       .join();
+  final diffSets = _collectBundleVisualDiffSets(bundle);
+  final diffMarkup = diffSets.isEmpty
+      ? ''
+      : '<section class="section"><div class="section-head"><div><h2>Visual diff comparisons</h2><p>Interactive offline baseline inspection with side-by-side, curtain slider, onion-skin overlay, and diff heatmap.</p></div><span class="subtle">${diffSets.length} comparison${diffSets.length == 1 ? '' : 's'}</span></div><div class="vdiff-list">${diffSets.map(_renderVisualDiff).join()}</div></section>';
   final gallery = visual.isEmpty
       ? '<div class="empty-filter" style="display:block">No image or video evidence was published.</div>'
       : '${_filterBar('evidence', total: visual.length, statuses: const <(String, String)>[('image', 'Images'), ('video', 'Videos')])}${_gallery(visual, filterable: true)}<div class="empty-filter" data-filter-empty>No visual evidence matches this filter.</div>';
-  return '''<section class="section" data-filter-root><div class="section-head"><div><h2>Visual evidence</h2><p>Original dimensions are preserved; open any item for the source file.</p></div><span class="subtle">${visual.length} visual · ${artifacts.length} total</span></div>$gallery</section><section class="section"><div class="section-head"><div><h2>Artifact index</h2><p>Ownership, media type, size, timestamp, and integrity digest.</p></div></div><div class="table-wrap"><table><thead><tr><th>Artifact</th><th>Media type</th><th>Size</th><th>Owner</th><th>Created</th><th>SHA-256</th></tr></thead><tbody>$rows</tbody></table></div></section>''';
+  return '''$diffMarkup<section class="section" data-filter-root><div class="section-head"><div><h2>Visual evidence</h2><p>Original dimensions are preserved; open any item for the source file.</p></div><span class="subtle">${visual.length} visual · ${artifacts.length} total</span></div>$gallery</section><section class="section"><div class="section-head"><div><h2>Artifact index</h2><p>Ownership, media type, size, timestamp, and integrity digest.</p></div></div><div class="table-wrap"><table><thead><tr><th>Artifact</th><th>Media type</th><th>Size</th><th>Owner</th><th>Created</th><th>SHA-256</th></tr></thead><tbody>$rows</tbody></table></div></section>''';
 }
 
 String _filterBar(
@@ -859,8 +865,12 @@ String _steps(
       diagnostic ? 'diagnostic-step' : 'execution-step',
       '${execution.result.context.attemptId}:${step.executionId}',
     );
+    final stepDiffs = _extractVisualDiffSets(evidence, step: step);
+    final stepDiffMarkup = stepDiffs.isEmpty
+        ? ''
+        : '<div class="vdiff-list">${stepDiffs.map(_renderVisualDiff).join()}</div>';
     content.write(
-      '''<div class="step" id="$stepAnchor"><div><strong>${_html(step.description ?? step.stepId)}</strong>${step.description == null ? '' : '<span class="subtle">${_html(step.stepId)}</span>'}<span class="identity">${_html(identity)}</span></div><div>${_status(step.status.name)}</div><div>${_html(_duration(step.durationMs))}</div><div><span class="subtle">${_html(context)}</span><span class="identity"><time datetime="${_attribute(step.startedAt.toUtc().toIso8601String())}">${_html(step.startedAt.toUtc().toIso8601String())}</time></span>${step.error == null ? '' : '<div class="step-error"><code>${_html(_humanize(step.error!.code.name))}</code> ${_html(step.error!.message)}</div>'}${_artifactLinks(evidence)}</div></div>''',
+      '''<div class="step" id="$stepAnchor"><div><strong>${_html(step.description ?? step.stepId)}</strong>${step.description == null ? '' : '<span class="subtle">${_html(step.stepId)}</span>'}<span class="identity">${_html(identity)}</span></div><div>${_status(step.status.name)}</div><div>${_html(_duration(step.durationMs))}</div><div><span class="subtle">${_html(context)}</span><span class="identity"><time datetime="${_attribute(step.startedAt.toUtc().toIso8601String())}">${_html(step.startedAt.toUtc().toIso8601String())}</time></span>${step.error == null ? '' : '<div class="step-error"><code>${_html(_humanize(step.error!.code.name))}</code> ${_html(step.error!.message)}</div>'}${_artifactLinks(evidence)}$stepDiffMarkup</div></div>''',
     );
   }
   content.write('</div>');
@@ -870,6 +880,295 @@ String _steps(
 String _artifactLinks(List<CockpitTestReportArtifact> artifacts) {
   if (artifacts.isEmpty) return '';
   return '<div class="artifact-links">${artifacts.map((artifact) => '<a href="${_attribute(artifact.relativePath)}">${_html(_humanize(artifact.kind))} (${_html(_bytes(artifact.sizeBytes))})</a>').join()}</div>';
+}
+
+final RegExp _visualSuffixPattern = RegExp(
+  r'^(.*)-(baseline|actual|diff)\.[^./\\]+$',
+  caseSensitive: false,
+);
+
+final class _VisualDiffRegionView {
+  const _VisualDiffRegionView({
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.ratio,
+  });
+
+  final num x;
+  final num y;
+  final num width;
+  final num height;
+  final double? ratio;
+
+  String get tooltip {
+    final ratioText = ratio == null
+        ? ''
+        : ', ratio=${(ratio! * 100).toStringAsFixed(2)}%';
+    return 'x=$x, y=$y, w=$width, h=$height$ratioText';
+  }
+}
+
+final class _VisualDiffSet {
+  const _VisualDiffSet({
+    required this.label,
+    required this.baseline,
+    required this.actual,
+    this.diff,
+    this.actualWidth,
+    this.actualHeight,
+    this.differingPixelRatio,
+    this.comparisonMode,
+    this.regions = const <_VisualDiffRegionView>[],
+  });
+
+  final String label;
+  final CockpitTestReportArtifact baseline;
+  final CockpitTestReportArtifact actual;
+  final CockpitTestReportArtifact? diff;
+  final int? actualWidth;
+  final int? actualHeight;
+  final double? differingPixelRatio;
+  final String? comparisonMode;
+  final List<_VisualDiffRegionView> regions;
+}
+
+List<_VisualDiffSet> _collectBundleVisualDiffSets(
+  CockpitTestReportBundle bundle,
+) {
+  final sets = <_VisualDiffSet>[];
+  for (final execution in bundle.executions) {
+    final claimed = <String>{};
+    for (final step in execution.result.steps) {
+      final stepArtifacts = <CockpitTestReportArtifact>[
+        for (final evidenceId in step.evidence)
+          ?_artifactByEvidenceId(execution.artifacts, evidenceId),
+      ];
+      final stepSets = _extractVisualDiffSets(stepArtifacts, step: step);
+      for (final item in stepSets) {
+        claimed.add(item.baseline.relativePath);
+        claimed.add(item.actual.relativePath);
+        if (item.diff != null) claimed.add(item.diff!.relativePath);
+        sets.add(item);
+      }
+    }
+    final remaining = execution.artifacts
+        .where((artifact) => !claimed.contains(artifact.relativePath))
+        .toList(growable: false);
+    sets.addAll(_extractVisualDiffSets(remaining));
+  }
+  return sets;
+}
+
+List<_VisualDiffSet> _extractVisualDiffSets(
+  List<CockpitTestReportArtifact> artifacts, {
+  CockpitTestStepResult? step,
+}) {
+  final groups =
+      <
+        String,
+        ({
+          CockpitTestReportArtifact? baseline,
+          CockpitTestReportArtifact? actual,
+          CockpitTestReportArtifact? diff,
+        })
+      >{};
+  for (final artifact in artifacts) {
+    if (!artifact.mediaType.startsWith('image/')) continue;
+    final parsed = _classifyVisualArtifact(artifact);
+    if (parsed == null) continue;
+    final key = '${artifact.attemptId}:${parsed.stem}';
+    final current = groups[key] ?? (baseline: null, actual: null, diff: null);
+    groups[key] = switch (parsed.role) {
+      'baseline' => (
+        baseline: artifact,
+        actual: current.actual,
+        diff: current.diff,
+      ),
+      'actual' => (
+        baseline: current.baseline,
+        actual: artifact,
+        diff: current.diff,
+      ),
+      'diff' => (
+        baseline: current.baseline,
+        actual: current.actual,
+        diff: artifact,
+      ),
+      _ => current,
+    };
+  }
+  final details = step?.error?.details;
+  final actualSize = details?['actualSize'];
+  final actualWidth = actualSize is Map<Object?, Object?>
+      ? _asPositiveInt(actualSize['width'])
+      : null;
+  final actualHeight = actualSize is Map<Object?, Object?>
+      ? _asPositiveInt(actualSize['height'])
+      : null;
+  final differingPixelRatio = details?['differingPixelRatio'] is num
+      ? (details!['differingPixelRatio']! as num).toDouble()
+      : null;
+  final comparisonMode = details?['comparisonMode'] is String
+      ? details!['comparisonMode']! as String
+      : null;
+  final regions = _readDiffRegions(details?['diffRegions']);
+
+  final result = <_VisualDiffSet>[];
+  for (final entry in groups.entries) {
+    final group = entry.value;
+    if (group.baseline == null || group.actual == null) continue;
+    final stem = entry.key.substring(entry.key.indexOf(':') + 1);
+    final label = stem.contains('/') ? stem.split('/').last : stem;
+    result.add(
+      _VisualDiffSet(
+        label: step?.description ?? step?.stepId ?? label,
+        baseline: group.baseline!,
+        actual: group.actual!,
+        diff: group.diff,
+        actualWidth: actualWidth,
+        actualHeight: actualHeight,
+        differingPixelRatio: differingPixelRatio,
+        comparisonMode: comparisonMode,
+        regions: regions,
+      ),
+    );
+  }
+  return result;
+}
+
+({String stem, String role})? _classifyVisualArtifact(
+  CockpitTestReportArtifact artifact,
+) {
+  final kindRole = switch (artifact.kind) {
+    'screenshotBaseline' => 'baseline',
+    'screenshotActual' => 'actual',
+    'screenshotDiff' => 'diff',
+    _ => null,
+  };
+  final match = _visualSuffixPattern.firstMatch(artifact.relativePath);
+  if (match != null) {
+    return (
+      stem: match.group(1)!,
+      role: kindRole ?? match.group(2)!.toLowerCase(),
+    );
+  }
+  if (kindRole != null) {
+    final slash = artifact.relativePath.lastIndexOf('/');
+    final dir = slash < 0 ? '' : artifact.relativePath.substring(0, slash + 1);
+    return (
+      stem: '$dir${artifact.stepExecutionId ?? artifact.attemptId}',
+      role: kindRole,
+    );
+  }
+  return null;
+}
+
+List<_VisualDiffRegionView> _readDiffRegions(Object? raw) {
+  if (raw is! List<Object?>) return const <_VisualDiffRegionView>[];
+  final regions = <_VisualDiffRegionView>[];
+  for (final item in raw) {
+    if (item is! Map<Object?, Object?>) continue;
+    final x = item['x'];
+    final y = item['y'];
+    final w = item['width'] ?? item['w'];
+    final h = item['height'] ?? item['h'];
+    if (x is! num || y is! num || w is! num || h is! num) continue;
+    if (w <= 0 || h <= 0) continue;
+    final ratio = item['ratio'];
+    regions.add(
+      _VisualDiffRegionView(
+        x: x,
+        y: y,
+        width: w,
+        height: h,
+        ratio: ratio is num ? ratio.toDouble() : null,
+      ),
+    );
+  }
+  return regions;
+}
+
+int? _asPositiveInt(Object? value) {
+  if (value is int && value > 0) return value;
+  if (value is num && value > 0) return value.round();
+  return null;
+}
+
+String _renderVisualDiff(_VisualDiffSet set) {
+  final baselineSrc = _attribute(set.baseline.relativePath);
+  final actualSrc = _attribute(set.actual.relativePath);
+  final diffSrc = set.diff == null ? null : _attribute(set.diff!.relativePath);
+  final metaParts = <String>[
+    if (set.comparisonMode != null) 'mode=${set.comparisonMode}',
+    if (set.differingPixelRatio != null)
+      'diff=${(set.differingPixelRatio! * 100).toStringAsFixed(2)}%',
+    if (set.actualWidth != null && set.actualHeight != null)
+      '${set.actualWidth}×${set.actualHeight}',
+    if (set.regions.isNotEmpty)
+      '${set.regions.length} diff region${set.regions.length == 1 ? '' : 's'}',
+  ];
+  final viewBoxAttr = set.actualWidth != null && set.actualHeight != null
+      ? ' viewBox="0 0 ${set.actualWidth} ${set.actualHeight}"'
+      : '';
+  final regionRects = set.regions
+      .map(
+        (region) =>
+            '<rect class="vdiff-region" x="${_attribute(region.x)}" '
+            'y="${_attribute(region.y)}" width="${_attribute(region.width)}" '
+            'height="${_attribute(region.height)}">'
+            '<title>${_html(region.tooltip)}</title></rect>',
+      )
+      .join();
+  final overlaySvg = set.regions.isEmpty
+      ? ''
+      : '<svg class="vdiff-overlay"$viewBoxAttr preserveAspectRatio="xMidYMid meet" role="img" aria-label="Diff region bounding boxes">$regionRects</svg>';
+  final heatmapMedia = diffSrc != null
+      ? '<img class="vdiff-heatmap-img" loading="lazy" src="$diffSrc" alt="${_attribute('${set.label} diff heatmap')}">'
+      : '<img class="vdiff-heatmap-img" loading="lazy" src="$baselineSrc" alt="${_attribute('${set.label} baseline')}">'
+            '<img class="vdiff-blend-actual" loading="lazy" src="$actualSrc" alt="${_attribute('${set.label} actual difference')}">';
+  final regionChips = set.regions.isEmpty
+      ? ''
+      : '<div class="vdiff-regions-list">${set.regions.map((region) => '<span class="vdiff-chip" title="${_attribute(region.tooltip)}">${_html(region.tooltip)}</span>').join()}</div>';
+  final diffLink = diffSrc == null ? '' : ' · <a href="$diffSrc">Diff</a>';
+  return '''<div class="vdiff" data-vdiff data-mode="side-by-side">
+<div class="vdiff-head">
+  <div class="vdiff-title"><strong>${_html(set.label)}</strong>${metaParts.isEmpty ? '' : '<span class="vdiff-meta">${_html(metaParts.join(' · '))}</span>'}</div>
+  <div class="vdiff-controls"><div class="vdiff-tabs" role="group" aria-label="Visual comparison mode">
+    <button type="button" class="vdiff-btn" data-vdiff-mode="side-by-side" aria-pressed="true">并排对比</button>
+    <button type="button" class="vdiff-btn" data-vdiff-mode="curtain" aria-pressed="false">卷帘滑块</button>
+    <button type="button" class="vdiff-btn" data-vdiff-mode="onion" aria-pressed="false">洋葱皮叠图</button>
+    <button type="button" class="vdiff-btn" data-vdiff-mode="heatmap" aria-pressed="false">差异热力图</button>
+  </div></div>
+</div>
+<label class="vdiff-slider-bar" data-vdiff-bar="curtain"><span>Split</span><input type="range" min="0" max="100" value="50" data-vdiff-split aria-label="Curtain split percentage"><output data-vdiff-split-out>50%</output></label>
+<label class="vdiff-slider-bar" data-vdiff-bar="onion"><span>Actual opacity</span><input type="range" min="0" max="100" value="50" data-vdiff-opacity aria-label="Onion-skin opacity percentage"><output data-vdiff-opacity-out>50%</output></label>
+<div class="vdiff-stage">
+  <div class="vdiff-pane vdiff-pane-side">
+    <figure class="vdiff-side-card"><img loading="lazy" src="$baselineSrc" alt="${_attribute('${set.label} baseline')}"><figcaption>Baseline</figcaption></figure>
+    <figure class="vdiff-side-card"><img loading="lazy" src="$actualSrc" alt="${_attribute('${set.label} actual')}"><figcaption>Actual</figcaption></figure>
+  </div>
+  <div class="vdiff-pane vdiff-pane-curtain">
+    <div class="vdiff-stack vdiff-stack-curtain">
+      <img loading="lazy" src="$baselineSrc" alt="${_attribute('${set.label} baseline')}">
+      <img class="vdiff-actual" loading="lazy" src="$actualSrc" alt="${_attribute('${set.label} actual')}">
+      <span class="vdiff-divider" aria-hidden="true"></span>
+    </div>
+  </div>
+  <div class="vdiff-pane vdiff-pane-onion">
+    <div class="vdiff-stack vdiff-stack-onion">
+      <img loading="lazy" src="$baselineSrc" alt="${_attribute('${set.label} baseline')}">
+      <img class="vdiff-actual" loading="lazy" src="$actualSrc" alt="${_attribute('${set.label} actual')}">
+    </div>
+  </div>
+  <div class="vdiff-pane vdiff-pane-heatmap">
+    <div class="vdiff-heatmap-wrap">$heatmapMedia$overlaySvg</div>
+  </div>
+</div>
+$regionChips
+<div class="vdiff-foot"><span><a href="$baselineSrc">Baseline</a> · <a href="$actualSrc">Actual</a>$diffLink</span><span>Offline interactive viewer</span></div>
+</div>''';
 }
 
 String _machine(CockpitTestReportBundle bundle) {

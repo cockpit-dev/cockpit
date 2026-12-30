@@ -19,6 +19,7 @@ void main() {
       };
       const readOnlyTools = <String>[
         'dev_inspect',
+        'dev_inspect_style',
         'dev_describe_app',
         'dev_network_read',
         'dev_errors_read',
@@ -92,6 +93,24 @@ void main() {
         ),
       );
       expect(inspected['structuredContent'], isA<Map<String, Object?>>());
+
+      await tools['dev_inspect_style']!.call(const <String, Object?>{
+        'workspaceId': 'ws-1',
+        'sessionId': 'sess-1',
+        'maxNodes': 40,
+        'selector': '[key="title"]',
+      });
+      expect(
+        stub.calls.last,
+        allOf(
+          containsPair('kind', 'ui.inspectStyle'),
+          containsPair('input', <String, Object?>{
+            'sessionId': 'sess-1',
+            'maxNodes': 40,
+            'selector': '[key="title"]',
+          }),
+        ),
+      );
 
       await tools['dev_describe_app']!.call(const <String, Object?>{
         'workspaceId': 'ws-1',

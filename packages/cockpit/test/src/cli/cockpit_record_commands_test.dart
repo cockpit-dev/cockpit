@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:args/command_runner.dart';
 import 'package:cockpit/src/application/cockpit_application_service_exception.dart';
 import 'package:cockpit/src/cli/cockpit_cli_runtime.dart';
 import 'package:cockpit/src/cli/cockpit_cli_output.dart';
@@ -8,6 +9,7 @@ import 'package:cockpit/src/cli/cockpit_cli_session_handles.dart';
 import 'package:cockpit/src/cli/cockpit_command_runner.dart';
 import 'package:cockpit/src/cli/cockpit_dev_runtime.dart';
 import 'package:cockpit/src/cli/cockpit_record_runtime.dart';
+import 'package:cockpit/src/cli/commands/record_commands.dart';
 import 'package:cockpit/src/development/cockpit_checkout_identity.dart';
 import 'package:cockpit/src/foundation/cockpit_locked_json_store.dart';
 import 'package:cockpit/src/foundation/cockpit_permissions.dart';
@@ -675,6 +677,89 @@ void main() {
       );
     },
   );
+
+  test(
+    'record export --capture-world --generate-assertions --verify writes both files and runs verifier',
+    () async {
+      app.useValidCaseDocument = true;
+      CockpitRecordVerificationInput? seen;
+      var verifierPassed = true;
+      CommandRunner<int> verifyRunner() =>
+          CommandRunner<int>('cockpit', 'Test')..addCommand(
+            CockpitRecordCommand(
+              CockpitCliRuntime(
+                workingDirectory: workingDirectory.path,
+                stdoutSink: stdout,
+                stderrSink: stderr,
+                clientProvider: () async => throw StateError('No supervisor'),
+              ),
+              exportVerifier: (input) async {
+                seen = input;
+                return CockpitRecordVerificationOutcome(
+                  passed: verifierPassed,
+                  message: verifierPassed ? null : 'Replay mismatch',
+                );
+              },
+            ),
+          );
+
+      stdout.clear();
+      stderr.clear();
+      final exitCode = await verifyRunner().run(<String>[
+        'record',
+        'export',
+        '--endpoint',
+        app.endpoint.toString(),
+        '--out',
+        'flows/checkout.case.yaml',
+        '--world-out',
+        'flows/checkout.world.yaml',
+        '--capture-world',
+        '--generate-assertions',
+        '--verify',
+        '--format',
+        'json',
+      ]);
+
+      expect(exitCode, cockpitSuccessExitCode, reason: stderr.toString());
+      final receipt = jsonDecode(stdout.toString()) as Map<String, Object?>;
+      expect(receipt['verified'], isTrue);
+      expect(receipt['generatedAssertions'], greaterThanOrEqualTo(1));
+      final caseFile = File(
+        p.join(workingDirectory.path, 'flows/checkout.case.yaml'),
+      );
+      final worldFile = File(
+        p.join(workingDirectory.path, 'flows/checkout.world.yaml'),
+      );
+      expect(caseFile.existsSync(), isTrue);
+      expect(worldFile.existsSync(), isTrue);
+      expect(caseFile.readAsStringSync(), contains('checkout.world.yaml'));
+      expect(worldFile.readAsStringSync(), contains('mock-token-1'));
+      expect(worldFile.readAsStringSync(), isNot(contains('live-secret')));
+      expect(seen, isNotNull);
+      expect(seen!.world, isNotNull);
+      expect(seen!.worldPath, worldFile.path);
+
+      // Failing replay verification returns exit code 1.
+      verifierPassed = false;
+      stdout.clear();
+      stderr.clear();
+      final failExit = await verifyRunner().run(<String>[
+        'record',
+        'export',
+        '--endpoint',
+        app.endpoint.toString(),
+        '--out',
+        'flows/checkout.case.yaml',
+        '--capture-world',
+        '--verify',
+        '--format',
+        'json',
+      ]);
+      expect(failExit, 1);
+      expect(stderr.toString(), contains('Replay mismatch'));
+    },
+  );
 }
 
 const String _caseYaml = 'schemaVersion: cockpit.test/v2\nid: recorded-r1\n';
@@ -696,6 +781,7 @@ final class _RecorderAppServer {
 
   /// Extra delay before answering, to exercise command timeouts.
   Duration delay = Duration.zero;
+  bool useValidCaseDocument = false;
 
   static String get caseYaml => _caseYaml;
 
@@ -775,15 +861,97 @@ final class _RecorderAppServer {
           }),
         );
       case ('GET', '/recorder/export'):
+        final validDoc = CockpitTestCase(
+          id: 'recorded-r1',
+          target: CockpitTestTargetRequirements(
+            platform: 'flutter',
+            targetKind: 'flutterApp',
+            plane: CockpitTestPlane.semantic,
+          ),
+          steps: <CockpitTestStepTemplate>[
+            CockpitTestStepTemplate(
+              stepId: 'st1',
+              operation: CockpitTestActionOperationTemplate(
+                CockpitTestActionTemplate(
+                  kind: CockpitTestActionKind.tap,
+                  locator: CockpitTestLocatorTemplate(
+                    testId: CockpitTestTemplateValue.literal(
+                      'save',
+                      expectedType: CockpitTestValueType.string,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ).toJson();
         request.response.write(
           jsonEncode(<String, Object?>{
             'session': _session('recording'),
-            'steps': _steps,
-            'caseDocument': <String, Object?>{
-              'id': 'recorded-r1',
-              'schemaVersion': 'cockpit.test/v2',
+            'steps': useValidCaseDocument
+                ? <Map<String, Object?>>[
+                    ..._steps,
+                    <String, Object?>{
+                      'stepId': 's3',
+                      'kind': 'routeChange',
+                      'routeName': '/checkout',
+                      'phase': 'recording',
+                      'recordedAt': '2026-10-07T09:00:31.000Z',
+                    },
+                  ]
+                : _steps,
+            'caseDocument': useValidCaseDocument
+                ? validDoc
+                : <String, Object?>{
+                    'id': 'recorded-r1',
+                    'schemaVersion': 'cockpit.test/v2',
+                  },
+            'caseYaml': useValidCaseDocument
+                ? const CockpitTestDocumentYamlWriter().write(validDoc)
+                : caseYaml,
+          }),
+        );
+      case ('GET', '/snapshot'):
+        request.response.write(
+          jsonEncode(<String, Object?>{
+            'timestamp': '2026-10-07T09:00:00.000Z',
+            'platform': 'flutter',
+            'targets': const <Object?>[],
+            'network': <String, Object?>{
+              'totalEntryCount': 1,
+              'failureCount': 0,
+              'capturedEntryCount': 1,
+              'inFlightCount': 0,
+              'truncated': false,
+              'endpointSummaries': const <Object?>[],
+              'query': const <String, Object?>{},
+              'entries': <Object?>[
+                <String, Object?>{
+                  'requestId': 'req-1',
+                  'method': 'GET',
+                  'uri': 'https://api.example.com/profile',
+                  'startedAt': '2026-10-07T09:00:00.000Z',
+                  'durationMs': 12,
+                  'protocol': 'http',
+                  'state': 'complete',
+                  'statusCode': 200,
+                  'responseHeaders': const <String, String>{
+                    'content-type': 'application/json',
+                    'set-cookie': 'session=live-secret',
+                  },
+                  'responseBodyPreview': '{"token":"live-secret","ok":true}',
+                  'responseBodyBytes': 33,
+                  'responseBodyTruncated': false,
+                },
+              ],
             },
-            'caseYaml': caseYaml,
+          }),
+        );
+      case ('GET', '/network/captured-body'):
+        request.response.write(
+          jsonEncode(const <String, Object?>{
+            'body': '{"token":"live-secret","ok":true}',
+            'isBinary': false,
           }),
         );
       default:

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../app/todo_app_service.dart';
+import '../../model/todo_date_helpers.dart';
 import '../../model/todo_priority.dart';
 import '../../model/todo_tag.dart';
 import '../../model/todo_task.dart';
@@ -80,12 +81,12 @@ final class _TaskEditorScreenState extends State<TaskEditorScreen> {
   }
 
   void _selectDuePreset(String preset) {
-    final today = DateTime.now();
+    final now = widget.service.now();
     setState(() {
       _dueAt = switch (preset) {
         'none' => null,
-        'today' => DateTime(today.year, today.month, today.day, 17),
-        'tomorrow' => DateTime(today.year, today.month, today.day + 1, 17),
+        'today' => todoDuePreset(0, now: now),
+        'tomorrow' => todoDuePreset(1, now: now),
         _ => _dueAt,
       };
     });
@@ -315,9 +316,10 @@ final class _TaskEditorScreenState extends State<TaskEditorScreen> {
                                   child: ChoiceChip(
                                     selected:
                                         _dueAt != null &&
-                                        _dueAt!
-                                                .difference(DateTime.now())
-                                                .inDays ==
+                                        todoCalendarDayOffset(
+                                              _dueAt!,
+                                              now: widget.service.now(),
+                                            ) ==
                                             0,
                                     label: const Text('Today'),
                                     onSelected: (_) =>
@@ -329,9 +331,10 @@ final class _TaskEditorScreenState extends State<TaskEditorScreen> {
                                   child: ChoiceChip(
                                     selected:
                                         _dueAt != null &&
-                                        _dueAt!
-                                                .difference(DateTime.now())
-                                                .inDays ==
+                                        todoCalendarDayOffset(
+                                              _dueAt!,
+                                              now: widget.service.now(),
+                                            ) ==
                                             1,
                                     label: const Text('Tomorrow'),
                                     onSelected: (_) =>

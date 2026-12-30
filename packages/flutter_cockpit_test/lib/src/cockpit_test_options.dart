@@ -11,6 +11,12 @@ const Duration cockpitIntegrationTestDefaultTimeout = Duration(seconds: 10);
 /// commands. Individual calls can still provide a smaller or larger timeout.
 const Duration cockpitIntegrationTestNativeTimeout = Duration(minutes: 2);
 
+/// Default budget for performance capture windows.
+///
+/// Performance captures routinely span full user journeys and must not
+/// inherit the short [cockpitIntegrationTestDefaultTimeout] command budget.
+const Duration cockpitIntegrationTestPerformanceTimeout = Duration(minutes: 10);
+
 /// Hard upper bound for a single integration-test operation.
 const Duration cockpitIntegrationTestMaximumTimeout = Duration(hours: 1);
 
@@ -32,6 +38,7 @@ final class CockpitTestOptions {
     this.platform,
     this.commandTimeout = cockpitIntegrationTestDefaultTimeout,
     this.nativeTimeout = cockpitIntegrationTestNativeTimeout,
+    this.performanceTimeout = cockpitIntegrationTestPerformanceTimeout,
     this.initialPump = const Duration(milliseconds: 120),
     this.pumpAfterCommand = true,
     this.failFast = true,
@@ -51,6 +58,10 @@ final class CockpitTestOptions {
   /// Default timeout applied to native capture, recording, viewport, and
   /// host-boundary calls exposed by [CockpitTester.native].
   final Duration nativeTimeout;
+
+  /// Default timeout applied to [CockpitTester.profile] and
+  /// [CockpitTester.beginPerformance] windows.
+  final Duration performanceTimeout;
 
   /// Advances the test clock once after the first frame so async app bootstrap
   /// work can publish its initial UI without requiring an unbounded settle.

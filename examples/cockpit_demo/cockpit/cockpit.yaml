@@ -1,0 +1,28 @@
+schemaVersion: cockpit.config/v1
+project:
+  name: cockpit_demo
+  shellDirectory: cockpit
+  entrypoint: main.dart
+profiles:
+  smoke:
+    suites:
+      - cockpit/e2e/suites/regression.suite.yaml
+    tags:
+      - acceptance
+    reports:
+      - json
+      - junit
+      - html
+      - summary
+    timeoutMs: 180000
+  showcase:
+    world: showcase-full
+    suites:
+      - cockpit/e2e/suites/regression.suite.yaml
+    reports:
+      - json
+      - html
+      - summary
+    performanceBudget:
+      maxFrameBuildMs: 16
+    timeoutMs: 240000

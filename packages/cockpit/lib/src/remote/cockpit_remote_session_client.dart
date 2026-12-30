@@ -284,6 +284,27 @@ final class CockpitRemoteSessionClient {
     )).snapshot;
   }
 
+  Future<CockpitStyleSnapshot> readStyle({
+    int? maxNodes,
+    CockpitLocator? selector,
+    Duration? requestTimeout,
+    Future<void>? cancellation,
+  }) async {
+    final queryParameters = <String, String>{
+      if (maxNodes != null) 'maxNodes': maxNodes.toString(),
+      if (selector != null) 'selector': CockpitSelector.format(selector),
+    };
+    final payload = await _send(
+      method: 'GET',
+      path: queryParameters.isEmpty
+          ? '/style'
+          : Uri(path: '/style', queryParameters: queryParameters).toString(),
+      requestTimeout: requestTimeout,
+      cancellation: cancellation,
+    );
+    return CockpitStyleSnapshot.fromJson(payload);
+  }
+
   Future<CockpitRemoteSnapshotResponse> readSnapshotDetailed({
     CockpitSnapshotOptions options = const CockpitSnapshotOptions.live(),
     bool? downloadDiagnosticsArtifacts,

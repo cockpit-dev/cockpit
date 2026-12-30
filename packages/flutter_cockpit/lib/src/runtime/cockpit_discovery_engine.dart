@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../control/cockpit_command_type.dart';
+import '../extensions/cockpit_app_extension.dart';
 import 'cockpit_discovery_policy.dart';
 import 'cockpit_native_target_discovery.dart';
 import 'cockpit_target.dart';
@@ -17,6 +18,8 @@ final class CockpitDiscoveryEngine {
     bool allowInactiveRouteFallback = false,
     bool includeClippedTargets = false,
     bool includeCoveredRoutes = false,
+    List<CockpitWidgetAdapter> widgetAdapters = const <CockpitWidgetAdapter>[],
+    CockpitWidgetAdapterContext? widgetAdapterContext,
   }) {
     return CockpitNativeTargetDiscovery(policy: policy).discover(
       rootContext: rootContext,
@@ -25,6 +28,8 @@ final class CockpitDiscoveryEngine {
       allowInactiveRouteFallback: allowInactiveRouteFallback,
       includeClippedTargets: includeClippedTargets,
       includeCoveredRoutes: includeCoveredRoutes,
+      widgetAdapters: widgetAdapters,
+      widgetAdapterContext: widgetAdapterContext,
     );
   }
 
@@ -33,12 +38,16 @@ final class CockpitDiscoveryEngine {
     required String? routeName,
     List<CockpitTarget> explicitTargets = const <CockpitTarget>[],
     bool allowInactiveRouteFallback = false,
+    List<CockpitWidgetAdapter> widgetAdapters = const <CockpitWidgetAdapter>[],
+    CockpitWidgetAdapterContext? widgetAdapterContext,
   }) {
     return CockpitNativeTargetDiscovery(policy: policy).hasTarget(
       rootContext: rootContext,
       routeName: routeName,
       explicitTargets: explicitTargets,
       allowInactiveRouteFallback: allowInactiveRouteFallback,
+      widgetAdapters: widgetAdapters,
+      widgetAdapterContext: widgetAdapterContext,
     );
   }
 

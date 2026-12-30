@@ -80,6 +80,161 @@ CockpitLeafCommand cockpitDevDescribeAppCommand(
   },
 );
 
+CockpitLeafCommand cockpitDevInspectStyleCommand(
+  CockpitCliRuntime runtime,
+  CockpitDevRuntime dev,
+) => CockpitLeafCommand(
+  runtime: runtime,
+  name: 'inspect-style',
+  description:
+      'Collect a bounded live style snapshot for the app or a matching selector.',
+  invocationSuffix: '[SELECTOR]',
+  example: 'cockpit dev inspect-style [key="title"] --max-nodes 50',
+  defaultTimeout: const Duration(seconds: 30),
+  configure: (parser) {
+    cockpitAddDevSessionOption(parser);
+    parser.addOption(
+      'max-nodes',
+      help: 'Maximum number of style nodes to emit (1-500).',
+    );
+  },
+  action: (arguments) async {
+    if (arguments.rest.length > 1) {
+      throw const FormatException(
+        'dev inspect-style accepts at most one selector.',
+      );
+    }
+    final rawMaxNodes = arguments.option('max-nodes');
+    final maxNodes = rawMaxNodes == null ? null : int.tryParse(rawMaxNodes);
+    if (rawMaxNodes != null &&
+        (maxNodes == null || maxNodes < 1 || maxNodes > 500)) {
+      throw const FormatException('--max-nodes must be between 1 and 500.');
+    }
+    final rawSelector = arguments.rest.firstOrNull?.trim();
+    final locator = rawSelector == null || rawSelector.isEmpty
+        ? null
+        : CockpitSelector.parse(rawSelector);
+    return dev.runCommand(
+      await runtime.resolveDevelopmentSession(arguments.option('session')),
+      action: 'inspect-style',
+      command: dev.command(
+        type: CockpitCommandType.inspectStyle,
+        locator: locator,
+        timeout: runtime.operationTimeout,
+        parameters: <String, Object?>{'maxNodes': ?maxNodes},
+      ),
+    );
+  },
+);
+
+CockpitLeafCommand cockpitDevRoutesCommand(
+  CockpitCliRuntime runtime,
+  CockpitDevRuntime dev,
+) => CockpitLeafCommand(
+  runtime: runtime,
+  name: 'routes',
+  description: 'List app-registered routes and current route state.',
+  example: 'cockpit dev routes',
+  defaultTimeout: const Duration(seconds: 30),
+  configure: cockpitAddDevSessionOption,
+  action: (arguments) async {
+    if (arguments.rest.isNotEmpty) {
+      throw const FormatException('dev routes takes no arguments.');
+    }
+    return dev.runCommand(
+      await runtime.resolveDevelopmentSession(arguments.option('session')),
+      action: 'routes',
+      command: dev.command(
+        type: CockpitCommandType.describeRoutes,
+        timeout: runtime.operationTimeout,
+      ),
+    );
+  },
+);
+
+CockpitLeafCommand cockpitDevGotoCommand(
+  CockpitCliRuntime runtime,
+  CockpitDevRuntime dev,
+) => CockpitLeafCommand(
+  runtime: runtime,
+  name: 'goto',
+  description: 'Navigate to an app-registered route path.',
+  invocationSuffix:
+      'PATH [--query k=v] [--params JSON] [--mode push|replace|reset]',
+  example: 'cockpit dev goto /tasks/42 --query tab=history --mode push',
+  defaultTimeout: const Duration(seconds: 30),
+  configure: (parser) {
+    cockpitAddDevSessionOption(parser);
+    parser
+      ..addMultiOption('query', help: 'Query parameter in KEY=VALUE form.')
+      ..addOption('params', help: 'Route params JSON object.')
+      ..addOption(
+        'mode',
+        allowed: const <String>['push', 'replace', 'reset'],
+        help: 'Navigation mode.',
+      );
+  },
+  action: (arguments) async {
+    if (arguments.rest.length != 1 || arguments.rest.single.trim().isEmpty) {
+      throw const FormatException('dev goto requires exactly one route path.');
+    }
+    final path = arguments.rest.single.trim();
+    final rawQuery = arguments.multiOption('query');
+    final query = rawQuery.isEmpty
+        ? null
+        : cockpitParseAppActionArguments(rawQuery);
+    final rawParams = arguments.option('params');
+    Map<String, Object?>? params;
+    if (rawParams != null) {
+      final decoded = _decodeJson(rawParams, '--params');
+      if (decoded is! Map<Object?, Object?>) {
+        throw const FormatException('--params must decode to a JSON object.');
+      }
+      params = Map<String, Object?>.from(decoded);
+    }
+    final mode = arguments.option('mode');
+    return dev.runCommand(
+      await runtime.resolveDevelopmentSession(arguments.option('session')),
+      action: 'goto',
+      command: dev.command(
+        type: CockpitCommandType.navigate,
+        timeout: runtime.operationTimeout,
+        parameters: <String, Object?>{
+          'path': path,
+          'query': ?query,
+          'params': ?params,
+          'mode': ?mode,
+        },
+      ),
+    );
+  },
+);
+
+CockpitLeafCommand cockpitDevActionsCommand(
+  CockpitCliRuntime runtime,
+  CockpitDevRuntime dev,
+) => CockpitLeafCommand(
+  runtime: runtime,
+  name: 'actions',
+  description: 'List app-registered control actions and their schemas.',
+  example: 'cockpit dev actions',
+  defaultTimeout: const Duration(seconds: 30),
+  configure: cockpitAddDevSessionOption,
+  action: (arguments) async {
+    if (arguments.rest.isNotEmpty) {
+      throw const FormatException('dev actions takes no arguments.');
+    }
+    return dev.runCommand(
+      await runtime.resolveDevelopmentSession(arguments.option('session')),
+      action: 'actions',
+      command: dev.command(
+        type: CockpitCommandType.describeActions,
+        timeout: runtime.operationTimeout,
+      ),
+    );
+  },
+);
+
 /// Parses the arguments that follow the action name.
 ///
 /// A single argument that starts with `{` is treated as one JSON object;
