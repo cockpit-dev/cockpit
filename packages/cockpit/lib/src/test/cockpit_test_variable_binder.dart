@@ -3,21 +3,21 @@ import 'dart:math';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 
-import '../foundation/cockpit_mock_scenario_document.dart';
+import '../foundation/cockpit_world_document.dart';
 import 'cockpit_test_document_compiler.dart';
 import 'cockpit_test_execution_plan.dart';
-import 'cockpit_test_scenario_file.dart';
 import 'cockpit_test_secret_resolver.dart';
+import 'cockpit_test_world_file.dart';
 
 final class CockpitTestVariableBinder {
   CockpitTestVariableBinder({
     Random? secureRandom,
-    CockpitTestScenarioFileReader? scenarioFileReader,
+    CockpitTestWorldFileReader? worldFileReader,
   }) : _random = secureRandom ?? Random.secure(),
-       _scenarioFileReader = scenarioFileReader;
+       _worldFileReader = worldFileReader;
 
   final Random _random;
-  final CockpitTestScenarioFileReader? _scenarioFileReader;
+  final CockpitTestWorldFileReader? _worldFileReader;
 
   CockpitTestExecutionPlan bind(
     CockpitCompiledTestCase compiled, {
@@ -72,7 +72,7 @@ final class CockpitTestVariableBinder {
       compiled: compiled,
       environment: environment,
       fragments: testCase.fragments,
-      scenarioFileReader: _scenarioFileReader,
+      worldFileReader: _worldFileReader,
     );
     final resolvedInputs = <String, Object?>{
       for (final entry in testCase.variables.entries)
@@ -149,13 +149,13 @@ final class _BindingContext {
     required this.compiled,
     required this.environment,
     required this.fragments,
-    required CockpitTestScenarioFileReader? scenarioFileReader,
-  }) : _scenarioFileReader = scenarioFileReader;
+    required CockpitTestWorldFileReader? worldFileReader,
+  }) : _worldFileReader = worldFileReader;
 
   final CockpitCompiledTestCase compiled;
   final Map<String, Object?> environment;
   final Map<String, List<CockpitTestStepTemplate>> fragments;
-  final CockpitTestScenarioFileReader? _scenarioFileReader;
+  final CockpitTestWorldFileReader? _worldFileReader;
 
   List<CockpitTestExecutionNode> bindSteps(
     List<CockpitTestStepTemplate> steps, {
@@ -250,10 +250,18 @@ final class _BindingContext {
       CockpitTestStartPerformancePlanOperation(name: name, mode: mode),
     CockpitTestStopPerformanceOperationTemplate(:final settleMs) =>
       CockpitTestStopPerformancePlanOperation(settleMs: settleMs),
-    CockpitTestMockOperationTemplate(:final file, :final scenario) =>
-      CockpitTestMockPlanOperation(scenario ?? readScenarioFile(file!)),
-    CockpitTestClearMockOperationTemplate() =>
-      const CockpitTestClearMockPlanOperation(),
+    CockpitTestWorldOperationTemplate(:final file, :final world) => () {
+      if (file != null) {
+        final resolvedFile = bindValue(file) as String;
+        return CockpitTestWorldPlanOperation(
+          readWorldFile(resolvedFile),
+          sourceFile: resolvedFile,
+        );
+      }
+      return CockpitTestWorldPlanOperation(world!);
+    }(),
+    CockpitTestClearWorldOperationTemplate() =>
+      const CockpitTestClearWorldPlanOperation(),
     CockpitTestIfOperationTemplate(
       :final condition,
       :final thenSteps,
@@ -317,28 +325,25 @@ final class _BindingContext {
     ),
   };
 
-  /// The scenario a `mock` step keeps in [file], read before anything runs so
-  /// that a missing or invalid file fails the case as a binding.
-  CockpitMockScenario readScenarioFile(String file) {
-    final reader = _scenarioFileReader;
+  /// Reads and validates a `cockpit.world/v1` file named by a `world` step.
+  CockpitWorld readWorldFile(String file) {
+    final reader = _worldFileReader;
     if (reader == null) {
       throw _bindingError(
-        'Mock scenario file $file cannot be read because no scenario file '
-        'reader is configured.',
+        'World file $file cannot be read because no world file reader is '
+        'configured.',
       );
     }
     final String source;
     try {
       source = reader(file);
-    } on CockpitTestScenarioFileException catch (error) {
+    } on CockpitTestWorldFileException catch (error) {
       throw _bindingError(error.message);
     }
     try {
-      return cockpitDecodeMockScenario(source, path: file);
+      return cockpitDecodeWorld(source, path: file);
     } on FormatException catch (error) {
-      throw _bindingError(
-        'Mock scenario file $file is invalid: ${error.message}',
-      );
+      throw _bindingError('World file $file is invalid: ${error.message}');
     }
   }
 
@@ -377,6 +382,8 @@ final class _BindingContext {
         matchMode: template.matchMode,
         route: bindValue(template.route) as String?,
         quietMs: bindValue(template.quietMs) as int?,
+        ruleId: bindValue(template.ruleId) as String?,
+        minHits: bindValue(template.minHits) as int?,
       );
     } on FormatException catch (error) {
       throw _bindingError(

@@ -22,10 +22,12 @@ import 'cockpit_worker_resource_grant.dart';
 import 'cockpit_worker_runtime_registry.dart';
 import 'cockpit_worker_value_reader.dart';
 import 'cockpit_workspace_operation_registry.dart';
+import 'cockpit_world_declaration_store.dart';
 
 final class CockpitWorkerRemoteOperations {
   factory CockpitWorkerRemoteOperations({
     required String workspaceId,
+    String? workspaceRoot,
     required String producerRoot,
     required CockpitWorkerRuntimeRegistry registry,
     required CockpitWorkerTargetResolver targets,
@@ -44,6 +46,7 @@ final class CockpitWorkerRemoteOperations {
     CockpitWaitRemoteUiIdleService? waitIdleService,
     void Function(String value)? sensitiveValueRegistrar,
     void Function(String message)? diagnosticLogger,
+    CockpitWorldDeclarationStore? worldDeclarations,
   }) {
     final snapshots = snapshotStore ?? CockpitInteractiveSnapshotStore();
     final artifactTempFileFactory = cockpitWorkerArtifactTempFileFactory(
@@ -51,9 +54,12 @@ final class CockpitWorkerRemoteOperations {
     );
     return CockpitWorkerRemoteOperations._(
       workspaceId: workspaceId,
+      workspaceRoot: workspaceRoot ?? registry.workspaceRoot,
       registry: registry,
       targets: targets,
       portHandoff: portHandoff,
+      worldDeclarations:
+          worldDeclarations ?? CockpitWorldDeclarationStore.memory(),
       appPauseGuard: appPauseGuard ?? CockpitVmAppPauseGuard(),
       launchService:
           launchService ??
@@ -94,9 +100,11 @@ final class CockpitWorkerRemoteOperations {
 
   CockpitWorkerRemoteOperations._({
     required this.workspaceId,
+    required String workspaceRoot,
     required CockpitWorkerRuntimeRegistry registry,
     required CockpitWorkerTargetResolver targets,
     required CockpitWorkerForwardedPortHandoff portHandoff,
+    required CockpitWorldDeclarationStore worldDeclarations,
     required CockpitAppPauseGuard appPauseGuard,
     required CockpitLaunchRemoteSessionService launchService,
     required CockpitStopAppService stopAppService,
@@ -107,9 +115,11 @@ final class CockpitWorkerRemoteOperations {
     required CockpitExecuteRemoteCommandService executeCommandService,
     required CockpitExecuteRemoteCommandBatchService executeBatchService,
     required CockpitWaitRemoteUiIdleService waitIdleService,
-  }) : _registry = registry,
+  }) : _workspaceRoot = workspaceRoot,
+       _registry = registry,
        _targets = targets,
        _portHandoff = portHandoff,
+       _worldDeclarations = worldDeclarations,
        _appPauseGuard = appPauseGuard,
        _launch = launchService,
        _stopApp = stopAppService,
@@ -133,9 +143,11 @@ final class CockpitWorkerRemoteOperations {
   };
 
   final String workspaceId;
+  final String _workspaceRoot;
   final CockpitWorkerRuntimeRegistry _registry;
   final CockpitWorkerTargetResolver _targets;
   final CockpitWorkerForwardedPortHandoff _portHandoff;
+  final CockpitWorldDeclarationStore _worldDeclarations;
   final CockpitAppPauseGuard _appPauseGuard;
   final CockpitLaunchRemoteSessionService _launch;
   final CockpitStopAppService _stopApp;
@@ -248,21 +260,29 @@ final class CockpitWorkerRemoteOperations {
       deadline: context.deadline,
       launch: (port) => runWorkerApplicationOperation(
         context: context,
-        operation: () => _launch.launch(
-          CockpitLaunchRemoteSessionRequest(
-            projectDir: target.projectDir,
-            target: target.launchEntrypoint,
-            flavor: target.registration.flavor,
-            platform: target.registration.platform,
-            deviceId: target.registration.deviceId,
-            sessionPort: port,
-            launchTimeout: timeout,
-            allowSessionPortFallback: false,
-            authenticationEnabled: values.boolean('authenticationEnabled'),
-            authToken: values.optionalString('authToken') ?? '',
-            launchConfiguration: launchConfiguration,
-          ),
-        ),
+        operation: () async {
+          final declaredWorld = await _worldDeclarations.resolveForTarget(
+            workspaceRoot: _workspaceRoot,
+            registration: target.registration,
+          );
+          return _launch.launch(
+            CockpitLaunchRemoteSessionRequest(
+              projectDir: target.projectDir,
+              target: target.launchEntrypoint,
+              flavor: target.registration.flavor,
+              platform: target.registration.platform,
+              deviceId: target.registration.deviceId,
+              sessionPort: port,
+              launchTimeout: timeout,
+              allowSessionPortFallback: false,
+              authenticationEnabled: values.boolean('authenticationEnabled'),
+              authToken: values.optionalString('authToken') ?? '',
+              launchConfiguration: launchConfiguration,
+              world: declaredWorld?.world,
+              worldAssets: declaredWorld?.assets ?? const [],
+            ),
+          );
+        },
       ),
       commit: (result) async {
         final app = CockpitAppHandle.fromRemoteSession(result.sessionHandle);

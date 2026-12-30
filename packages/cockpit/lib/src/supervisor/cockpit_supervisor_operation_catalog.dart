@@ -624,13 +624,22 @@ List<CockpitOperationContract> _contracts() => <CockpitOperationContract>[
       CockpitSafetyEffect.externalSideEffect,
     },
   ),
-  _mutation(
-    'mock.apply',
+  _read(
+    'world.status',
     CockpitOperationScope.workspace,
-    title: 'Apply mock scenario',
+    title: 'Read world status',
     description:
-        'Replace the scenario that answers one session\'s HTTP traffic. The '
-        'change outlives a restart unless persist is false.',
+        'Read the active deterministic world state, transports, and rule hit '
+        'counts for one session.',
+  ),
+  _mutation(
+    'world.apply',
+    CockpitOperationScope.workspace,
+    title: 'Apply deterministic world',
+    description:
+        'Replace the active deterministic cockpit.world/v1 world for one '
+        'session. The declaration persists for future launches unless persist '
+        'is false.',
     resourcePlan: CockpitOperationResourcePlan.session,
     inputPolicy: CockpitOperationInputPolicy.syntheticPayload,
     effects: const <CockpitSafetyEffect>{
@@ -638,12 +647,12 @@ List<CockpitOperationContract> _contracts() => <CockpitOperationContract>[
     },
   ),
   _destructive(
-    'mock.clear',
+    'world.clear',
     CockpitOperationScope.workspace,
-    title: 'Clear mocks',
+    title: 'Clear deterministic world',
     description:
-        'Let one exact session reach the real network again. The change '
-        'outlives a restart unless persist is false.',
+        'Clear the active world for one session, or revoke the persisted '
+        'declaration offline by targetId when no session is running.',
     resourcePlan: CockpitOperationResourcePlan.session,
     effects: const <CockpitSafetyEffect>{
       CockpitSafetyEffect.reset,

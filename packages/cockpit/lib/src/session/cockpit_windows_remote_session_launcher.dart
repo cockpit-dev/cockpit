@@ -96,6 +96,7 @@ final class CockpitWindowsRemoteSessionLauncher
             flutterVersion: flutterVersion,
             launchId: options.launchId,
             authTokenDartDefineFile: options.authTokenDartDefineFile,
+            awaitBootstrap: options.awaitBootstrap,
             enableInteractionRecorder:
                 options.launchConfiguration.enableInteractionRecorder,
           ),
@@ -128,6 +129,7 @@ final class CockpitWindowsRemoteSessionLauncher
         expectedSessionId: options.launchId,
         expectedPlatform: options.platform,
         authToken: options.authToken,
+        onBootstrapping: options.onBootstrapping,
       );
       return CockpitRemoteSessionHandle.fromRemoteStatus(
         projectDir: options.projectDir,

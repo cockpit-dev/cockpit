@@ -130,6 +130,7 @@ final class CockpitIosPhysicalRemoteSessionLauncher
             flutterVersion: flutterVersion,
             launchId: options.launchId,
             authTokenDartDefineFile: options.authTokenDartDefineFile,
+            awaitBootstrap: options.awaitBootstrap,
             disableHttpNetworkObserver: true,
             disableRuntimeObserver: true,
             enableInteractionRecorder:
@@ -182,6 +183,7 @@ final class CockpitIosPhysicalRemoteSessionLauncher
         expectedSessionId: options.launchId,
         expectedPlatform: options.platform,
         authToken: options.authToken,
+        onBootstrapping: options.onBootstrapping,
       );
 
       return CockpitRemoteSessionHandle.fromRemoteStatus(

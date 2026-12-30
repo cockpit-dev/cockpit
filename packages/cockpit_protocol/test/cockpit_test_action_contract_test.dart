@@ -233,6 +233,88 @@ void main() {
     expect(schema.validate(document).isValid, isFalse);
     expect(() => CockpitTestCase.fromJson(document), throwsFormatException);
   });
+
+  test('assertWorldHits and worldRuleHit validate fields and parity', () {
+    final schema = JsonSchema.create(
+      jsonDecode(_schemaFile().readAsStringSync()),
+    );
+    final validActions = <Map<String, Object?>>[
+      {'type': 'assertWorldHits', 'assertNoUnmatched': true},
+      {'type': 'assertWorldHits', 'ruleId': 'cart-500', 'minHits': 0},
+      {
+        'type': 'assertWorldHits',
+        'ruleId': 'cart-500',
+        'minHits': 1,
+        'maxHits': 2,
+      },
+    ];
+    for (final action in validActions) {
+      final doc = _documentFor(action);
+      expect(schema.validate(doc).isValid, isTrue, reason: '$action');
+      expect(CockpitTestCase.fromJson(doc), isA<CockpitTestCase>());
+    }
+    final invalidActions = <Map<String, Object?>>[
+      {'type': 'assertWorldHits'},
+      {'type': 'assertWorldHits', 'minHits': 1},
+      {'type': 'assertWorldHits', 'maxHits': 1},
+      {'type': 'assertWorldHits', 'ruleId': 'bad id'},
+      {
+        'type': 'assertWorldHits',
+        'ruleId': 'cart',
+        'locator': {'testId': 'x'},
+      },
+    ];
+    for (final action in invalidActions) {
+      final doc = _documentFor(action);
+      expect(schema.validate(doc).isValid, isFalse, reason: '$action');
+      expect(() => CockpitTestCase.fromJson(doc), throwsFormatException);
+    }
+    expect(
+      () => CockpitTestAction.fromJson(const {
+        'type': 'assertWorldHits',
+        'ruleId': 'cart',
+        'minHits': 3,
+        'maxHits': 1,
+      }, path: r'$.steps[0].action'),
+      throwsFormatException,
+    );
+
+    final validCondition = <String, Object?>{
+      'type': 'waitFor',
+      'condition': {'type': 'worldRuleHit', 'ruleId': 'cart', 'minHits': 2},
+    };
+    expect(schema.validate(_documentFor(validCondition)).isValid, isTrue);
+    expect(
+      CockpitTestCondition.fromJson(
+        validCondition['condition'],
+        path: r'$.condition',
+      ).ruleId,
+      'cart',
+    );
+    expect(
+      schema
+          .validate(
+            _documentFor({
+              'type': 'waitFor',
+              'condition': {
+                'type': 'worldRuleHit',
+                'ruleId': 'cart',
+                'minHits': 0,
+              },
+            }),
+          )
+          .isValid,
+      isFalse,
+    );
+    expect(
+      () => CockpitTestCondition.fromJson(const {
+        'type': 'worldRuleHit',
+        'ruleId': 'cart',
+        'minHits': 0,
+      }, path: r'$.condition'),
+      throwsFormatException,
+    );
+  });
 }
 
 Map<String, Object?> _documentFor(Map<String, Object?> action) =>
@@ -461,6 +543,13 @@ Map<String, Object?> _actionJson(CockpitTestActionKind kind) {
         'profile': 'flutterPreferred',
         'allowFallback': false,
       },
+    },
+    CockpitTestActionKind.assertWorldHits => <String, Object?>{
+      'type': kind.name,
+      'ruleId': 'cart-500',
+      'minHits': 1,
+      'maxHits': 3,
+      'assertNoUnmatched': true,
     },
     CockpitTestActionKind.travel => <String, Object?>{
       'type': kind.name,

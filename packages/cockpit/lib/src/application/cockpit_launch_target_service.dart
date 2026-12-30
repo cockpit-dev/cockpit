@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:path/path.dart' as p;
 
+import '../foundation/cockpit_world_document.dart';
 import '../platform/cockpit_platform_driver_registry.dart';
 import '../session/cockpit_flutter_launch_configuration.dart';
 import '../targets/cockpit_target_handle.dart';
@@ -39,6 +40,8 @@ final class CockpitLaunchTargetRequest {
     this.authToken = '',
     this.targetHandlePath,
     this.launchConfiguration = CockpitFlutterLaunchConfiguration.empty,
+    this.world,
+    this.worldAssets = const <CockpitWorldAssetUpload>[],
   });
 
   final String projectDir;
@@ -58,6 +61,12 @@ final class CockpitLaunchTargetRequest {
   final String authToken;
   final String? targetHandlePath;
   final CockpitFlutterLaunchConfiguration launchConfiguration;
+
+  /// Baseline deterministic world pushed during launch bootstrap.
+  final CockpitWorld? world;
+
+  /// Pre-resolved binary asset uploads required by [world].
+  final List<CockpitWorldAssetUpload> worldAssets;
 }
 
 final class CockpitLaunchTargetResult {
@@ -148,6 +157,8 @@ final class CockpitLaunchTargetService {
         authenticationEnabled: request.authenticationEnabled,
         authToken: request.authToken,
         launchConfiguration: request.launchConfiguration,
+        world: request.world,
+        worldAssets: request.worldAssets,
       ),
     );
     final launchedProfile = await _resolveLaunchedProfile(

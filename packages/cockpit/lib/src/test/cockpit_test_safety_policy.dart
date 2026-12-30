@@ -117,6 +117,7 @@ bool cockpitTestActionIsMutation(CockpitTestActionKind kind) => switch (kind) {
   CockpitTestActionKind.assertVisible ||
   CockpitTestActionKind.assertText ||
   CockpitTestActionKind.assertScreenshot ||
+  CockpitTestActionKind.assertWorldHits ||
   CockpitTestActionKind.captureScreenshot ||
   CockpitTestActionKind.collectSnapshot ||
   CockpitTestActionKind.describeApp => false,

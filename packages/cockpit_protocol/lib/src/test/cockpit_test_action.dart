@@ -582,6 +582,35 @@ void _validateActionValues(
     case CockpitTestActionKind.assertScreenshot ||
         CockpitTestActionKind.captureScreenshot:
       _validateCaptureOptions(values[CockpitTestActionField.captureOptions]);
+    case CockpitTestActionKind.assertWorldHits:
+      if (declaredFields.isEmpty) {
+        throw const FormatException(
+          'assertWorldHits requires ruleId or assertNoUnmatched.',
+        );
+      }
+      final hasRuleId = declaredFields.contains(CockpitTestActionField.ruleId);
+      final minHits = integer(CockpitTestActionField.minHits);
+      final maxHits = integer(CockpitTestActionField.maxHits);
+      if ((declaredFields.contains(CockpitTestActionField.minHits) ||
+              declaredFields.contains(CockpitTestActionField.maxHits)) &&
+          !hasRuleId) {
+        throw const FormatException(
+          'assertWorldHits requires ruleId when minHits or maxHits is specified.',
+        );
+      }
+      if (minHits != null && minHits < 0) {
+        throw const FormatException('minHits must be non-negative.');
+      }
+      if (maxHits != null && maxHits < 0) {
+        throw const FormatException('maxHits must be non-negative.');
+      }
+      if (minHits != null && maxHits != null && minHits > maxHits) {
+        throw const FormatException('minHits must not exceed maxHits.');
+      }
+      final ruleId = string(CockpitTestActionField.ruleId);
+      if (ruleId != null) {
+        CockpitTestValueReader.string(ruleId, r'$.ruleId', id: true);
+      }
     case CockpitTestActionKind.system:
       final parameters = values[CockpitTestActionField.systemParameters];
       if (parameters != null && parameters is! Map<Object?, Object?>) {

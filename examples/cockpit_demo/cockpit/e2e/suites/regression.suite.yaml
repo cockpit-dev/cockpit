@@ -57,14 +57,14 @@ cases:
       kind: file
       relativePath: e2e/cases/settings_navigation.case.yaml
       caseId: demoSettingsNavigation
-  - id: mockSyncHealth
+  - id: worldSyncHealth
     fixtures: [suiteBaseline]
     # A web target cannot intercept its own HTTP traffic.
-    tags: [requires-http-mock]
+    tags: [requires-world-http]
     source:
       kind: file
-      relativePath: e2e/cases/mock_sync_health.case.yaml
-      caseId: demoMockSyncHealth
+      relativePath: e2e/cases/world_sync_health.case.yaml
+      caseId: demoWorldSyncHealth
   - id: visualRegression
     fixtures: [suiteBaseline]
     tags: [requires-visual-regression]

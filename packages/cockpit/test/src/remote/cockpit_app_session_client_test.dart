@@ -49,14 +49,14 @@ void main() {
             request.response.write('{"ok":true}');
           case ('GET', '/ready'):
             request.response.write('{"ok":true,"ready":true}');
-          case ('POST', '/mock/apply'):
-          case ('POST', '/mock/clear'):
+          case ('POST', '/world/apply'):
+          case ('POST', '/world/clear'):
             await utf8.decoder.bind(request).join();
             request.response.write(
               jsonEncode(
-                const CockpitMockResult(
+                const CockpitWorldResult(
                   changed: true,
-                  state: CockpitMockState.inactive,
+                  state: CockpitWorldState.inactive,
                 ).toJson(),
               ),
             );
@@ -89,15 +89,15 @@ void main() {
       expect(await client.ready(), isTrue);
       expect((await client.readSnapshot()).routeName, '/home');
       expect(
-        (await client.applyMock(
-          CockpitMockScenario.fromJson(const <String, Object?>{
-            'scenario': 'offline',
-            'http': <Object?>[],
+        (await client.applyWorld(
+          CockpitWorld.fromJson(const <String, Object?>{
+            'schemaVersion': cockpitWorldSchemaVersion,
+            'world': 'offline',
           }),
         )).changed,
         isTrue,
       );
-      expect((await client.clearMock()).changed, isTrue);
+      expect((await client.clearWorld()).changed, isTrue);
 
       for (final req in seenRequests) {
         expect(req.token, 'secret-token');
@@ -125,7 +125,7 @@ void main() {
         client.ping,
         client.ready,
         client.readStatus,
-        client.clearMock,
+        client.clearWorld,
         client.waitForUiIdle,
       ]) {
         await expectLater(

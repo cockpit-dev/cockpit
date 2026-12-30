@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../foundation/cockpit_ids.dart';
 import '../foundation/cockpit_permissions.dart';
+import '../foundation/cockpit_world_document.dart';
 import '../infrastructure/cockpit_sdk_environment.dart';
 import '../platform/android/cockpit_android_device_readiness.dart';
 import '../remote/cockpit_android_port_forwarder.dart';
@@ -18,6 +19,7 @@ import 'cockpit_app_temp_store.dart';
 import 'cockpit_application_service_exception.dart';
 import 'cockpit_entrypoint_resolver.dart';
 import 'cockpit_compact_json.dart';
+import 'cockpit_world_service.dart';
 
 final class CockpitLaunchRemoteSessionRequest {
   const CockpitLaunchRemoteSessionRequest({
@@ -33,6 +35,8 @@ final class CockpitLaunchRemoteSessionRequest {
     this.authToken = '',
     this.persistHandlePath,
     this.launchConfiguration = CockpitFlutterLaunchConfiguration.empty,
+    this.world,
+    this.worldAssets = const <CockpitWorldAssetUpload>[],
   });
 
   final String projectDir;
@@ -50,6 +54,12 @@ final class CockpitLaunchRemoteSessionRequest {
   final String authToken;
   final String? persistHandlePath;
   final CockpitFlutterLaunchConfiguration launchConfiguration;
+
+  /// Baseline deterministic world pushed during launch bootstrap.
+  final CockpitWorld? world;
+
+  /// Pre-resolved binary asset uploads required by [world].
+  final List<CockpitWorldAssetUpload> worldAssets;
 }
 
 final class CockpitLaunchRemoteSessionResult {
@@ -154,6 +164,8 @@ final class CockpitLaunchRemoteSessionService {
     );
     CockpitRemoteAuthDartDefineFile? authFile;
     late final CockpitRemoteSessionHandle sessionHandle;
+    var worldBootstrapped = false;
+    final declaredWorld = request.world;
     try {
       if (authToken.isNotEmpty) {
         authFile = await CockpitRemoteAuthDartDefineFile.create(
@@ -175,6 +187,22 @@ final class CockpitLaunchRemoteSessionService {
           launchId: launchId,
           authToken: authToken,
           authTokenDartDefineFile: authFile?.path,
+          awaitBootstrap: declaredWorld != null,
+          onBootstrapping: declaredWorld == null
+              ? null
+              : (baseUri, remaining) async {
+                  worldBootstrapped = true;
+                  await cockpitBootstrapWorld(
+                    baseUri: baseUri,
+                    authToken: authToken,
+                    world: declaredWorld,
+                    assets: request.worldAssets,
+                    timeout: remaining > Duration.zero
+                        ? remaining
+                        : const Duration(seconds: 10),
+                    releaseBootstrap: true,
+                  );
+                },
           launchConfiguration: request.launchConfiguration,
           appEnvironment: prepared.environment,
         ),
@@ -193,6 +221,15 @@ final class CockpitLaunchRemoteSessionService {
       Error.throwWithStackTrace(error, stackTrace);
     } finally {
       await _deleteAuthFile(authFile);
+    }
+    if (declaredWorld != null && !worldBootstrapped) {
+      await cockpitBootstrapWorld(
+        baseUri: sessionHandle.baseUri,
+        authToken: sessionHandle.authToken,
+        world: declaredWorld,
+        assets: request.worldAssets,
+        timeout: request.launchTimeout,
+      );
     }
     final health = await _statusReader(
       sessionHandle.baseUri,

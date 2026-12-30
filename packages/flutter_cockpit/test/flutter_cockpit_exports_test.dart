@@ -16,5 +16,10 @@ void main() {
     expect(CockpitHitTestMissPolicy, isNotNull);
     expect(CockpitTextInputRequest, isNotNull);
     expect(CockpitPerformanceCollector, isNotNull);
+    expect(CockpitWorldController, isNotNull);
+    expect(CockpitWorldTransport, isNotNull);
+    expect(CockpitWorldAssetStore, isNotNull);
+    expect(FlutterCockpitWorldRestartConfiguration, isNotNull);
+    expect(CockpitWorld, isNotNull);
   });
 }

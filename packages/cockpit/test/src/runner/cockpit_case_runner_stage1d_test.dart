@@ -1,7 +1,8 @@
 import 'dart:io';
 
-import 'package:cockpit/src/adapters/cockpit_mock_adapter.dart';
 import 'package:cockpit/src/adapters/cockpit_recording_adapter.dart';
+import 'package:cockpit/src/adapters/cockpit_world_adapter.dart';
+import 'package:cockpit/src/foundation/cockpit_world_document.dart';
 import 'package:cockpit/src/artifacts/cockpit_test_attempt_recorder.dart';
 import 'package:cockpit/src/infrastructure/cockpit_monotonic_clock.dart';
 import 'package:cockpit/src/runner/cockpit_case_execution_control.dart';
@@ -19,13 +20,13 @@ import '../support/cockpit_case_runner_test_support.dart';
 
 void main() {
   test(
-    'preflight enforces safety policy on recording and mock steps',
+    'preflight enforces safety policy on recording and world steps',
     () async {
       final tempDir = await Directory.systemTemp.createTemp('cockpit_safety_');
       addTearDown(() => tempDir.delete(recursive: true));
 
-      final mockCase = CockpitTestCase(
-        id: 'mockCase',
+      final worldCase = CockpitTestCase(
+        id: 'worldCase',
         target: CockpitTestTargetRequirements(
           platform: 'android',
           targetKind: 'flutterApp',
@@ -33,28 +34,28 @@ void main() {
         ),
         steps: <CockpitTestStepTemplate>[
           CockpitTestStepTemplate(
-            stepId: 'applyMock',
-            operation: const CockpitTestMockOperationTemplate.inline(
-              CockpitMockScenario(name: 'empty', http: <CockpitMockHttpRule>[]),
+            stepId: 'applyWorld',
+            operation: CockpitTestWorldOperationTemplate.inline(
+              CockpitWorld(world: 'empty'),
             ),
           ),
         ],
       );
-      final mockResult =
+      final worldResult =
           await CockpitCaseRunner(
             automationAdapter: RecordingAutomationAdapter(),
-            mockAdapter: _NoopMockAdapter(),
+            worldAdapter: _NoopWorldAdapter(),
             secretResolver: RecordingSecretResolver('unused'),
             safetyPolicy: const CockpitDenySensitiveSafetyPolicy(),
           ).run(
-            compiled: _compiled(mockCase),
-            context: _context('mockCase'),
+            compiled: _compiled(worldCase),
+            context: _context('worldCase'),
             targetId: 'android_1',
             targetEnvironment: CockpitTestTargetEnvironment.production,
-            reportRoot: '${tempDir.path}/mock',
+            reportRoot: '${tempDir.path}/world',
           );
-      expect(mockResult.outcome, CockpitTestOutcome.blocked);
-      expect(mockResult.primaryError?.code, CockpitTestErrorCode.safetyDenied);
+      expect(worldResult.outcome, CockpitTestOutcome.blocked);
+      expect(worldResult.primaryError?.code, CockpitTestErrorCode.safetyDenied);
 
       final recordCase = CockpitTestCase(
         id: 'recordCase',
@@ -157,19 +158,24 @@ CockpitTestRunContext _context(String caseId) => CockpitTestRunContext(
   engineVersion: '5.0.0',
 );
 
-final class _NoopMockAdapter implements CockpitMockAdapter {
+final class _NoopWorldAdapter implements CockpitWorldAdapter {
   @override
-  Future<CockpitMockResult> apply(
-    CockpitMockScenario scenario, {
+  Future<CockpitWorldResult> apply(
+    CockpitWorld world, {
+    List<CockpitWorldAssetUpload> assets = const <CockpitWorldAssetUpload>[],
     required Duration timeout,
   }) => throw UnimplementedError();
 
   @override
-  Future<CockpitMockResult> clear({required Duration timeout}) =>
+  Future<CockpitWorldResult> clear({required Duration timeout}) =>
       throw UnimplementedError();
 
   @override
-  Future<CockpitMockResult> restore({required Duration timeout}) =>
+  Future<CockpitWorldResult> restore({required Duration timeout}) =>
+      throw UnimplementedError();
+
+  @override
+  Future<CockpitWorldState> readStatus({required Duration timeout}) =>
       throw UnimplementedError();
 }
 
@@ -204,7 +210,7 @@ final class _ThrowingDelegate implements CockpitCaseExecutionDelegate {
           evidence: CockpitTestEvidencePolicy(),
           safety: CockpitTestSafetyDeclaration(),
           sourcePath: r'$.finally[0]',
-          operation: const CockpitTestClearMockPlanOperation(),
+          operation: const CockpitTestClearWorldPlanOperation(),
         ),
       ];
 

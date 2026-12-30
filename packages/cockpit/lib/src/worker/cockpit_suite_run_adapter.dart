@@ -19,7 +19,9 @@ import '../suite/cockpit_suite_scheduler.dart';
 import '../test/cockpit_test_document_compiler.dart';
 import '../test/cockpit_test_execution_plan.dart';
 import '../test/cockpit_test_safety_policy.dart';
-import '../test/cockpit_test_scenario_file.dart';
+import '../foundation/cockpit_workspace_file_sandbox.dart';
+import '../test/cockpit_test_world_file.dart';
+import 'cockpit_case_world_files.dart';
 import '../test/cockpit_test_secret_resolver.dart';
 import '../test/cockpit_test_variable_binder.dart';
 import 'cockpit_case_run_adapter.dart';
@@ -52,7 +54,8 @@ final class CockpitSuiteRunAdapterFactory {
     required CockpitWorkerRunEventStore eventStore,
     required CockpitWorkerSuiteRunStore runStore,
     CockpitWorkerArtifactPublisher? artifactPublisher,
-    CockpitTestScenarioFileReader? scenarioFileReader,
+    CockpitTestWorldFileReader? worldFileReader,
+    String? workspaceRoot,
     DateTime Function()? utcNow,
   }) : _documents = documents,
        _sessions = sessions,
@@ -65,7 +68,8 @@ final class CockpitSuiteRunAdapterFactory {
        _eventStore = eventStore,
        _runStore = runStore,
        _artifactPublisher = artifactPublisher,
-       _scenarioFileReader = scenarioFileReader,
+       _worldFileReader = worldFileReader,
+       _workspaceRoot = workspaceRoot,
        _utcNow = utcNow ?? (() => DateTime.now().toUtc());
 
   final String workspaceId;
@@ -85,7 +89,8 @@ final class CockpitSuiteRunAdapterFactory {
   final CockpitWorkerRunEventStore _eventStore;
   final CockpitWorkerSuiteRunStore _runStore;
   final CockpitWorkerArtifactPublisher? _artifactPublisher;
-  final CockpitTestScenarioFileReader? _scenarioFileReader;
+  final CockpitTestWorldFileReader? _worldFileReader;
+  final String? _workspaceRoot;
   final DateTime Function() _utcNow;
 
   CockpitWorkspaceOperationAdapter
@@ -195,7 +200,8 @@ final class CockpitSuiteRunAdapterFactory {
       eventStore: _eventStore,
       runStore: _runStore,
       artifactPublisher: _artifactPublisher,
-      scenarioFileReader: _scenarioFileReader,
+      worldFileReader: _worldFileReader,
+      workspaceRoot: _workspaceRoot,
       initialSessionBindings: reservation.sessionBindings,
       utcNow: _utcNow,
     );
@@ -504,7 +510,8 @@ final class _SuiteAttemptExecution
     required CockpitWorkerRunEventStore eventStore,
     required CockpitWorkerSuiteRunStore runStore,
     required CockpitWorkerArtifactPublisher? artifactPublisher,
-    required CockpitTestScenarioFileReader? scenarioFileReader,
+    required CockpitTestWorldFileReader? worldFileReader,
+    required String? workspaceRoot,
     required Map<String, String> initialSessionBindings,
     required DateTime Function() utcNow,
   }) : _sessions = sessions,
@@ -516,7 +523,8 @@ final class _SuiteAttemptExecution
        _eventStore = eventStore,
        _runStore = runStore,
        _artifactPublisher = artifactPublisher,
-       _scenarioFileReader = scenarioFileReader,
+       _worldFileReader = worldFileReader,
+       _workspaceRoot = workspaceRoot,
        _utcNow = utcNow,
        _rowSessionAffinity = CockpitSuiteRowSessionAffinity(
          plan,
@@ -540,7 +548,9 @@ final class _SuiteAttemptExecution
   final CockpitWorkerRunEventStore _eventStore;
   final CockpitWorkerSuiteRunStore _runStore;
   final CockpitWorkerArtifactPublisher? _artifactPublisher;
-  final CockpitTestScenarioFileReader? _scenarioFileReader;
+  final CockpitTestWorldFileReader? _worldFileReader;
+  final String? _workspaceRoot;
+  final Set<String> _dirtyWorldSessionIds = <String>{};
   final DateTime Function() _utcNow;
   final CockpitSuiteRowSessionAffinity _rowSessionAffinity;
   final Map<String, Map<String, Future<_SuiteRowResourceBoundary>>>
@@ -671,9 +681,16 @@ final class _SuiteAttemptExecution
     final startedAt = _utcNow();
     late final CockpitTestExecutionPlan plan;
     try {
-      plan = CockpitTestVariableBinder(
-        scenarioFileReader: _scenarioFileReader,
+      final bound = CockpitTestVariableBinder(
+        worldFileReader: _worldFileReader,
       ).bind(compiled, inputs: node.inputs);
+      final root = _workspaceRoot;
+      plan = root != null
+          ? await cockpitResolvePlanWorldAssets(
+              bound,
+              sandbox: CockpitWorkspaceFileSandbox(root),
+            )
+          : bound;
     } on CockpitTestBindingException catch (error) {
       return _suiteRuntimeFailure(
         attemptId: attemptId,
@@ -686,11 +703,34 @@ final class _SuiteAttemptExecution
         retryable: false,
         details: <String, Object?>{'testError': error.error.toJson()},
       );
+    } on FormatException catch (error) {
+      return _suiteRuntimeFailure(
+        attemptId: attemptId,
+        attemptNumber: attemptNumber,
+        startedAt: startedAt,
+        targetId: node.targetId ?? 'unassigned',
+        code: CockpitTestErrorCode.validationFailed.name,
+        message: error.message,
+        category: CockpitErrorCategory.invalidInput,
+        retryable: false,
+      );
+    } on FileSystemException catch (error) {
+      return _suiteRuntimeFailure(
+        attemptId: attemptId,
+        attemptNumber: attemptNumber,
+        startedAt: startedAt,
+        targetId: node.targetId ?? 'unassigned',
+        code: CockpitTestErrorCode.validationFailed.name,
+        message: error.message,
+        category: CockpitErrorCategory.invalidInput,
+        retryable: false,
+      );
     }
-    late final CockpitWorkerHealthySession session;
+    late CockpitWorkerHealthySession session;
     late final _SuiteRowResourceBoundary? rowBoundary;
     try {
       session = await _selectSession(node);
+      session = await _recoverDirtyWorldIfNeeded(node, session);
       rowBoundary = await _rowResourceBoundary(node, session, attemptNumber);
     } on CockpitApplicationServiceException catch (error) {
       if (error.code != 'suiteSessionDrift' &&
@@ -808,7 +848,7 @@ final class _SuiteAttemptExecution
         captureAdapter: session.captureAdapter,
         recordingAdapter: session.recordingAdapter,
         performanceAdapter: session.performanceAdapter,
-        mockAdapter: session.mockAdapter,
+        worldAdapter: session.worldAdapter,
         systemAutomationAdapter: session.systemAutomationAdapter,
         systemCaptureAdapter: session.systemCaptureAdapter,
         systemRecordingAdapter: session.systemRecordingAdapter,
@@ -843,6 +883,15 @@ final class _SuiteAttemptExecution
         );
         result = await guardResources(run);
         runCompleted = true;
+        final worldCleanupFailed = result.steps.any(
+          (step) =>
+              step.stepId == 'residualWorld' &&
+              step.status != CockpitTestStepStatus.passed,
+        );
+        if (worldCleanupFailed ||
+            result.primaryError?.code == CockpitTestErrorCode.hardShutdown) {
+          _dirtyWorldSessionIds.add(session.sessionId);
+        }
       } finally {
         if (runCompleted) stage = 'redactionVerification';
         await scanner.verify(attemptRoot);
@@ -940,7 +989,7 @@ final class _SuiteAttemptExecution
       );
     }
     final isolation = node.isolation!;
-    late final CockpitWorkerHealthySession session;
+    late CockpitWorkerHealthySession session;
     try {
       session = await _selectSession(node);
     } on CockpitApplicationServiceException catch (error) {
@@ -969,6 +1018,23 @@ final class _SuiteAttemptExecution
       throw StateError('Suite isolation is missing its case row boundary.');
     }
     if (isolation == CockpitTestSuiteIsolation.sharedSession) {
+      if (_dirtyWorldSessionIds.contains(session.sessionId)) {
+        try {
+          session = await _recoverDirtyWorldIfNeeded(node, session);
+        } on CockpitApplicationServiceException catch (error) {
+          return _suiteRuntimeFailure(
+            attemptId: attemptId,
+            attemptNumber: attemptNumber,
+            startedAt: startedAt,
+            targetId: session.targetId,
+            code: error.code,
+            message: error.message,
+            category: CockpitErrorCategory.environment,
+            retryable: false,
+            details: error.details,
+          );
+        }
+      }
       final rawFinishedAt = _utcNow();
       final finishedAt = rawFinishedAt.isBefore(startedAt)
           ? startedAt
@@ -1096,6 +1162,28 @@ final class _SuiteAttemptExecution
       durationMs: finishedAt.difference(startedAt).inMilliseconds,
       targetId: session.targetId,
     );
+  }
+
+  Future<CockpitWorkerHealthySession> _recoverDirtyWorldIfNeeded(
+    CockpitSuitePlanNode node,
+    CockpitWorkerHealthySession session,
+  ) async {
+    if (!_dirtyWorldSessionIds.contains(session.sessionId)) {
+      return session;
+    }
+    final worldAdapter = session.worldAdapter;
+    if (worldAdapter != null) {
+      try {
+        await worldAdapter.restore(timeout: const Duration(seconds: 10));
+        _dirtyWorldSessionIds.remove(session.sessionId);
+        return session;
+      } on Object {
+        // Baseline restore failed: force-abort and recreate session.
+      }
+    }
+    _dirtyWorldSessionIds.remove(session.sessionId);
+    await session.forceAbort?.call();
+    return _selectSession(node);
   }
 
   Future<CockpitWorkerHealthySession> _selectSession(

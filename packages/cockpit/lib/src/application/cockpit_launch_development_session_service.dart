@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../development/cockpit_development_session_handle.dart';
 import '../development/cockpit_development_session_status.dart';
+import '../foundation/cockpit_world_document.dart';
 import '../remote/cockpit_android_port_forwarder.dart';
 import '../remote/cockpit_local_session_port_resolver.dart';
 import '../session/cockpit_flutter_launch_configuration.dart';
@@ -32,7 +33,8 @@ final class CockpitLaunchDevelopmentSessionRequest {
     this.persistHandlePath,
     this.persistAppHandlePath,
     this.launchConfiguration = CockpitFlutterLaunchConfiguration.empty,
-    this.mockScenario,
+    this.world,
+    this.worldAssets = const <CockpitWorldAssetUpload>[],
   });
 
   final String projectDir;
@@ -52,9 +54,11 @@ final class CockpitLaunchDevelopmentSessionRequest {
   final String? persistAppHandlePath;
   final CockpitFlutterLaunchConfiguration launchConfiguration;
 
-  /// The mock scenario the application starts with, before it makes a
-  /// request, or null when nothing is declared for its target.
-  final CockpitMockScenario? mockScenario;
+  /// The baseline `cockpit.world/v1` world pushed during launch bootstrap.
+  final CockpitWorld? world;
+
+  /// Pre-resolved binary asset uploads required by [world].
+  final List<CockpitWorldAssetUpload> worldAssets;
 }
 
 final class CockpitDevelopmentSessionBootstrap {
@@ -141,7 +145,8 @@ final class CockpitLaunchDevelopmentSessionService {
       persistHandlePath: request.persistHandlePath,
       persistAppHandlePath: request.persistAppHandlePath,
       launchConfiguration: request.launchConfiguration,
-      mockScenario: request.mockScenario,
+      world: request.world,
+      worldAssets: request.worldAssets,
     );
     final bootstrap = await _launcher(resolvedRequest);
     final persistedHandlePath = await _persistHandleIfRequested(

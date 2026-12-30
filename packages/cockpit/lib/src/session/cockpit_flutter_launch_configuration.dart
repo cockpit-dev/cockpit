@@ -581,6 +581,7 @@ List<String> cockpitBuildRemoteControlDartDefineArguments({
   required String flutterVersion,
   String? launchId,
   String? authTokenDartDefineFile,
+  bool awaitBootstrap = false,
   bool disableHttpNetworkObserver = false,
   bool disableRuntimeObserver = false,
   bool enableInteractionRecorder = false,
@@ -593,6 +594,7 @@ List<String> cockpitBuildRemoteControlDartDefineArguments({
       '--dart-define=FLUTTER_COCKPIT_REMOTE_LAUNCH_ID=$value',
     if (authTokenDartDefineFile case final value? when value.isNotEmpty)
       '--dart-define-from-file=$value',
+    if (awaitBootstrap) '--dart-define=FLUTTER_COCKPIT_AWAIT_BOOTSTRAP=true',
     if (disableHttpNetworkObserver)
       '--dart-define=FLUTTER_COCKPIT_ENABLE_HTTP_NETWORK_OBSERVER=false',
     if (disableRuntimeObserver)

@@ -13,6 +13,10 @@ Map<String, Object?> _sampleActionJson(CockpitTestActionKind kind) {
         'locator': locator,
         'activation': 'semantic',
       },
+      CockpitTestActionKind.assertWorldHits => <String, Object?>{
+        'ruleId': 'health',
+        'minHits': 1,
+      },
       CockpitTestActionKind.hover => <String, Object?>{'locator': locator},
       CockpitTestActionKind.wheel => <String, Object?>{
         'locator': locator,

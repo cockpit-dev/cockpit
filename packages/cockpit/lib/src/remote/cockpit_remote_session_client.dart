@@ -126,42 +126,150 @@ final class CockpitRemoteSessionClient {
     return CockpitViewportResizeResult.fromJson(payload);
   }
 
-  /// Replaces the scenario answering the application's HTTP traffic.
-  ///
-  /// The application records the change for a hot restart. A [persist] of
-  /// false keeps it to the isolate that is running.
-  Future<CockpitMockResult> applyMock(
-    CockpitMockScenario scenario, {
+  /// Uploads one raw binary world asset addressed by lowercase hex [sha256].
+  Future<void> uploadWorldAsset({
+    required String sha256,
+    required Stream<List<int>> bytes,
+    int? contentLength,
+    String contentType = 'application/octet-stream',
     Duration? requestTimeout,
-    bool persist = true,
     Future<void>? cancellation,
   }) async {
-    final payload = await _send(
-      method: 'POST',
-      path: '/mock/apply${persist ? '' : '?persist=false'}',
-      body: scenario.toJson(),
-      requestTimeout: requestTimeout,
-      cancellation: cancellation,
-    );
-    return CockpitMockResult.fromJson(payload);
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(sha256)) {
+      throw FormatException('Invalid world asset sha256 "$sha256".');
+    }
+    cockpitEnsureHttpRemoteBaseUri(_baseUri);
+    final path = '/world/assets/$sha256';
+    final client = _httpClientFactory();
+    try {
+      final requestFuture =
+          (() async {
+            final request = await client.openUrl(
+              'PUT',
+              _resolveRemotePath(path),
+            );
+            _applyAuthenticationHeaders(request);
+            request.headers.contentType = ContentType.parse(contentType);
+            if (contentLength != null) {
+              if (contentLength > cockpitWorldAssetMaximumBytes) {
+                throw FormatException(
+                  'World asset "$sha256" is $contentLength bytes, exceeding '
+                  'the $cockpitWorldAssetMaximumBytes byte limit.',
+                );
+              }
+              request.contentLength = contentLength;
+            }
+            await request.addStream(bytes);
+            final response = await request.close();
+            final payload = await utf8.decoder.bind(response).join();
+            if (response.statusCode < 200 || response.statusCode >= 300) {
+              final remoteError = _structuredRemoteError(payload);
+              if (_isTransientRemoteHttpError(remoteError.code)) {
+                throw _remoteUnavailable(
+                  method: 'PUT',
+                  path: path,
+                  error: StateError(remoteError.message),
+                  remoteCode: remoteError.code,
+                  remoteMessage: remoteError.message,
+                  remoteDetails: remoteError.remoteDetails,
+                  statusCode: response.statusCode,
+                );
+              }
+              throw _remoteHttpError(
+                statusCode: response.statusCode,
+                method: 'PUT',
+                path: path,
+                payload: payload,
+              );
+            }
+          })().timeout(
+            requestTimeout ?? _requestTimeout,
+            onTimeout: () {
+              client.close(force: true);
+              throw TimeoutException(
+                'Remote session request timed out for PUT $path.',
+              );
+            },
+          );
+      await _awaitRemoteCancellation(
+        requestFuture,
+        client: client,
+        cancellation: cancellation,
+      );
+    } on CockpitRemoteCommandCancelledException {
+      rethrow;
+    } on SocketException catch (error) {
+      throw _remoteUnavailable(method: 'PUT', path: path, error: error);
+    } on HttpException catch (error) {
+      throw _remoteUnavailable(method: 'PUT', path: path, error: error);
+    } on TimeoutException catch (error) {
+      throw _remoteUnavailable(method: 'PUT', path: path, error: error);
+    } finally {
+      client.close(force: true);
+    }
   }
 
-  /// Returns the application's HTTP traffic to the real network.
+  /// Replaces the deterministic world active in the application.
   ///
-  /// Like [applyMock], the change outlives a hot restart unless [persist] is
-  /// false.
-  Future<CockpitMockResult> clearMock({
+  /// The application records the change for a hot restart unless [persist] is
+  /// false, which keeps it transient to the running isolate.
+  Future<CockpitWorldResult> applyWorld(
+    CockpitWorld world, {
     Duration? requestTimeout,
     bool persist = true,
     Future<void>? cancellation,
   }) async {
     final payload = await _send(
       method: 'POST',
-      path: '/mock/clear${persist ? '' : '?persist=false'}',
+      path: '/world/apply${persist ? '' : '?persist=false'}',
+      body: world.toJson(),
       requestTimeout: requestTimeout,
       cancellation: cancellation,
     );
-    return CockpitMockResult.fromJson(payload);
+    return CockpitWorldResult.fromJson(payload);
+  }
+
+  /// Clears the active deterministic world in the application.
+  Future<CockpitWorldResult> clearWorld({
+    Duration? requestTimeout,
+    bool persist = true,
+    Future<void>? cancellation,
+  }) async {
+    final payload = await _send(
+      method: 'POST',
+      path: '/world/clear${persist ? '' : '?persist=false'}',
+      requestTimeout: requestTimeout,
+      cancellation: cancellation,
+    );
+    return CockpitWorldResult.fromJson(payload);
+  }
+
+  /// Reads the active world state and rule hit counters.
+  Future<CockpitWorldState> readWorldStatus({
+    Duration? requestTimeout,
+    Future<void>? cancellation,
+  }) async {
+    final payload = await _send(
+      method: 'GET',
+      path: '/world/status',
+      requestTimeout: requestTimeout,
+      cancellation: cancellation,
+    );
+    return CockpitWorldState.fromJson(payload);
+  }
+
+  /// Releases the cold-start bootstrap gate after initial world setup.
+  Future<void> releaseBootstrap({
+    Duration? requestTimeout,
+    Future<void>? cancellation,
+  }) async {
+    await _send(
+      method: 'POST',
+      path: '/bootstrap/release',
+      body: const <String, Object?>{},
+      requestTimeout: requestTimeout,
+      cancellation: cancellation,
+    );
   }
 
   Future<CockpitSnapshot> readSnapshot({

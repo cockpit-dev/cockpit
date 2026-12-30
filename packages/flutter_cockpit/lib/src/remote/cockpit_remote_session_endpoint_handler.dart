@@ -11,7 +11,8 @@ import '../errors/cockpit_command_error.dart';
 import '../model/cockpit_artifact_ref.dart';
 import '../model/cockpit_artifact_naming.dart';
 import '../model/cockpit_step_record.dart';
-import '../mock/cockpit_mock_controller.dart';
+import '../world/cockpit_world_asset_store.dart';
+import '../world/cockpit_world_controller.dart';
 import '../recording/cockpit_recording_request.dart';
 import '../recording/cockpit_recording_result.dart';
 import '../recording/cockpit_recording_session.dart';
@@ -55,7 +56,8 @@ typedef CockpitRemoteArtifactTempFileFactory =
     Future<File> Function(String basename);
 typedef CockpitRemoteInteractionRecorderProvider =
     CockpitInteractionRecorder? Function();
-typedef CockpitRemoteMockControllerProvider = CockpitMockController? Function();
+typedef CockpitRemoteWorldControllerProvider =
+    CockpitWorldController? Function();
 
 const Duration _defaultCommandExecutionTimeout = Duration(seconds: 30);
 // Strictly larger than the executor's 250ms hard-timeout grace so the
@@ -69,11 +71,19 @@ final class CockpitRemoteSessionEndpointRequest {
     required this.method,
     required this.uri,
     this.jsonBody = const <String, Object?>{},
+    this.binaryBody,
+    this.binaryStream,
+    this.contentType,
+    this.contentLength,
   });
 
   final String method;
   final Uri uri;
   final Map<String, Object?> jsonBody;
+  final List<int>? binaryBody;
+  final Stream<List<int>>? binaryStream;
+  final String? contentType;
+  final int? contentLength;
 }
 
 final class CockpitRemoteSessionEndpointResponse {
@@ -155,7 +165,7 @@ final class CockpitRemoteSessionEndpointHandler {
     required CockpitRemoteRecordingStarter startRecording,
     required CockpitRemoteRecordingStopper stopRecording,
     CockpitRemoteInteractionRecorderProvider? recorderProvider,
-    CockpitRemoteMockControllerProvider? mockControllerProvider,
+    CockpitRemoteWorldControllerProvider? worldControllerProvider,
     CockpitRemotePerformanceStarter? startPerformance,
     CockpitRemotePerformanceStopper? stopPerformance,
     CockpitRemoteArtifactTempFileFactory? artifactTempFileFactory,
@@ -170,7 +180,7 @@ final class CockpitRemoteSessionEndpointHandler {
        _startRecording = startRecording,
        _stopRecording = stopRecording,
        _recorderProvider = recorderProvider,
-       _mockControllerProvider = mockControllerProvider,
+       _worldControllerProvider = worldControllerProvider,
        _startPerformance = startPerformance,
        _stopPerformance = stopPerformance,
        _artifactTempFileFactory = artifactTempFileFactory,
@@ -186,7 +196,7 @@ final class CockpitRemoteSessionEndpointHandler {
   final CockpitRemoteRecordingStarter _startRecording;
   final CockpitRemoteRecordingStopper _stopRecording;
   final CockpitRemoteInteractionRecorderProvider? _recorderProvider;
-  final CockpitRemoteMockControllerProvider? _mockControllerProvider;
+  final CockpitRemoteWorldControllerProvider? _worldControllerProvider;
   final CockpitRemotePerformanceStarter? _startPerformance;
   final CockpitRemotePerformanceStopper? _stopPerformance;
   final CockpitRemoteArtifactTempFileFactory? _artifactTempFileFactory;
@@ -325,33 +335,56 @@ final class CockpitRemoteSessionEndpointHandler {
           return CockpitRemoteSessionEndpointResponse.json(
             (await resizer(viewportRequest)).toJson(),
           );
-        case ('POST', '/mock/apply'):
-          final applier = _mockControllerProvider?.call();
-          if (applier == null) {
-            return _mockUnavailableResponse();
+        case ('POST', '/world/apply'):
+          final controller = _worldControllerProvider?.call();
+          if (controller == null) {
+            return _worldUnavailableResponse();
           }
-          final scenario = _decodePayload(
-            () => CockpitMockScenario.fromJson(request.jsonBody),
+          final world = _decodePayload(
+            () => CockpitWorld.fromJson(request.jsonBody),
           );
-          applier.apply(
-            scenario,
-            persist: _persistsMockChange(request.uri.queryParameters),
+          final result = await controller.apply(
+            world,
+            persist: _persistsWorldChange(request.uri.queryParameters),
+          );
+          return CockpitRemoteSessionEndpointResponse.json(result.toJson());
+        case ('POST', '/world/clear'):
+          final controller = _worldControllerProvider?.call();
+          if (controller == null) {
+            return _worldUnavailableResponse();
+          }
+          final result = await controller.clear(
+            persist: _persistsWorldChange(request.uri.queryParameters),
+          );
+          return CockpitRemoteSessionEndpointResponse.json(result.toJson());
+        case ('GET', '/world/status'):
+          final controller = _worldControllerProvider?.call();
+          if (controller == null) {
+            return _worldUnavailableResponse();
+          }
+          return CockpitRemoteSessionEndpointResponse.json(
+            controller.state.toJson(),
+          );
+        case ('PUT', final path?) when _worldAssetDigest(path) != null:
+          final controller = _worldControllerProvider?.call();
+          if (controller == null) {
+            return _worldUnavailableResponse();
+          }
+          final digest = _worldAssetDigest(path)!;
+          final stream =
+              request.binaryStream ??
+              Stream<List<int>>.value(request.binaryBody ?? const <int>[]);
+          final expectedLength =
+              request.contentLength ?? request.binaryBody?.length;
+          final storedBytes = await controller.assets.putStream(
+            digest,
+            stream,
+            contentLength: expectedLength,
           );
           return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
-            'changed': true,
-            ...applier.state.toJson(),
-          });
-        case ('POST', '/mock/clear'):
-          final clearer = _mockControllerProvider?.call();
-          if (clearer == null) {
-            return _mockUnavailableResponse();
-          }
-          final changed = clearer.clear(
-            persist: _persistsMockChange(request.uri.queryParameters),
-          );
-          return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
-            'changed': changed,
-            ...clearer.state.toJson(),
+            'sha256': digest,
+            'bytes': storedBytes,
+            'totalBytes': controller.assets.totalBytes,
           });
         case ('POST', '/recording/start'):
           final recordingRequest = _decodePayload(
@@ -475,6 +508,26 @@ final class CockpitRemoteSessionEndpointHandler {
             statusCode: HttpStatus.notFound,
           );
       }
+    } on CockpitUnsupportedWorldTransportException catch (error) {
+      return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+        'error': 'unsupportedWorldTransport',
+        'message': error.message,
+        'unsupportedTransports': error.unsupportedTransports.toList(
+          growable: false,
+        )..sort(),
+        'supportedTransports': error.supportedTransports.toList(growable: false)
+          ..sort(),
+      }, statusCode: HttpStatus.notImplemented);
+    } on CockpitWorldAssetException catch (error) {
+      final statusCode = switch (error.code) {
+        'assetTooLarge' ||
+        'assetTotalLimitExceeded' => HttpStatus.requestEntityTooLarge,
+        _ => HttpStatus.badRequest,
+      };
+      return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+        'error': error.code,
+        'message': error.message,
+      }, statusCode: statusCode);
     } on FormatException catch (error) {
       return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
         'error': 'invalidPayload',
@@ -504,12 +557,12 @@ final class CockpitRemoteSessionEndpointHandler {
     }
   }
 
-  /// Mock routes answer 501 when the running app cannot mock traffic, so a
+  /// World routes answer 501 when the running app has no world controller so a
   /// caller can tell an unsupported target from a transport failure.
-  CockpitRemoteSessionEndpointResponse _mockUnavailableResponse() {
+  CockpitRemoteSessionEndpointResponse _worldUnavailableResponse() {
     return const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
-      'error': 'mockUnavailable',
-      'message': 'This session cannot mock network traffic.',
+      'error': 'worldUnavailable',
+      'message': 'This session does not expose a world controller.',
     }, statusCode: HttpStatus.notImplemented);
   }
 
@@ -522,11 +575,23 @@ final class CockpitRemoteSessionEndpointHandler {
     }, statusCode: HttpStatus.notFound);
   }
 
-  /// `persist=false` keeps a mock change to the running isolate. The default
+  /// `persist=false` keeps a world change to the running isolate. The default
   /// records it, so a hot restart finds the change again.
-  bool _persistsMockChange(Map<String, String> queryParameters) {
+  bool _persistsWorldChange(Map<String, String> queryParameters) {
     final raw = queryParameters['persist'];
     return raw == null || raw.isEmpty || _parseQueryBool('persist', raw);
+  }
+
+  String? _worldAssetDigest(String routePath) {
+    const prefix = '/world/assets/';
+    if (!routePath.startsWith(prefix)) {
+      return null;
+    }
+    final digest = routePath.substring(prefix.length);
+    if (digest.isEmpty || digest.contains('/')) {
+      return null;
+    }
+    return digest;
   }
 
   /// Parses the client-driven steps cursor: `after` is the number of steps
@@ -1376,7 +1441,6 @@ const Set<String> _nullPreservingJsonPayloadKeys = <String>{
   'appState',
   'actionResult',
   'world',
-  'mock',
   'data',
   'arguments',
   'actionArgs',

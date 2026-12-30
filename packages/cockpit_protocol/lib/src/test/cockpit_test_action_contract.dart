@@ -37,6 +37,7 @@ enum CockpitTestActionKind {
   assertVisible,
   assertText,
   assertScreenshot,
+  assertWorldHits,
   travel,
   system,
   captureScreenshot,
@@ -90,7 +91,11 @@ enum CockpitTestActionField {
   systemParameters('parameters', CockpitTestValueType.json),
   appActionName('action', CockpitTestValueType.string),
   appActionArguments('arguments', CockpitTestValueType.json),
-  snapshotOptions('snapshotOptions', CockpitTestValueType.json);
+  snapshotOptions('snapshotOptions', CockpitTestValueType.json),
+  ruleId('ruleId', CockpitTestValueType.string),
+  minHits('minHits', CockpitTestValueType.integer),
+  maxHits('maxHits', CockpitTestValueType.integer),
+  assertNoUnmatched('assertNoUnmatched', CockpitTestValueType.boolean);
 
   /// Creates a CockpitTestActionField.
   const CockpitTestActionField(this.wireName, this.valueType);
@@ -424,6 +429,16 @@ cockpitTestActionSpecs = <CockpitTestActionKind, CockpitTestActionSpec>{
       CockpitTestActionField.captureOptions,
     },
     requiredFields: <CockpitTestActionField>{CockpitTestActionField.baseline},
+    settlement: CockpitTestSettlement.none,
+  ),
+  CockpitTestActionKind.assertWorldHits: CockpitTestActionSpec(
+    locator: CockpitTestLocatorRequirement.forbidden,
+    allowedFields: <CockpitTestActionField>{
+      CockpitTestActionField.ruleId,
+      CockpitTestActionField.minHits,
+      CockpitTestActionField.maxHits,
+      CockpitTestActionField.assertNoUnmatched,
+    },
     settlement: CockpitTestSettlement.none,
   ),
   CockpitTestActionKind.travel: CockpitTestActionSpec(

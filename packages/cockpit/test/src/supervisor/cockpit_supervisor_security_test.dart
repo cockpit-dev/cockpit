@@ -95,8 +95,8 @@ void main() {
   test('sensitive workspace operations require explicit authorization', () {
     final policy = CockpitSupervisorAuthorizationPolicy();
     for (final kind in const <String>[
-      'mock.apply',
-      'mock.clear',
+      'world.apply',
+      'world.clear',
       'target.register',
       'viewport.set',
       'recorder.export',

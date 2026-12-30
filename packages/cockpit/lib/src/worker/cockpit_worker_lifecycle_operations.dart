@@ -20,7 +20,6 @@ import '../session/cockpit_flutter_launch_configuration.dart';
 import '../system_control/cockpit_system_control_action_service.dart';
 import '../system_control/cockpit_system_control_service.dart';
 import '../targets/cockpit_target_handle.dart';
-import 'cockpit_mock_declaration_store.dart';
 import 'cockpit_worker_application_support.dart';
 import 'cockpit_worker_development_session_runtime.dart';
 import 'cockpit_worker_forwarded_port_handoff.dart';
@@ -28,10 +27,12 @@ import 'cockpit_worker_resource_grant.dart';
 import 'cockpit_worker_runtime_registry.dart';
 import 'cockpit_worker_system_action_parameters.dart';
 import 'cockpit_workspace_operation_registry.dart';
+import 'cockpit_world_declaration_store.dart';
 
 final class CockpitWorkerLifecycleOperations {
   CockpitWorkerLifecycleOperations({
     required this.workspaceId,
+    String? workspaceRoot,
     required CockpitWorkerRuntimeRegistry registry,
     required CockpitWorkerTargetResolver targets,
     required CockpitWorkerForwardedPortHandoff portHandoff,
@@ -48,11 +49,12 @@ final class CockpitWorkerLifecycleOperations {
     CockpitSystemControlActionService? systemActionService,
     void Function(String value)? sensitiveValueRegistrar,
     void Function(String message)? diagnosticLogger,
-    CockpitMockDeclarationStore? mockDeclarations,
-  }) : _registry = registry,
+    CockpitWorldDeclarationStore? worldDeclarations,
+  }) : _workspaceRoot = workspaceRoot ?? registry.workspaceRoot,
+       _registry = registry,
        _targets = targets,
-       _mockDeclarations =
-           mockDeclarations ?? CockpitMockDeclarationStore.memory(),
+       _worldDeclarations =
+           worldDeclarations ?? CockpitWorldDeclarationStore.memory(),
        _portHandoff = portHandoff,
        _developmentRuntime = developmentRuntime,
        _launchApp =
@@ -106,9 +108,10 @@ final class CockpitWorkerLifecycleOperations {
   };
 
   final String workspaceId;
+  final String _workspaceRoot;
   final CockpitWorkerRuntimeRegistry _registry;
   final CockpitWorkerTargetResolver _targets;
-  final CockpitMockDeclarationStore _mockDeclarations;
+  final CockpitWorldDeclarationStore _worldDeclarations;
   final CockpitWorkerForwardedPortHandoff _portHandoff;
   final CockpitWorkerDevelopmentSessionRuntime _developmentRuntime;
   final CockpitLaunchAppService _launchApp;
@@ -430,6 +433,10 @@ final class CockpitWorkerLifecycleOperations {
         context: context,
         operation: () async {
           await _stopExistingAppsForTarget(target.targetId);
+          final declaredWorld = await _worldDeclarations.resolveForTarget(
+            workspaceRoot: _workspaceRoot,
+            registration: target.registration,
+          );
           return _launchApp.launch(
             CockpitLaunchAppRequest(
               projectDir: target.projectDir,
@@ -444,6 +451,8 @@ final class CockpitWorkerLifecycleOperations {
               authenticationEnabled: authentication.enabled,
               authToken: authentication.token,
               launchConfiguration: launchConfiguration,
+              world: declaredWorld?.world,
+              worldAssets: declaredWorld?.assets ?? const [],
             ),
           );
         },
@@ -564,6 +573,10 @@ final class CockpitWorkerLifecycleOperations {
         context: context,
         operation: () async {
           await _stopExistingAppsForTarget(target.targetId);
+          final declaredWorld = await _worldDeclarations.resolveForTarget(
+            workspaceRoot: _workspaceRoot,
+            registration: target.registration,
+          );
           return _launchTarget.launch(
             CockpitLaunchTargetRequest(
               projectDir: target.projectDir,
@@ -579,6 +592,8 @@ final class CockpitWorkerLifecycleOperations {
               authenticationEnabled: authentication.enabled,
               authToken: authentication.token,
               launchConfiguration: launchConfiguration,
+              world: declaredWorld?.world,
+              worldAssets: declaredWorld?.assets ?? const [],
             ),
           );
         },
@@ -1033,25 +1048,29 @@ final class CockpitWorkerLifecycleOperations {
         deadline: context.deadline,
         launch: (port) => runWorkerApplicationOperation(
           context: context,
-          // The launch starts from the scenario declared for this target.
-          operation: () async => _developmentRuntime.launch(
-            CockpitLaunchDevelopmentSessionRequest(
-              projectDir: target.projectDir,
-              target: target.launchEntrypoint,
-              flavor: target.registration.flavor,
-              platform: target.registration.platform,
-              deviceId: target.registration.deviceId,
-              sessionPort: port,
-              launchTimeout: timeout,
-              allowSessionPortFallback: false,
-              authenticationEnabled: authenticationEnabled,
-              authToken: authToken,
-              launchConfiguration: launchConfiguration,
-              mockScenario: await _mockDeclarations.scenarioOf(
-                cockpitMockDeclarationKey(target.registration),
+          operation: () async {
+            final declaredWorld = await _worldDeclarations.resolveForTarget(
+              workspaceRoot: _workspaceRoot,
+              registration: target.registration,
+            );
+            return _developmentRuntime.launch(
+              CockpitLaunchDevelopmentSessionRequest(
+                projectDir: target.projectDir,
+                target: target.launchEntrypoint,
+                flavor: target.registration.flavor,
+                platform: target.registration.platform,
+                deviceId: target.registration.deviceId,
+                sessionPort: port,
+                launchTimeout: timeout,
+                allowSessionPortFallback: false,
+                authenticationEnabled: authenticationEnabled,
+                authToken: authToken,
+                launchConfiguration: launchConfiguration,
+                world: declaredWorld?.world,
+                worldAssets: declaredWorld?.assets ?? const [],
               ),
-            ),
-          ),
+            );
+          },
         ),
         commit: (result) async {
           final recorded = await _recordLaunchedApp(

@@ -68,66 +68,51 @@ final Map<String, Object?> _recordingRequest = _object(
   required: const <String>['purpose', 'name'],
 );
 
-const Map<String, Object?> _mockScenarioName = <String, Object?>{
+const Map<String, Object?> _worldName = <String, Object?>{
   'type': 'string',
   'pattern': r'^[^\s\x00-\x1f\x7f]{1,64}$',
-  'description': 'Scenario name, repeated on every entry it answers.',
+  'description': 'Deterministic world name, repeated on matched entries.',
 };
 
-Map<String, Object?> _mockStringMap(int maximum) => <String, Object?>{
+Map<String, Object?> _worldStringMap(int maximum) => <String, Object?>{
   'type': 'object',
   'additionalProperties': _boundedString(maximum),
 };
 
-final Map<String, Object?> _mockHttpRule = _object(
+final Map<String, Object?> _worldHttpRule = _object(
   properties: <String, Object?>{
     'id': <String, Object?>{
       ..._id,
-      'description': 'Rule id, unique within the scenario.',
+      'description': 'Rule id, unique within its layer.',
     },
     'path': <String, Object?>{
       ..._nonBlankBoundedString(2048),
       'description':
-          'Absolute request path. `*` matches within one segment and `**` '
-          'across segments.',
+          'Absolute request path. `*` matches one segment and `**` crosses '
+          'segments.',
     },
-    'method': <String, Object?>{
-      ..._nonBlankBoundedString(32),
-      'description': 'Request method to answer; omitted answers every method.',
-    },
-    'host': <String, Object?>{
-      ..._nonBlankBoundedString(255),
-      'description':
-          'Host to answer, with an optional `:port`; omitted '
-          'answers every host.',
-    },
-    'query': <String, Object?>{
-      ..._mockStringMap(4096),
-      'description': 'Query parameters a request has to carry, by value.',
+    'method': _nonBlankBoundedString(32),
+    'host': _nonBlankBoundedString(255),
+    'query': _worldStringMap(4096),
+    'matchHeaders': _worldStringMap(8192),
+    'matchBody': _jsonObject,
+    'mode': <String, Object?>{
+      'type': 'string',
+      'enum': <String>['respond', 'patch', 'sse', 'abort'],
     },
     'status': _boundedInteger(200, 599, value: 200),
-    'headers': <String, Object?>{
-      ..._mockStringMap(8192),
-      'description':
-          'Response headers by lowercase name. content-length, '
-          'transfer-encoding, and content-encoding are derived from the body.',
+    'headers': _jsonObject,
+    'body': _string,
+    'json': <String, Object?>{},
+    'bodyFile': _nonBlankBoundedString(4096),
+    'assetSha256': <String, Object?>{
+      'type': 'string',
+      'pattern': r'^[0-9a-f]{64}$',
     },
-    'body': <String, Object?>{
-      'description':
-          'Response body. A string is sent as text; any other JSON value is '
-          'sent as JSON. 204 and 304 cannot carry one.',
-    },
-    'delayMs': _boundedInteger(0, cockpitMockDelayMaximumMs, value: 0),
-    'times': <String, Object?>{
-      ..._boundedInteger(1, 2147483647),
-      'description':
-          'How many matching requests this rule answers; omitted answers all.',
-    },
-    'abort': <String, Object?>{
-      ..._boolean,
-      'description':
-          'Fail the request like a refused connection instead of answering.',
-    },
+    'patch': _jsonObject,
+    'events': _array(_jsonObject, maximum: cockpitWorldEventMaximumCount),
+    'delayMs': _boundedInteger(0, cockpitWorldDelayMaximumMs, value: 0),
+    'times': _boundedInteger(1, 2147483647),
   },
   required: const <String>['id', 'path'],
   precision: 'structural',
@@ -381,339 +366,363 @@ final Map<String, Map<String, Object?>> _requestSchemas =
       ..._applicationRequestSchemas,
     };
 
-final Map<String, Map<String, Object?>> _applicationRequestSchemas =
-    <String, Map<String, Object?>>{
-      'app.list': _object(),
-      'app.get': _object(
-        properties: <String, Object?>{
-          'appId': _id,
-          'profile': _profile,
-          'snapshotOptions': _snapshotOptions,
-        },
-        required: const <String>['appId'],
-        precision: 'structural',
-      ),
-      'target.list': _object(),
-      'target.get': _object(
-        properties: const <String, Object?>{'targetId': _id},
-        required: const <String>['targetId'],
-      ),
-      'target.inspect': _object(
-        properties: <String, Object?>{
-          'targetId': _id,
-          'profile': _profile,
-          'snapshotOptions': _snapshotOptions,
-        },
-        required: const <String>['targetId'],
-        precision: 'structural',
-      ),
-      'target.register': _object(
-        properties: <String, Object?>{
-          'platform': _boundedString(32),
-          'deviceId': _boundedString(256),
-          'entrypointDocumentId': _id,
-          'flavor': _boundedString(128),
-          'appId': <String, Object?>{..._boundedString(512), 'pattern': r'\S'},
-          'wdaUrl': _absoluteHttpUrl,
-          'cdpUrl': _absoluteWebSocketOrHttpUrl,
-          'targetKind': _enum(<String>[
-            'flutterApp',
-            'nativeApp',
-            'desktopApp',
-            'browserPage',
-            'systemSurface',
-            'device',
-            'hostWorkspace',
-          ], defaultValue: 'flutterApp'),
-          'mode': _enum(<String>[
-            'development',
-            'automation',
-          ], defaultValue: 'development'),
-          'environment': _enum(<String>[
-            'development',
-            'test',
-            'staging',
-            'production',
-            'unknown',
-          ], defaultValue: 'unknown'),
-        },
-        required: const <String>['platform', 'deviceId'],
-        precision: 'structural',
-        allOf: const <Map<String, Object?>>[
-          <String, Object?>{
-            'if': <String, Object?>{
-              'properties': <String, Object?>{
-                'targetKind': <String, Object?>{
-                  'enum': <String>['nativeApp', 'desktopApp', 'browserPage'],
-                },
-              },
-            },
-            'then': <String, Object?>{
-              'required': <String>['appId'],
+final Map<String, Map<String, Object?>>
+_applicationRequestSchemas = <String, Map<String, Object?>>{
+  'app.list': _object(),
+  'app.get': _object(
+    properties: <String, Object?>{
+      'appId': _id,
+      'profile': _profile,
+      'snapshotOptions': _snapshotOptions,
+    },
+    required: const <String>['appId'],
+    precision: 'structural',
+  ),
+  'target.list': _object(),
+  'target.get': _object(
+    properties: const <String, Object?>{'targetId': _id},
+    required: const <String>['targetId'],
+  ),
+  'target.inspect': _object(
+    properties: <String, Object?>{
+      'targetId': _id,
+      'profile': _profile,
+      'snapshotOptions': _snapshotOptions,
+    },
+    required: const <String>['targetId'],
+    precision: 'structural',
+  ),
+  'target.register': _object(
+    properties: <String, Object?>{
+      'platform': _boundedString(32),
+      'deviceId': _boundedString(256),
+      'entrypointDocumentId': _id,
+      'flavor': _boundedString(128),
+      'appId': <String, Object?>{..._boundedString(512), 'pattern': r'\S'},
+      'wdaUrl': _absoluteHttpUrl,
+      'cdpUrl': _absoluteWebSocketOrHttpUrl,
+      'targetKind': _enum(<String>[
+        'flutterApp',
+        'nativeApp',
+        'desktopApp',
+        'browserPage',
+        'systemSurface',
+        'device',
+        'hostWorkspace',
+      ], defaultValue: 'flutterApp'),
+      'mode': _enum(<String>[
+        'development',
+        'automation',
+      ], defaultValue: 'development'),
+      'environment': _enum(<String>[
+        'development',
+        'test',
+        'staging',
+        'production',
+        'unknown',
+      ], defaultValue: 'unknown'),
+    },
+    required: const <String>['platform', 'deviceId'],
+    precision: 'structural',
+    allOf: const <Map<String, Object?>>[
+      <String, Object?>{
+        'if': <String, Object?>{
+          'properties': <String, Object?>{
+            'targetKind': <String, Object?>{
+              'enum': <String>['nativeApp', 'desktopApp', 'browserPage'],
             },
           },
-        ],
-      ),
-      for (final kind in <String>['app.launch', 'target.launch'])
-        kind: _launchRequest(allowMode: true),
-      'session.remote.launch': _launchRequest(),
-      'session.development.launch': _launchRequest(),
-      'app.stop': _object(
-        properties: const <String, Object?>{'appId': _id},
-        required: const <String>['appId'],
-      ),
-      'session.remote.get': _sessionRequest(),
-      'session.remote.status': _sessionRequest(
-        properties: <String, Object?>{
-          'profile': _profile,
-          'snapshotOptions': _snapshotOptions,
         },
-        precision: 'structural',
-      ),
-      'snapshot.remote.read': _sessionRequest(
-        properties: <String, Object?>{
-          'profile': _profile,
-          'snapshotOptions': _snapshotOptions,
-          'compareAgainstSnapshotRef': _id,
+        'then': <String, Object?>{
+          'required': <String>['appId'],
         },
-        precision: 'structural',
-      ),
-      'snapshot.remote.collect': _sessionRequest(
-        properties: <String, Object?>{
-          'snapshotOptions': _snapshotOptions,
-          'downloadDiagnosticsArtifacts': _boolean,
+      },
+    ],
+  ),
+  for (final kind in <String>['app.launch', 'target.launch'])
+    kind: _launchRequest(allowMode: true),
+  'session.remote.launch': _launchRequest(),
+  'session.development.launch': _launchRequest(),
+  'app.stop': _object(
+    properties: const <String, Object?>{'appId': _id},
+    required: const <String>['appId'],
+  ),
+  'session.remote.get': _sessionRequest(),
+  'session.remote.status': _sessionRequest(
+    properties: <String, Object?>{
+      'profile': _profile,
+      'snapshotOptions': _snapshotOptions,
+    },
+    precision: 'structural',
+  ),
+  'snapshot.remote.read': _sessionRequest(
+    properties: <String, Object?>{
+      'profile': _profile,
+      'snapshotOptions': _snapshotOptions,
+      'compareAgainstSnapshotRef': _id,
+    },
+    precision: 'structural',
+  ),
+  'snapshot.remote.collect': _sessionRequest(
+    properties: <String, Object?>{
+      'snapshotOptions': _snapshotOptions,
+      'downloadDiagnosticsArtifacts': _boolean,
+    },
+    precision: 'structural',
+  ),
+  for (final kind in <String>['command.remote.execute', 'command.run'])
+    kind: _sessionRequest(
+      properties: <String, Object?>{
+        'command': _jsonObject,
+        'timeoutMs': _boundedInteger(1, 300000),
+        'profile': _profile,
+        'snapshotOptions': _snapshotOptions,
+        'compareAgainstSnapshotRef': _id,
+      },
+      required: const <String>['command'],
+      precision: 'structural',
+    ),
+  for (final kind in <String>['command.remote.batch', 'command.batch'])
+    kind: _sessionRequest(
+      properties: <String, Object?>{
+        'commands': _array(_commandBatchItem, minimum: 1, maximum: 1000),
+        'timeoutMs': _boundedInteger(1, 300000),
+        'profile': _profile,
+        'failFast': <String, Object?>{'type': 'boolean', 'default': true},
+        'recording': _recordingRequest,
+        'finalSnapshotProfile': _profile,
+        'finalSnapshotOptions': _snapshotOptions,
+      },
+      required: const <String>['commands'],
+      precision: 'structural',
+    ),
+  for (final kind in <String>['ui.remote.waitIdle', 'ui.waitIdle'])
+    kind: _sessionRequest(
+      properties: <String, Object?>{
+        'quietWindowMs': _boundedInteger(50, 60000, value: 500),
+        'timeoutMs': _boundedInteger(1, 300000, value: 30000),
+        'includeNetworkIdle': <String, Object?>{
+          'type': 'boolean',
+          'default': false,
         },
-        precision: 'structural',
-      ),
-      for (final kind in <String>['command.remote.execute', 'command.run'])
-        kind: _sessionRequest(
-          properties: <String, Object?>{
-            'command': _jsonObject,
-            'timeoutMs': _boundedInteger(1, 300000),
-            'profile': _profile,
-            'snapshotOptions': _snapshotOptions,
-            'compareAgainstSnapshotRef': _id,
-          },
-          required: const <String>['command'],
-          precision: 'structural',
-        ),
-      for (final kind in <String>['command.remote.batch', 'command.batch'])
-        kind: _sessionRequest(
-          properties: <String, Object?>{
-            'commands': _array(_commandBatchItem, minimum: 1, maximum: 1000),
-            'timeoutMs': _boundedInteger(1, 300000),
-            'profile': _profile,
-            'failFast': <String, Object?>{'type': 'boolean', 'default': true},
-            'recording': _recordingRequest,
-            'finalSnapshotProfile': _profile,
-            'finalSnapshotOptions': _snapshotOptions,
-          },
-          required: const <String>['commands'],
-          precision: 'structural',
-        ),
-      for (final kind in <String>['ui.remote.waitIdle', 'ui.waitIdle'])
-        kind: _sessionRequest(
-          properties: <String, Object?>{
-            'quietWindowMs': _boundedInteger(50, 60000, value: 500),
-            'timeoutMs': _boundedInteger(1, 300000, value: 30000),
-            'includeNetworkIdle': <String, Object?>{
-              'type': 'boolean',
-              'default': false,
-            },
-          },
-        ),
-      'session.development.get': _sessionRequest(),
-      'session.development.reload': _sessionRequest(
-        properties: <String, Object?>{
-          'mode': _enum(<String>[
-            'hot_reload',
-            'hot_restart',
-          ], defaultValue: 'hot_reload'),
-        },
-      ),
-      'session.development.stop': _sessionRequest(),
-      'development.probe.collect': _sessionRequest(
-        properties: <String, Object?>{
-          'profile': _enum(<String>[
-            'quick',
-            'interactive',
-            'diagnostic',
-            'forensic',
-          ], defaultValue: 'quick'),
-          'reason': _enum(<String>[
-            'manual',
-            'post_reload',
-            'post_action',
-            'failure',
-          ], defaultValue: 'manual'),
-          'checkpoint': _boundedString(256),
-        },
-      ),
-      'development.probe.compare': _sessionRequest(
-        properties: const <String, Object?>{
-          'fromProbeId': _id,
-          'toProbeId': _id,
-        },
-        required: const <String>['fromProbeId', 'toProbeId'],
-      ),
-      for (final kind in <String>['ui.inspect', 'surface.inspect'])
-        kind: _sessionRequest(
-          properties: <String, Object?>{
-            'profile': _profile,
-            'snapshotOptions': _snapshotOptions,
-            'compareAgainstSnapshotRef': _id,
-          },
-          precision: 'structural',
-        ),
-      for (final kind in <String>['logs.read', 'session.logs.read'])
-        kind: _sessionRequest(
-          properties: <String, Object?>{'maxLines': _boundedInteger(1, 5000)},
-        ),
-      'network.read': _sessionRequest(
-        properties: <String, Object?>{
-          'id': _networkRequestId,
-          'before': _networkRequestId,
-          'includeEntries': _boolean,
-          'onlyFailures': _boolean,
-          'method': _nonBlankBoundedString(32),
-          'uriContains': _nonBlankBoundedString(512),
-          'statusCodeAtLeast': _boundedInteger(100, 599),
-          'maxEntries': _boundedInteger(1, 1000),
-          'maxEndpointSummaries': _boundedInteger(1, 1000),
-        },
-      ),
-      'network.body': _sessionRequest(
-        properties: <String, Object?>{
-          'requestId': _networkRequestId,
-          'body': _enum(<String>['request', 'response', 'both']),
-          'raw': <String, Object?>{'type': 'boolean', 'default': false},
-        },
-        required: const <String>['requestId', 'body'],
-      ),
-      'errors.read': _sessionRequest(
-        properties: <String, Object?>{'maxErrors': _boundedInteger(1, 1000)},
-      ),
-      'evidence.screenshot.capture': _sessionRequest(
-        properties: <String, Object?>{
-          'name': _boundedString(128),
-          'reason': _enum(<String>[
-            'baseline',
-            'before_action',
-            'after_action',
-            'assertion_failure',
-            'acceptance',
-          ], defaultValue: 'acceptance'),
-          'includeSnapshot': _boolean,
-          'attachToStep': _boolean,
-          'captureProfile': _enum(<String>[
-            'diagnostic',
-            'acceptance',
-            'flutterPreferred',
-            'nativePreferred',
-          ]),
-          'allowFallback': _boolean,
-          'profile': _profile,
-          'timeoutMs': _boundedInteger(1, 300000),
-        },
-      ),
-      'shell.run': _object(
-        properties: <String, Object?>{
-          'command': _array(_boundedString(4096), minimum: 1, maximum: 128),
-          'timeoutMs': _boundedInteger(1, 300000),
-        },
-        required: const <String>['command'],
-      ),
-      'system.action': _object(
-        properties: <String, Object?>{
-          'sessionId': _sessionId,
-          'targetId': _id,
-          'action': _enum(_systemActionNames),
-          'parameters': _jsonObject,
-          'timeoutMs': _boundedInteger(1, 120000),
-        },
-        required: const <String>['action'],
-        precision: 'structural',
-        oneOf: const <Map<String, Object?>>[
+      },
+    ),
+  'session.development.get': _sessionRequest(),
+  'session.development.reload': _sessionRequest(
+    properties: <String, Object?>{
+      'mode': _enum(<String>[
+        'hot_reload',
+        'hot_restart',
+      ], defaultValue: 'hot_reload'),
+    },
+  ),
+  'session.development.stop': _sessionRequest(),
+  'development.probe.collect': _sessionRequest(
+    properties: <String, Object?>{
+      'profile': _enum(<String>[
+        'quick',
+        'interactive',
+        'diagnostic',
+        'forensic',
+      ], defaultValue: 'quick'),
+      'reason': _enum(<String>[
+        'manual',
+        'post_reload',
+        'post_action',
+        'failure',
+      ], defaultValue: 'manual'),
+      'checkpoint': _boundedString(256),
+    },
+  ),
+  'development.probe.compare': _sessionRequest(
+    properties: const <String, Object?>{'fromProbeId': _id, 'toProbeId': _id},
+    required: const <String>['fromProbeId', 'toProbeId'],
+  ),
+  for (final kind in <String>['ui.inspect', 'surface.inspect'])
+    kind: _sessionRequest(
+      properties: <String, Object?>{
+        'profile': _profile,
+        'snapshotOptions': _snapshotOptions,
+        'compareAgainstSnapshotRef': _id,
+      },
+      precision: 'structural',
+    ),
+  for (final kind in <String>['logs.read', 'session.logs.read'])
+    kind: _sessionRequest(
+      properties: <String, Object?>{'maxLines': _boundedInteger(1, 5000)},
+    ),
+  'network.read': _sessionRequest(
+    properties: <String, Object?>{
+      'id': _networkRequestId,
+      'before': _networkRequestId,
+      'includeEntries': _boolean,
+      'onlyFailures': _boolean,
+      'method': _nonBlankBoundedString(32),
+      'uriContains': _nonBlankBoundedString(512),
+      'statusCodeAtLeast': _boundedInteger(100, 599),
+      'maxEntries': _boundedInteger(1, 1000),
+      'maxEndpointSummaries': _boundedInteger(1, 1000),
+    },
+  ),
+  'network.body': _sessionRequest(
+    properties: <String, Object?>{
+      'requestId': _networkRequestId,
+      'body': _enum(<String>['request', 'response', 'both']),
+      'raw': <String, Object?>{'type': 'boolean', 'default': false},
+    },
+    required: const <String>['requestId', 'body'],
+  ),
+  'errors.read': _sessionRequest(
+    properties: <String, Object?>{'maxErrors': _boundedInteger(1, 1000)},
+  ),
+  'evidence.screenshot.capture': _sessionRequest(
+    properties: <String, Object?>{
+      'name': _boundedString(128),
+      'reason': _enum(<String>[
+        'baseline',
+        'before_action',
+        'after_action',
+        'assertion_failure',
+        'acceptance',
+      ], defaultValue: 'acceptance'),
+      'includeSnapshot': _boolean,
+      'attachToStep': _boolean,
+      'captureProfile': _enum(<String>[
+        'diagnostic',
+        'acceptance',
+        'flutterPreferred',
+        'nativePreferred',
+      ]),
+      'allowFallback': _boolean,
+      'profile': _profile,
+      'timeoutMs': _boundedInteger(1, 300000),
+    },
+  ),
+  'shell.run': _object(
+    properties: <String, Object?>{
+      'command': _array(_boundedString(4096), minimum: 1, maximum: 128),
+      'timeoutMs': _boundedInteger(1, 300000),
+    },
+    required: const <String>['command'],
+  ),
+  'system.action': _object(
+    properties: <String, Object?>{
+      'sessionId': _sessionId,
+      'targetId': _id,
+      'action': _enum(_systemActionNames),
+      'parameters': _jsonObject,
+      'timeoutMs': _boundedInteger(1, 120000),
+    },
+    required: const <String>['action'],
+    precision: 'structural',
+    oneOf: const <Map<String, Object?>>[
+      <String, Object?>{
+        'required': <String>['sessionId'],
+      },
+      <String, Object?>{
+        'required': <String>['targetId'],
+      },
+    ],
+    examples: const <Map<String, Object?>>[
+      <String, Object?>{
+        'sessionId': 'session-example',
+        'action': 'dismissSystemDialog',
+      },
+    ],
+  ),
+  for (final kind in <String>['app.reload', 'app.restart'])
+    kind: _sessionRequest(),
+  'viewport.set': _sessionRequest(
+    properties: <String, Object?>{
+      'width': <String, Object?>{
+        ..._boundedInteger(200, 8192),
+        'examples': <int>[800],
+      },
+      'height': <String, Object?>{
+        ..._boundedInteger(200, 8192),
+        'examples': <int>[600],
+      },
+    },
+    required: const <String>['width', 'height'],
+  ),
+  'world.status': _sessionRequest(),
+  'world.apply': _sessionRequest(
+    properties: <String, Object?>{
+      'schemaVersion': <String, Object?>{
+        'type': 'string',
+        'const': cockpitWorldSchemaVersion,
+      },
+      'world': _worldName,
+      'unmatchedPolicy': <String, Object?>{
+        'type': 'string',
+        'enum': <String>['passthrough', 'abort', 'fail'],
+      },
+      'environment': _jsonObject,
+      'http': _array(_worldHttpRule, maximum: cockpitWorldRuleMaximumCount),
+      'ws': _array(_jsonObject, maximum: cockpitWorldRuleMaximumCount),
+      'channel': _array(_jsonObject, maximum: cockpitWorldRuleMaximumCount),
+      'fixtures': _array(_jsonObject, maximum: cockpitWorldFixtureMaximumCount),
+      'extensions': _jsonObject,
+      'persist': _boolean,
+    },
+    required: const <String>['world'],
+    precision: 'structural',
+    examples: const <Map<String, Object?>>[
+      <String, Object?>{
+        'sessionId': 'session-example',
+        'schemaVersion': cockpitWorldSchemaVersion,
+        'world': 'relay-degraded',
+        'http': <Object?>[
           <String, Object?>{
-            'required': <String>['sessionId'],
-          },
-          <String, Object?>{
-            'required': <String>['targetId'],
-          },
-        ],
-        examples: const <Map<String, Object?>>[
-          <String, Object?>{
-            'sessionId': 'session-example',
-            'action': 'dismissSystemDialog',
+            'id': 'health',
+            'path': '/sync/health',
+            'status': 503,
+            'json': <String, Object?>{'message': 'upstream unavailable'},
           },
         ],
-      ),
-      for (final kind in <String>['app.reload', 'app.restart'])
-        kind: _sessionRequest(),
-      'viewport.set': _sessionRequest(
-        properties: <String, Object?>{
-          'width': <String, Object?>{
-            ..._boundedInteger(200, 8192),
-            'examples': <int>[800],
-          },
-          'height': <String, Object?>{
-            ..._boundedInteger(200, 8192),
-            'examples': <int>[600],
-          },
-        },
-        required: const <String>['width', 'height'],
-      ),
-      'mock.apply': _sessionRequest(
-        properties: <String, Object?>{
-          'scenario': _mockScenarioName,
-          'http': _array(_mockHttpRule, maximum: cockpitMockRuleMaximumCount),
-          'persist': _boolean,
-        },
-        required: const <String>['scenario'],
-        precision: 'structural',
-        examples: const <Map<String, Object?>>[
-          <String, Object?>{
-            'sessionId': 'session-example',
-            'scenario': 'relay-degraded',
-            'http': <Object?>[
-              <String, Object?>{
-                'id': 'health',
-                'path': '/sync/health',
-                'status': 503,
-                'body': <String, Object?>{'message': 'upstream unavailable'},
-              },
-            ],
-          },
-        ],
-      ),
-      'mock.clear': _sessionRequest(
-        properties: <String, Object?>{'persist': _boolean},
-      ),
-      'recording.start': _sessionRequest(
-        properties: <String, Object?>{'recording': _recordingRequest},
-        precision: 'structural',
-      ),
-      'recording.stop': _object(
-        properties: const <String, Object?>{'recordingId': _id},
-        required: const <String>['recordingId'],
-      ),
-      'recorder.start': _sessionRequest(
-        properties: <String, Object?>{'name': _boundedString(256)},
-      ),
-      for (final kind in const <String>[
-        'recorder.pause',
-        'recorder.resume',
-        'recorder.stop',
-        'recorder.get',
-        'recorder.export',
-      ])
-        kind: _sessionRequest(),
-      'recorder.steps': _sessionRequest(
-        properties: <String, Object?>{
-          'after': _boundedInteger(0, 1000000, value: 0),
-        },
-      ),
-    };
+      },
+    ],
+  ),
+  'world.clear': _object(
+    properties: const <String, Object?>{
+      'sessionId': _id,
+      'targetId': _id,
+      'persist': _boolean,
+    },
+    oneOf: const <Map<String, Object?>>[
+      <String, Object?>{
+        'required': <String>['sessionId'],
+      },
+      <String, Object?>{
+        'required': <String>['targetId'],
+      },
+    ],
+  ),
+  'recording.start': _sessionRequest(
+    properties: <String, Object?>{'recording': _recordingRequest},
+    precision: 'structural',
+  ),
+  'recording.stop': _object(
+    properties: const <String, Object?>{'recordingId': _id},
+    required: const <String>['recordingId'],
+  ),
+  'recorder.start': _sessionRequest(
+    properties: <String, Object?>{'name': _boundedString(256)},
+  ),
+  for (final kind in const <String>[
+    'recorder.pause',
+    'recorder.resume',
+    'recorder.stop',
+    'recorder.get',
+    'recorder.export',
+  ])
+    kind: _sessionRequest(),
+  'recorder.steps': _sessionRequest(
+    properties: <String, Object?>{
+      'after': _boundedInteger(0, 1000000, value: 0),
+    },
+  ),
+};
 
 Map<String, Object?> _launchRequest({bool allowMode = false}) => _object(
   properties: <String, Object?>{

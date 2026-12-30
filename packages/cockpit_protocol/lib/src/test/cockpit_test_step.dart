@@ -1,8 +1,9 @@
 import '../foundation/cockpit_foundation_value_reader.dart';
-import '../mock/cockpit_mock_scenario.dart';
+import '../world/cockpit_world.dart';
 import 'cockpit_test_action.dart';
 import 'cockpit_test_condition.dart';
 import 'cockpit_test_policy.dart';
+import 'cockpit_test_value.dart';
 import 'cockpit_test_value_reader.dart';
 
 final class CockpitTestStepTemplate {
@@ -66,8 +67,8 @@ final class CockpitTestStepTemplate {
       'retry',
       'loop',
       'call',
-      'mock',
-      'clearMock',
+      'world',
+      'clearWorld',
     };
     CockpitTestValueReader.keys(
       json,
@@ -129,11 +130,11 @@ final class CockpitTestStepTemplate {
         json[operationName],
         path: '$path.$operationName',
       ),
-      'mock' => CockpitTestMockOperationTemplate.fromJson(
+      'world' => CockpitTestWorldOperationTemplate.fromJson(
         json[operationName],
         path: '$path.$operationName',
       ),
-      'clearMock' => CockpitTestClearMockOperationTemplate.fromJson(
+      'clearWorld' => CockpitTestClearWorldOperationTemplate.fromJson(
         json[operationName],
         path: '$path.$operationName',
       ),
@@ -443,79 +444,112 @@ final class CockpitTestStopPerformanceOperationTemplate
   }
 }
 
-/// Makes a scenario answer the application's HTTP traffic from this step on.
+/// Applies a deterministic `cockpit.world/v1` world from this step on.
 ///
-/// The scenario is read from a file under the workspace, or declared by the
-/// step itself. Either way it lasts for the run only: when the run ends, the
-/// runner returns the application to the scenario its target declares, or to
-/// the real network when it declares none.
-final class CockpitTestMockOperationTemplate
+/// The world is loaded from a workspace-relative [file] (supporting `$var` /
+/// `$template` substitution) or declared inline as a [CockpitWorld]. Either
+/// way it lasts for the run only: when the run ends, the runner restores the
+/// world declared by the target, or clears the active world when none is
+/// declared.
+final class CockpitTestWorldOperationTemplate
     extends CockpitTestOperationTemplate {
-  /// Reads the scenario from [file], a path relative to the workspace root
-  /// that stays inside it.
-  CockpitTestMockOperationTemplate.file(String file)
-    : scenario = null,
-      file = CockpitFoundationValueReader.relativePath(file, r'$.file');
+  /// Loads the world from [file], a workspace-relative path or template value.
+  CockpitTestWorldOperationTemplate.file(
+    CockpitTestTemplateValue file, {
+    String path = r'$.file',
+  }) : world = null,
+       file = _validateFileTemplate(file, path);
 
-  /// Takes the scenario as the step declares it.
-  const CockpitTestMockOperationTemplate.inline(this.scenario) : file = null;
+  /// Uses an inline [CockpitWorld] declared directly in the step.
+  const CockpitTestWorldOperationTemplate.inline(CockpitWorld this.world)
+    : file = null;
 
-  final String? file;
-  final CockpitMockScenario? scenario;
+  final CockpitTestTemplateValue? file;
+  final CockpitWorld? world;
+
+  static CockpitTestTemplateValue _validateFileTemplate(
+    CockpitTestTemplateValue value,
+    String path,
+  ) {
+    if (value.expectedType != CockpitTestValueType.string) {
+      throw FormatException('world.file must be a string value at $path.');
+    }
+    if (value.kind == CockpitTestTemplateValueKind.literal) {
+      CockpitFoundationValueReader.relativePath(value.value, path);
+    }
+    return value;
+  }
 
   @override
-  String get wireName => 'mock';
+  String get wireName => 'world';
 
   @override
   Object? toJson() {
     final file = this.file;
-    return file == null ? scenario!.toJson() : <String, Object?>{'file': file};
+    if (file != null) {
+      return <String, Object?>{'file': file.toJson()};
+    }
+    return world!.toJson();
   }
 
-  factory CockpitTestMockOperationTemplate.fromJson(
+  factory CockpitTestWorldOperationTemplate.fromJson(
     Object? value, {
     required String path,
   }) {
     final json = CockpitTestValueReader.object(value, path);
     CockpitTestValueReader.keys(json, const <String>{
       'file',
-      'scenario',
+      'schemaVersion',
+      'world',
+      'unmatchedPolicy',
+      'environment',
       'http',
+      'ws',
+      'channel',
+      'fixtures',
+      'extensions',
     }, path);
-    final inline = <String, Object?>{
-      if (json['scenario'] != null) 'scenario': json['scenario'],
-      if (json['http'] != null) 'http': json['http'],
-    };
-    final file = json['file'];
-    if ((file != null) == inline.isNotEmpty) {
+    final hasFile = json.containsKey('file');
+    final hasInline = json.keys.any((key) => key != 'file');
+    if (hasFile == hasInline) {
       throw FormatException(
-        'A mock step takes a file or a scenario at $path, not both.',
+        'A world step takes either "file" or an inline world declaration at $path.',
       );
     }
-    return file == null
-        ? CockpitTestMockOperationTemplate.inline(
-            CockpitMockScenario.fromJson(inline, path: path),
-          )
-        : CockpitTestMockOperationTemplate.file(file as String);
+    if (hasFile) {
+      final filePath = '$path.file';
+      final fileTemplate = CockpitTestTemplateValue.fromJson(
+        json['file'],
+        expectedType: CockpitTestValueType.string,
+        path: filePath,
+      );
+      return CockpitTestWorldOperationTemplate.file(
+        fileTemplate,
+        path: filePath,
+      );
+    }
+    return CockpitTestWorldOperationTemplate.inline(
+      CockpitWorld.fromJson(json, path: path, requireSchemaVersion: false),
+    );
   }
 }
 
-/// Makes the application reach the real network again from this step on.
+/// Clears the active deterministic world from this step on.
 ///
-/// Like a `mock` step it lasts for the run: when the run ends, the runner
-/// returns the application to the scenario its target declares, if any.
-final class CockpitTestClearMockOperationTemplate
+/// Like a `world` step it lasts for the run: when the run ends, the runner
+/// restores the world declared by the target, if any.
+final class CockpitTestClearWorldOperationTemplate
     extends CockpitTestOperationTemplate {
-  /// Creates a CockpitTestClearMockOperationTemplate.
-  const CockpitTestClearMockOperationTemplate();
+  /// Creates a CockpitTestClearWorldOperationTemplate.
+  const CockpitTestClearWorldOperationTemplate();
 
   @override
-  String get wireName => 'clearMock';
+  String get wireName => 'clearWorld';
 
   @override
   Object? toJson() => const <String, Object?>{};
 
-  factory CockpitTestClearMockOperationTemplate.fromJson(
+  factory CockpitTestClearWorldOperationTemplate.fromJson(
     Object? value, {
     required String path,
   }) {
@@ -524,7 +558,7 @@ final class CockpitTestClearMockOperationTemplate
       const <String>{},
       path,
     );
-    return const CockpitTestClearMockOperationTemplate();
+    return const CockpitTestClearWorldOperationTemplate();
   }
 }
 

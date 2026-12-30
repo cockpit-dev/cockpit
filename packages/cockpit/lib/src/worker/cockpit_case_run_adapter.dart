@@ -11,18 +11,20 @@ import '../foundation/cockpit_storage_key.dart';
 import '../application/cockpit_application_service_exception.dart';
 import '../adapters/cockpit_automation_adapter.dart';
 import '../adapters/cockpit_capture_adapter.dart';
-import '../adapters/cockpit_mock_adapter.dart';
 import '../adapters/cockpit_recording_adapter.dart';
 import '../adapters/cockpit_performance_adapter.dart';
+import '../adapters/cockpit_world_adapter.dart';
+import '../foundation/cockpit_workspace_file_sandbox.dart';
 import '../runner/cockpit_case_execution_control.dart';
 import '../runner/cockpit_case_runner.dart';
 import '../test/cockpit_test_document_compiler.dart';
 import '../test/cockpit_test_action_lowerer.dart';
 import '../test/cockpit_test_execution_plan.dart';
 import '../test/cockpit_test_safety_policy.dart';
-import '../test/cockpit_test_scenario_file.dart';
 import '../test/cockpit_test_secret_resolver.dart';
 import '../test/cockpit_test_variable_binder.dart';
+import '../test/cockpit_test_world_file.dart';
+import 'cockpit_case_world_files.dart';
 import 'cockpit_json_rpc_peer.dart';
 import 'cockpit_worker_artifact_publisher.dart';
 import 'cockpit_worker_resource_grant.dart';
@@ -50,7 +52,7 @@ final class CockpitWorkerHealthySession {
     this.captureAdapter,
     this.recordingAdapter,
     this.performanceAdapter,
-    this.mockAdapter,
+    this.worldAdapter,
     this.systemAutomationAdapter,
     this.systemCaptureAdapter,
     this.systemRecordingAdapter,
@@ -70,7 +72,7 @@ final class CockpitWorkerHealthySession {
   final CockpitCaptureAdapter? captureAdapter;
   final CockpitRecordingAdapter? recordingAdapter;
   final CockpitPerformanceAdapter? performanceAdapter;
-  final CockpitMockAdapter? mockAdapter;
+  final CockpitWorldAdapter? worldAdapter;
   final CockpitAutomationAdapter? systemAutomationAdapter;
   final CockpitCaptureAdapter? systemCaptureAdapter;
   final CockpitRecordingAdapter? systemRecordingAdapter;
@@ -474,7 +476,8 @@ final class CockpitCaseRunAdapterFactory {
     CockpitWorkerRunEventStore? eventStore,
     CockpitWorkerArtifactPublisher? artifactPublisher,
     CockpitWorkerCaseResultSanitizer? resultSanitizer,
-    CockpitTestScenarioFileReader? scenarioFileReader,
+    CockpitTestWorldFileReader? worldFileReader,
+    String? workspaceRoot,
     DateTime Function()? utcNow,
   }) : _caseIndex = caseIndex,
        _sessions = sessions,
@@ -489,7 +492,8 @@ final class CockpitCaseRunAdapterFactory {
        _eventStore = eventStore,
        _artifactPublisher = artifactPublisher,
        _resultSanitizer = resultSanitizer,
-       _scenarioFileReader = scenarioFileReader,
+       _worldFileReader = worldFileReader,
+       _workspaceRoot = workspaceRoot,
        _utcNow = utcNow ?? (() => DateTime.now().toUtc());
 
   final String workspaceId;
@@ -509,7 +513,8 @@ final class CockpitCaseRunAdapterFactory {
   final CockpitWorkerRunEventStore? _eventStore;
   final CockpitWorkerArtifactPublisher? _artifactPublisher;
   final CockpitWorkerCaseResultSanitizer? _resultSanitizer;
-  final CockpitTestScenarioFileReader? _scenarioFileReader;
+  final CockpitTestWorldFileReader? _worldFileReader;
+  final String? _workspaceRoot;
   final DateTime Function() _utcNow;
 
   CockpitWorkspaceOperationAdapter validationAdapter() =>
@@ -562,19 +567,41 @@ final class CockpitCaseRunAdapterFactory {
       final compiled = await _compiled(source);
       late final CockpitTestExecutionPlan plan;
       try {
-        plan = CockpitTestVariableBinder(
-          scenarioFileReader: _scenarioFileReader,
+        final bound = CockpitTestVariableBinder(
+          worldFileReader: _worldFileReader,
         ).bind(compiled, inputs: submission.inputs);
+        final root = _workspaceRoot;
+        plan = root != null
+            ? await cockpitResolvePlanWorldAssets(
+                bound,
+                sandbox: CockpitWorkspaceFileSandbox(root),
+              )
+            : bound;
       } on CockpitTestBindingException catch (error) {
         throw CockpitApplicationServiceException(
           code: error.error.code.name,
           message: error.error.message,
           details: <String, Object?>{'testError': error.error.toJson()},
         );
+      } on FormatException catch (error) {
+        throw CockpitApplicationServiceException(
+          code: CockpitTestErrorCode.validationFailed.name,
+          message: error.message,
+        );
+      } on FileSystemException catch (error) {
+        throw CockpitApplicationServiceException(
+          code: CockpitTestErrorCode.validationFailed.name,
+          message: error.message,
+        );
       }
+      final worldSummary = cockpitWorldSummaryOfPlan(plan);
       final reservation = await _runStore.reserve(
         idempotencyKey: context.idempotencyKey,
-        requestFingerprint: _requestFingerprint(submission, compiled),
+        requestFingerprint: _requestFingerprint(
+          submission,
+          compiled,
+          worldSummary: worldSummary,
+        ),
         caseId: compiled.testCase.id,
         proposedRunId: context.requestId,
         proposedAttemptId: _newId('at'),
@@ -626,6 +653,7 @@ final class CockpitCaseRunAdapterFactory {
           submission: submission,
           compiled: compiled,
           resolvedInputs: plan.resolvedInputs,
+          worldSummary: worldSummary,
           runId: runId,
           attemptId: attemptId,
           attemptRoot: attemptRoot,
@@ -832,7 +860,7 @@ final class CockpitCaseRunAdapterFactory {
         captureAdapter: session.captureAdapter,
         recordingAdapter: session.recordingAdapter,
         performanceAdapter: session.performanceAdapter,
-        mockAdapter: session.mockAdapter,
+        worldAdapter: session.worldAdapter,
         systemAutomationAdapter: session.systemAutomationAdapter,
         systemCaptureAdapter: session.systemCaptureAdapter,
         systemRecordingAdapter: session.systemRecordingAdapter,
@@ -1180,6 +1208,7 @@ final class CockpitCaseRunAdapterFactory {
     required CockpitRunSubmission submission,
     required CockpitCompiledTestCase compiled,
     required Map<String, Object?> resolvedInputs,
+    Map<String, Object?>? worldSummary,
     required String runId,
     required String attemptId,
     required String attemptRoot,
@@ -1206,7 +1235,8 @@ final class CockpitCaseRunAdapterFactory {
             entry.key: entry.value.secretReference,
       },
       'targetRequirements': compiled.testCase.target.toJson(),
-      if (submission.targetId != null) 'targetId': submission.targetId,
+      'targetId': ?submission.targetId,
+      'world': ?worldSummary,
     };
     final target = File('$attemptRoot/preparation.json');
     final temporary = File('$attemptRoot/.preparation.${_newId('wr')}.tmp');
@@ -1227,15 +1257,17 @@ final class CockpitCaseRunAdapterFactory {
 
   String _requestFingerprint(
     CockpitRunSubmission submission,
-    CockpitCompiledTestCase compiled,
-  ) {
+    CockpitCompiledTestCase compiled, {
+    Map<String, Object?>? worldSummary,
+  }) {
     final requiredFeatures = submission.requiredFeatures.toList()..sort();
     final normalized = _canonicalJsonValue(<String, Object?>{
       'workspaceId': submission.workspaceId,
       'sourceSha256': compiled.sourceSha256,
       'case': compiled.testCase.toJson(),
       'inputs': submission.inputs,
-      if (submission.targetId != null) 'targetId': submission.targetId,
+      'targetId': ?submission.targetId,
+      'world': ?worldSummary,
       'requiredFeatures': requiredFeatures,
     });
     return sha256.convert(utf8.encode(jsonEncode(normalized))).toString();

@@ -94,7 +94,7 @@ final class CockpitReadNetworkResult {
     required this.endpointSummariesTruncated,
     required this.recentFailures,
     this.routeName,
-    this.mock,
+    this.world,
     this.entries,
   });
 
@@ -107,8 +107,8 @@ final class CockpitReadNetworkResult {
   final bool endpointSummariesTruncated;
   final List<CockpitNetworkEntry> recentFailures;
 
-  /// The mock scenario answering traffic, or null when the app cannot mock.
-  final CockpitMockState? mock;
+  /// The active deterministic world state, or null when unsupported.
+  final CockpitWorldState? world;
   final List<CockpitNetworkEntry>? entries;
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -124,7 +124,7 @@ final class CockpitReadNetworkResult {
     'recentFailures': recentFailures
         .map((entry) => (entry.toJson()))
         .toList(growable: false),
-    if (mock != null) 'mock': mock!.toJson(),
+    if (world != null) 'world': world!.toJson(),
     'entries': entries
         ?.map((entry) => (entry.toJson()))
         .toList(growable: false),
@@ -237,7 +237,7 @@ final class CockpitReadNetworkService {
       endpointSummariesTruncated:
           network.endpointSummaries.length > endpointSummaries.length,
       recentFailures: recentFailures,
-      mock: network.mock,
+      world: network.world,
       entries: request.includeEntries
           ? List<CockpitNetworkEntry>.unmodifiable(network.entries)
           : null,

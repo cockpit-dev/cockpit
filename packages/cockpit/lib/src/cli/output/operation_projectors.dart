@@ -333,10 +333,11 @@ Map<String, Object?> _compactNetworkOutput(
     ..._pick(output, const <String>['available', 'routeName']),
     // A scenario in effect explains whatever the rows below show, and so
     // does the one the next launch would start from while it is another.
-    if (_compactMockState(output['mock']) case final Map<Object?, Object?> mock)
-      'mock': mock,
-    if (output['declaredMock'] case final String declared)
-      'declaredMock': declared,
+    if (_compactWorldState(output['world'])
+        case final Map<Object?, Object?> world)
+      'world': world,
+    if (output['declaredWorld'] case final String declared)
+      'declaredWorld': declared,
     if (summary is Map<Object?, Object?>)
       'summary': <String, Object?>{
         'total': summary['totalEntryCount'],
@@ -389,8 +390,11 @@ Map<String, Object?> _compactNetworkEntry(
     if (entry['protocol'] != null && entry['protocol'] != 'http')
       'protocol': entry['protocol'],
     if (entry['statusCode'] != null) 'status': entry['statusCode'],
-    if (entry['mock'] case final Map<Object?, Object?> mock)
-      'mock': Map<String, Object?>.from(mock),
+    if (entry['world'] case final Map<Object?, Object?> world)
+      'world': Map<String, Object?>.from(world),
+    if (entry['unmatchedHints'] case final List<Object?> hints
+        when hints.isNotEmpty)
+      'unmatchedHints': hints,
     'state': entry['state'],
     if (entry['durationMs'] != null) 'ms': entry['durationMs'],
     if (entry['error'] != null) 'error': entry['error'],

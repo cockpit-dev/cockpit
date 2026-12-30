@@ -324,101 +324,105 @@ void main() {
     expect(starterCommands.single, <String>['fvm', 'flutter']);
   });
 
-  test('launch hands the declared mock scenario to the application next to the '
-      'auth token', () async {
-    final project = await Directory.systemTemp.createTemp(
-      'cockpit-worker-mock-define-',
-    );
-    addTearDown(() => project.delete(recursive: true));
-    final entrypoint = File(p.join(project.path, 'cockpit', 'main.dart'));
-    await entrypoint.parent.create(recursive: true);
-    await entrypoint.writeAsString('void main() {}');
+  test(
+    'launch sets awaitBootstrap define instead of embedding world JSON',
+    () async {
+      final project = await Directory.systemTemp.createTemp(
+        'cockpit-worker-world-define-',
+      );
+      addTearDown(() => project.delete(recursive: true));
+      final entrypoint = File(p.join(project.path, 'cockpit', 'main.dart'));
+      await entrypoint.parent.create(recursive: true);
+      await entrypoint.writeAsString('void main() {}');
 
-    // What each launch gave `flutter run` through its dart define file,
-    // null when it gave none.
-    final defineFiles = <Map<String, Object?>?>[];
-    final launcher = CockpitDevelopmentSessionMachineLauncher(
-      machineClientStarter:
-          ({
-            required projectDir,
-            required target,
-            required deviceId,
-            flavor,
-            flutterCommand,
-            extraArgs = const <String>[],
-            environment,
-          }) async {
-            final argument = extraArgs.singleWhere(
-              (argument) => argument.startsWith('--dart-define-from-file='),
-              orElse: () => '',
-            );
-            defineFiles.add(
-              argument.isEmpty
-                  ? null
-                  : (jsonDecode(
-                              await File(
-                                argument.substring(
-                                  '--dart-define-from-file='.length,
-                                ),
-                              ).readAsString(),
-                            )
-                            as Map<Object?, Object?>)
-                        .cast<String, Object?>(),
-            );
-            return _exitingMachineClient();
-          },
-    );
-    final runtime = CockpitWorkerDevelopmentSessionRuntime(
-      appTempStore: _appTempStore(project),
-      machineLauncher: launcher,
-      flutterVersionReader: (_) async => '3.44.0',
-    );
-    Future<void> launch({
-      bool authenticationEnabled = false,
-      String authToken = '',
-      CockpitMockScenario? mockScenario,
-    }) => expectLater(
-      runtime.launch(
-        CockpitLaunchDevelopmentSessionRequest(
-          projectDir: project.path,
-          target: 'cockpit/main.dart',
-          platform: 'macos',
-          deviceId: 'macos',
-          sessionPort: 47331,
-          authenticationEnabled: authenticationEnabled,
-          authToken: authToken,
-          mockScenario: mockScenario,
+      final defineFiles = <Map<String, Object?>?>[];
+      final awaitBootstrapFlags = <bool>[];
+      final launcher = CockpitDevelopmentSessionMachineLauncher(
+        machineClientStarter:
+            ({
+              required projectDir,
+              required target,
+              required deviceId,
+              flavor,
+              flutterCommand,
+              extraArgs = const <String>[],
+              environment,
+            }) async {
+              awaitBootstrapFlags.add(
+                extraArgs.contains(
+                  '--dart-define=$cockpitWorldAwaitBootstrapDartDefineName=true',
+                ),
+              );
+              final argument = extraArgs.singleWhere(
+                (argument) => argument.startsWith('--dart-define-from-file='),
+                orElse: () => '',
+              );
+              defineFiles.add(
+                argument.isEmpty
+                    ? null
+                    : (jsonDecode(
+                                await File(
+                                  argument.substring(
+                                    '--dart-define-from-file='.length,
+                                  ),
+                                ).readAsString(),
+                              )
+                              as Map<Object?, Object?>)
+                          .cast<String, Object?>(),
+              );
+              return _exitingMachineClient();
+            },
+      );
+      final runtime = CockpitWorkerDevelopmentSessionRuntime(
+        appTempStore: _appTempStore(project),
+        machineLauncher: launcher,
+        flutterVersionReader: (_) async => '3.44.0',
+      );
+      Future<void> launch({
+        bool authenticationEnabled = false,
+        String authToken = '',
+        CockpitWorld? world,
+      }) => expectLater(
+        runtime.launch(
+          CockpitLaunchDevelopmentSessionRequest(
+            projectDir: project.path,
+            target: 'cockpit/main.dart',
+            platform: 'macos',
+            deviceId: 'macos',
+            sessionPort: 47331,
+            authenticationEnabled: authenticationEnabled,
+            authToken: authToken,
+            world: world,
+          ),
         ),
-      ),
-      throwsA(isA<CockpitApplicationServiceException>()),
-    );
+        throwsA(isA<CockpitApplicationServiceException>()),
+      );
 
-    await launch(
-      authenticationEnabled: true,
-      authToken: 'worker-dev-auth-token',
-      mockScenario: _mockScenario,
-    );
-    await launch(mockScenario: _mockScenario);
-    await launch(
-      authenticationEnabled: true,
-      authToken: 'worker-dev-auth-token',
-    );
-    await launch();
+      await launch(
+        authenticationEnabled: true,
+        authToken: 'worker-dev-auth-token',
+        world: _world,
+      );
+      await launch(world: _world);
+      await launch(
+        authenticationEnabled: true,
+        authToken: 'worker-dev-auth-token',
+      );
+      await launch();
 
-    expect(defineFiles, <Object?>[
-      <String, Object?>{
-        cockpitRemoteAuthDartDefineName: 'worker-dev-auth-token',
-        cockpitMockScenarioDartDefineName: _mockScenario.toJsonText(),
-      },
-      <String, Object?>{
-        cockpitMockScenarioDartDefineName: _mockScenario.toJsonText(),
-      },
-      <String, Object?>{
-        cockpitRemoteAuthDartDefineName: 'worker-dev-auth-token',
-      },
-      null,
-    ]);
-  });
+      expect(awaitBootstrapFlags, <bool>[true, true, false, false]);
+      expect(defineFiles, <Object?>[
+        <String, Object?>{
+          cockpitRemoteAuthDartDefineName: 'worker-dev-auth-token',
+        },
+        null,
+        <String, Object?>{
+          cockpitRemoteAuthDartDefineName: 'worker-dev-auth-token',
+        },
+        null,
+      ]);
+    },
+  );
 
   test(
     'runtime recovers a persisted session and detaches without stopping it',
@@ -697,9 +701,11 @@ CockpitFlutterRunMachineClient _exitingMachineClient() {
   return machineClient;
 }
 
-const _mockScenario = CockpitMockScenario(
-  name: 'relay-degraded',
-  http: [CockpitMockHttpRule(id: 'health', path: '/sync/health', status: 503)],
+final _world = CockpitWorld(
+  world: 'relay-degraded',
+  http: <CockpitWorldHttpRule>[
+    CockpitWorldHttpRule(id: 'health', path: '/sync/health', status: 503),
+  ],
 );
 
 final class _WorkerRecordingPortForwarder extends CockpitAndroidPortForwarder {

@@ -66,6 +66,7 @@ final class CockpitLaunchDevelopmentMachineSessionRequest {
     this.launchId,
     this.authToken = '',
     this.authTokenDartDefineFile,
+    this.awaitBootstrap = false,
     this.launchConfiguration = CockpitFlutterLaunchConfiguration.empty,
   });
 
@@ -82,6 +83,7 @@ final class CockpitLaunchDevelopmentMachineSessionRequest {
   final String? launchId;
   final String authToken;
   final String? authTokenDartDefineFile;
+  final bool awaitBootstrap;
   final CockpitFlutterLaunchConfiguration launchConfiguration;
 }
 
@@ -386,6 +388,7 @@ final class CockpitDevelopmentSessionMachineLauncher {
       flutterVersion: request.flutterVersion,
       launchId: request.launchId,
       authTokenDartDefineFile: request.authTokenDartDefineFile,
+      awaitBootstrap: request.awaitBootstrap,
       disableHttpNetworkObserver: disableIpv6UnsafeObservers,
       disableRuntimeObserver: disableIpv6UnsafeObservers,
       enableInteractionRecorder:

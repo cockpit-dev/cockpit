@@ -4,9 +4,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import '../mock/cockpit_mock_controller.dart';
-import '../mock/cockpit_mock_marker.dart';
-import 'cockpit_http_mock_request.dart';
+import '../world/cockpit_deferred_http_request.dart';
+import '../world/cockpit_http_world_request.dart';
+import '../world/cockpit_http_world_router.dart';
+import '../world/cockpit_http_world_transport.dart';
 import 'cockpit_network_entry.dart';
 import 'cockpit_network_endpoint_summary.dart';
 import 'cockpit_network_observer.dart';
@@ -17,6 +18,24 @@ import 'cockpit_web_socket_frame_decoder.dart';
 typedef CockpitNetworkTickHandler = Future<void> Function(Duration duration);
 typedef CockpitNetworkCaptureFilter = bool Function(String method, Uri uri);
 
+/// Bounded, optionally redacted request and response body capture keyed by
+/// [CockpitNetworkEntry.requestId] for `dev world capture` and Recorder 2.0.
+final class CockpitCapturedNetworkBody {
+  const CockpitCapturedNetworkBody({
+    required this.requestId,
+    this.requestBody,
+    this.responseBody,
+    this.requestBodyTruncated = false,
+    this.responseBodyTruncated = false,
+  });
+
+  final String requestId;
+  final String? requestBody;
+  final String? responseBody;
+  final bool requestBodyTruncated;
+  final bool responseBodyTruncated;
+}
+
 final class CockpitHttpNetworkObserver extends HttpOverrides
     implements CockpitNetworkObserver {
   CockpitHttpNetworkObserver({
@@ -26,6 +45,9 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
     this.maxBodyBytes = 4096,
     this.captureHeaders = true,
     this.captureBodies = true,
+    this.retainCapturedBodies = false,
+    this.maxCapturedBodyBytes = defaultMaxCapturedBodyBytes,
+    this.maxCapturedBodyEntries = defaultMaxCapturedBodyEntries,
     this.redact = true,
     this.maxWebSocketFrames = 24,
     this.maxWebSocketPreviewBytes = 1024,
@@ -33,12 +55,18 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
     CockpitNetworkTickHandler? tickHandler,
   }) : _tickHandler = tickHandler ?? _defaultTickHandler;
 
+  static const int defaultMaxCapturedBodyBytes = 128 * 1024;
+  static const int defaultMaxCapturedBodyEntries = 64;
+
   final int maxRetainedEntries;
   final int maxHeaderCount;
   final int maxHeaderValueLength;
   final int maxBodyBytes;
   final bool captureHeaders;
   final bool captureBodies;
+  final bool retainCapturedBodies;
+  final int maxCapturedBodyBytes;
+  final int maxCapturedBodyEntries;
   final bool redact;
   final int maxWebSocketFrames;
   final int maxWebSocketPreviewBytes;
@@ -46,16 +74,25 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
   final CockpitNetworkTickHandler _tickHandler;
   static const CockpitNetworkRedactor _redactor = CockpitNetworkRedactor();
 
-  /// The mock scenario consulted before a request reaches the network.
+  /// The HTTP world transport consulted before a request reaches the network.
   ///
   /// Null leaves every request to the network; matching is independent of
-  /// [captureFilter], so a filtered request is still mocked.
-  CockpitMockController? mock;
+  /// [captureFilter], so a filtered request is still handled by world rules.
+  CockpitHttpWorldTransport? world;
+
+  /// Optional callback fired for non-fatal world patching warnings (e.g. `br`
+  /// encoding or oversized upstream responses).
+  void Function(String message)? onWorldWarning;
+
+  /// Loopback port excluded from network capture (Cockpit's own bridge port).
+  int? excludedLoopbackPort;
 
   final ListQueue<CockpitNetworkEntry> _entries =
       ListQueue<CockpitNetworkEntry>();
   final LinkedHashMap<String, _CockpitPendingNetworkRecord> _pending =
       LinkedHashMap<String, _CockpitPendingNetworkRecord>();
+  final LinkedHashMap<String, CockpitCapturedNetworkBody> _capturedBodies =
+      LinkedHashMap<String, CockpitCapturedNetworkBody>();
   HttpOverrides? _parentOverrides;
   bool _parentOverridesLocked = false;
   int _requestCounter = 0;
@@ -105,8 +142,18 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
       inFlightCount: _inFlightCount,
       query: query,
       truncated: matchingEntries.length > visibleEntries.length,
-      mock: mock?.state,
+      world: world?.worldState,
     );
+  }
+
+  /// Reads the bounded, redacted body capture retained for [requestId] when
+  /// [retainCapturedBodies] and [captureBodies] are enabled.
+  CockpitCapturedNetworkBody? readCapturedBody(String requestId) {
+    final pending = _pending[requestId];
+    if (pending != null && retainCapturedBodies && captureBodies) {
+      return pending.buildCapturedBody(this);
+    }
+    return _capturedBodies[requestId];
   }
 
   @override
@@ -127,6 +174,7 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
   @override
   void clear() {
     _entries.clear();
+    _capturedBodies.clear();
     _lastActivityAt = DateTime.now().toUtc();
   }
 
@@ -136,6 +184,10 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
   }
 
   bool captures(String method, Uri uri) {
+    final selfPort = excludedLoopbackPort;
+    if (selfPort != null && _isLoopbackUriToPort(uri, selfPort)) {
+      return false;
+    }
     final filter = captureFilter;
     if (filter == null) return true;
     try {
@@ -143,6 +195,17 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
     } on Object {
       return true;
     }
+  }
+
+  static bool _isLoopbackUriToPort(Uri uri, int port) {
+    if (!uri.hasPort || uri.port != port) {
+      return false;
+    }
+    final host = uri.host.toLowerCase();
+    return host == '127.0.0.1' ||
+        host == 'localhost' ||
+        host == '::1' ||
+        host == '[::1]';
   }
 
   Map<String, String> snapshotHeaders(HttpHeaders headers) {
@@ -172,12 +235,25 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
     _pending.remove(pending.requestId);
     if (pending.countsAsInFlight) {
       pending.countsAsInFlight = false;
-      _inFlightCount = ((_inFlightCount - 1).clamp(0, maxRetainedEntries * 10));
+      _decrementInFlight();
     }
     _lastActivityAt = DateTime.now().toUtc();
     _entries.add(pending.buildEntry(this));
     while (_entries.length > maxRetainedEntries) {
       _entries.removeFirst();
+    }
+    if (retainCapturedBodies && captureBodies && maxCapturedBodyEntries > 0) {
+      _capturedBodies.remove(pending.requestId);
+      _capturedBodies[pending.requestId] = pending.buildCapturedBody(this);
+      while (_capturedBodies.length > maxCapturedBodyEntries) {
+        _capturedBodies.remove(_capturedBodies.keys.first);
+      }
+    }
+  }
+
+  void _decrementInFlight() {
+    if (_inFlightCount > 0) {
+      _inFlightCount -= 1;
     }
   }
 
@@ -195,7 +271,15 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
   void _markWebSocketOpened(_CockpitPendingNetworkRecord pending) {
     if (pending.countsAsInFlight) {
       pending.countsAsInFlight = false;
-      _inFlightCount = ((_inFlightCount - 1).clamp(0, maxRetainedEntries * 10));
+      _decrementInFlight();
+    }
+    _markActivity(pending);
+  }
+
+  void _markSseOpened(_CockpitPendingNetworkRecord pending) {
+    if (pending.countsAsInFlight) {
+      pending.countsAsInFlight = false;
+      _decrementInFlight();
     }
     _markActivity(pending);
   }
@@ -328,10 +412,11 @@ final class _CockpitObservedHttpClient implements HttpClient {
 
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) async {
-    final pending = observer.captures(method, url)
+    final normalizedMethod = method.toUpperCase();
+    final pending = observer.captures(normalizedMethod, url)
         ? _CockpitPendingNetworkRecord(
             requestId: observer.nextRequestId(),
-            method: method,
+            method: normalizedMethod,
             uri: url,
           )
         : null;
@@ -339,13 +424,14 @@ final class _CockpitObservedHttpClient implements HttpClient {
       _captureSafely(() => observer._markRequestStarted(pending));
     }
     try {
-      final routed = await _routeMock(
-        method,
+      final routed = await _routeWorld(
+        normalizedMethod,
         url,
         pending,
         const <RedirectInfo>[],
+        null,
       );
-      final request = routed ?? await _delegate.openUrl(method, url);
+      final request = routed ?? await _delegate.openUrl(normalizedMethod, url);
       return pending == null
           ? request
           : _CockpitObservedHttpClientRequest(
@@ -362,57 +448,105 @@ final class _CockpitObservedHttpClient implements HttpClient {
     }
   }
 
-  /// The request a mock rule answers, or null when [url] reaches the network.
-  Future<HttpClientRequest?> _routeMock(
+  /// Routes [url] against the active [CockpitHttpWorldTransport], or returns
+  /// null when the request passes through to [_delegate].
+  Future<HttpClientRequest?> _routeWorld(
     String method,
     Uri url,
     _CockpitPendingNetworkRecord? pending,
     List<RedirectInfo> redirects,
+    List<RedirectInfo>? networkRedirects,
   ) async {
-    final controller = observer.mock;
-    if (controller == null) {
+    final transport = observer.world;
+    if (transport == null) {
       return null;
     }
-    final scenario = controller.scenario;
-    if (scenario == null) {
+    final router = transport.router;
+    final assets = transport.assets;
+    if (router == null || assets == null) {
       return null;
     }
-    final rule = controller.matchHttp(method, url);
-    if (rule == null) {
+    final decision = transport.evaluateHead(method, url);
+    if (decision == null) {
       return null;
     }
-    final answer = _answerFor(pending, scenario.name);
-    answer?.ruleId = rule.id;
-    if (rule.abort) {
-      if (rule.delayMs > 0) {
-        await Future<void>.delayed(Duration(milliseconds: rule.delayMs));
-      }
-      throw SocketException(
-        'Connection ${rule.delayMs > 0 ? 'timed out' : 'refused'} by mock '
-        'rule "${rule.id}"',
-        port: url.port,
-      );
+    switch (decision) {
+      case CockpitHttpRouteMatched(:final worldName, :final routed):
+        return CockpitHttpWorldRequest(
+          method: method,
+          uri: url,
+          worldName: worldName,
+          routed: routed,
+          assets: assets,
+          delegate: _delegate,
+          redirects: redirects,
+          networkRedirects: networkRedirects,
+          connectionTimeout: _delegate.connectionTimeout,
+          onWarning: observer.onWorldWarning,
+          openHop: (hopMethod, hopUri, hops, sharedRedirects) async =>
+              await _routeWorld(
+                hopMethod,
+                hopUri,
+                pending,
+                hops,
+                sharedRedirects,
+              ) ??
+              _delegate.openUrl(hopMethod, hopUri),
+          answered: (answerWorld, ruleId, mode) {
+            pending?.setWorldAnswer(answerWorld, ruleId, mode);
+          },
+        );
+      case CockpitHttpRouteDeferred(:final worldName, :final candidates):
+        return CockpitDeferredHttpRequest(
+          method: method,
+          uri: url,
+          worldName: worldName,
+          candidates: candidates,
+          router: router,
+          assets: assets,
+          delegate: _delegate,
+          networkRedirects: networkRedirects,
+          connectionTimeout: _delegate.connectionTimeout,
+          onWarning: observer.onWorldWarning,
+          openHop: (hopMethod, hopUri, hops, sharedRedirects) async =>
+              await _routeWorld(
+                hopMethod,
+                hopUri,
+                pending,
+                hops,
+                sharedRedirects,
+              ) ??
+              _delegate.openUrl(hopMethod, hopUri),
+          answered: (answerWorld, ruleId, mode) {
+            pending?.setWorldAnswer(answerWorld, ruleId, mode);
+          },
+          onUnmatched: (hints) {
+            if (pending != null) {
+              pending.unmatchedHints = hints;
+            }
+          },
+          onUnmatchedFail: transport.recordUnmatchedFail,
+        );
+      case CockpitHttpRouteUnmatched(:final policy, :final hints):
+        if (pending != null) {
+          pending.unmatchedHints = hints;
+        }
+        switch (policy) {
+          case CockpitWorldUnmatchedPolicy.passthrough:
+            return null;
+          case CockpitWorldUnmatchedPolicy.abort:
+            throw HttpException(
+              'Unmatched request blocked by world unmatchedPolicy: abort',
+              uri: url,
+            );
+          case CockpitWorldUnmatchedPolicy.fail:
+            transport.recordUnmatchedFail();
+            throw HttpException(
+              'Unmatched request blocked by world unmatchedPolicy: fail',
+              uri: url,
+            );
+        }
     }
-    return CockpitHttpMockRequest(
-      method: method,
-      uri: url,
-      rule: rule,
-      redirects: redirects,
-      open: (hopMethod, hopUri, hops) async =>
-          await _routeMock(hopMethod, hopUri, pending, hops) ??
-          _delegate.openUrl(hopMethod, hopUri),
-      answered: (ruleId) => answer?.ruleId = ruleId,
-    );
-  }
-
-  _CockpitMockAnswer? _answerFor(
-    _CockpitPendingNetworkRecord? pending,
-    String scenario,
-  ) {
-    if (pending == null) {
-      return null;
-    }
-    return pending.mockAnswer ??= _CockpitMockAnswer(scenario);
   }
 
   @override
@@ -516,6 +650,19 @@ final class _CockpitObservedHttpClient implements HttpClient {
   set findProxy(String Function(Uri url)? f) => _delegate.findProxy = f;
 
   @override
+  set connectionFactory(
+    Future<ConnectionTask<Socket>> Function(
+      Uri url,
+      String? proxyHost,
+      int? proxyPort,
+    )?
+    f,
+  ) => _delegate.connectionFactory = f;
+
+  @override
+  set keyLog(Function(String line)? callback) => _delegate.keyLog = callback;
+
+  @override
   void addCredentials(
     Uri url,
     String realm,
@@ -555,7 +702,8 @@ final class _CockpitObservedHttpClientRequest implements HttpClientRequest {
   final HttpClientRequest _delegate;
   final CockpitHttpNetworkObserver observer;
   final _CockpitPendingNetworkRecord pending;
-  Future<HttpClientResponse>? _completion;
+  Future<HttpClientResponse>? _observedResponseFuture;
+  bool _closeCalled = false;
 
   @override
   HttpHeaders get headers => _delegate.headers;
@@ -598,16 +746,35 @@ final class _CockpitObservedHttpClientRequest implements HttpClientRequest {
   set contentLength(int value) => _delegate.contentLength = value;
 
   @override
+  bool get bufferOutput => _delegate.bufferOutput;
+
+  @override
+  set bufferOutput(bool value) => _delegate.bufferOutput = value;
+
+  @override
+  HttpConnectionInfo? get connectionInfo => _delegate.connectionInfo;
+
+  @override
   List<Cookie> get cookies => _delegate.cookies;
 
   @override
   Future<HttpClientResponse> get done =>
-      _completion ??= _observeCompletion(_delegate.done);
+      _observedResponseFuture ??= _observeCompletion(_delegate.done);
 
   @override
   void add(List<int> data) {
     _delegate.add(data);
     _captureSafely(() => pending.captureRequestBytes(data, observer));
+  }
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) {
+    _captureSafely(() {
+      pending.error = error.toString();
+      observer._markActivity(pending);
+      observer._finish(pending);
+    });
+    _delegate.addError(error, stackTrace);
   }
 
   @override
@@ -621,21 +788,18 @@ final class _CockpitObservedHttpClientRequest implements HttpClientRequest {
 
   @override
   void writeAll(Iterable<Object?> objects, [String separator = '']) {
-    var isFirst = true;
-    _delegate.writeAll(
-      objects.map((object) {
-        final value = '${object ?? ''}';
-        _captureSafely(
-          () => pending.captureRequestBytes(
-            encoding.encode('${isFirst ? '' : separator}$value'),
-            observer,
-          ),
-        );
-        isFirst = false;
-        return value;
-      }),
-      separator,
-    );
+    final materialized = objects
+        .map((object) => '${object ?? ''}')
+        .toList(growable: false);
+    _delegate.writeAll(materialized, separator);
+    if (materialized.isNotEmpty) {
+      _captureSafely(
+        () => pending.captureRequestBytes(
+          encoding.encode(materialized.join(separator)),
+          observer,
+        ),
+      );
+    }
   }
 
   @override
@@ -685,12 +849,11 @@ final class _CockpitObservedHttpClientRequest implements HttpClientRequest {
   }
 
   @override
-  Future<HttpClientResponse> close() =>
-      _completion ??= _observeCompletion(_delegate.close());
-
-  Future<HttpClientResponse> _observeCompletion(
-    Future<HttpClientResponse> completion,
-  ) async {
+  Future<HttpClientResponse> close() {
+    if (_closeCalled) {
+      return _observedResponseFuture!;
+    }
+    _closeCalled = true;
     _captureSafely(
       () => pending.captureRequestHeaders(
         observer.snapshotHeaders(_delegate.headers),
@@ -698,6 +861,20 @@ final class _CockpitObservedHttpClientRequest implements HttpClientRequest {
     );
     pending.requestClosed = true;
     _captureSafely(() => observer._markActivity(pending));
+    final closeFuture = _delegate.close();
+    final existing = _observedResponseFuture;
+    if (existing != null) {
+      // _delegate.done is already being observed; suppress duplicate unhandled
+      // errors from closeFuture while returning the single wrapped response.
+      closeFuture.ignore();
+      return existing;
+    }
+    return _observedResponseFuture = _observeCompletion(closeFuture);
+  }
+
+  Future<HttpClientResponse> _observeCompletion(
+    Future<HttpClientResponse> completion,
+  ) async {
     try {
       final response = await completion;
       pending.statusCode = response.statusCode;
@@ -708,8 +885,22 @@ final class _CockpitObservedHttpClientRequest implements HttpClientRequest {
         ),
       );
       _captureSafely(() => observer._markActivity(pending));
+      final contentType = response.headers.value(HttpHeaders.contentTypeHeader);
+      final isEventStream =
+          contentType != null &&
+          contentType.toLowerCase().contains('text/event-stream');
+      if (isEventStream) {
+        // Streaming SSE responses stay open indefinitely and must not wedge
+        // waitForNetworkIdle().
+        _captureSafely(() => observer._markSseOpened(pending));
+      }
+      final isNoBodyResponse =
+          response.statusCode == HttpStatus.noContent ||
+          response.statusCode == HttpStatus.notModified;
       if (response.statusCode != HttpStatus.switchingProtocols &&
-          (response.contentLength == 0 || method == 'HEAD')) {
+          (response.contentLength == 0 ||
+              isNoBodyResponse ||
+              method == 'HEAD')) {
         _captureSafely(() => observer._finish(pending));
         return _CockpitObservedHttpClientResponse(
           response,
@@ -732,12 +923,16 @@ final class _CockpitObservedHttpClientRequest implements HttpClientRequest {
     }
   }
 
-  /// Mocked redirect hops a handover to the network passed on.
+  /// World redirect hops a handover to the network passed on.
   List<RedirectInfo> get _hops {
     final delegate = _delegate;
-    return delegate is CockpitHttpMockRequest
-        ? delegate.networkRedirects
-        : const <RedirectInfo>[];
+    if (delegate is CockpitHttpWorldRequest) {
+      return delegate.networkRedirects;
+    }
+    if (delegate is CockpitDeferredHttpRequest) {
+      return delegate.networkRedirects;
+    }
+    return const <RedirectInfo>[];
   }
 
   @override
@@ -1094,7 +1289,15 @@ final class _CockpitObservedWebSocket extends Stream<Uint8List>
   Future<void> flush() => _delegate.flush();
 
   @override
-  Future<dynamic> close() => _delegate.close();
+  Future<dynamic> close() async {
+    pending.webSocketClosing = true;
+    _captureSafely(() => observer._markActivity(pending));
+    try {
+      return await _delegate.close();
+    } finally {
+      _captureSafely(_complete);
+    }
+  }
 
   @override
   void destroy() {
@@ -1141,11 +1344,15 @@ final class _CockpitObservedWebSocket extends Stream<Uint8List>
         },
       ),
     );
-    return observed.listen(
+    final subscription = observed.listen(
       onData,
       onError: onError,
       onDone: onDone,
       cancelOnError: cancelOnError,
+    );
+    return _CockpitObservedStreamSubscription<Uint8List>(
+      subscription,
+      onCancel: _complete,
     );
   }
 
@@ -1180,6 +1387,8 @@ final class _CockpitPendingNetworkRecord {
   DateTime updatedAt = DateTime.now().toUtc();
   final BytesBuilder _requestBytes = BytesBuilder(copy: false);
   final BytesBuilder _responseBytes = BytesBuilder(copy: false);
+  final BytesBuilder _capturedRequestBytes = BytesBuilder(copy: false);
+  final BytesBuilder _capturedResponseBytes = BytesBuilder(copy: false);
   final ListQueue<CockpitWebSocketFrame> _webSocketFrames =
       ListQueue<CockpitWebSocketFrame>();
   Map<String, String> requestHeaders = const <String, String>{};
@@ -1188,6 +1397,8 @@ final class _CockpitPendingNetworkRecord {
   String? error;
   bool requestTruncated = false;
   bool responseTruncated = false;
+  bool capturedRequestTruncated = false;
+  bool capturedResponseTruncated = false;
   bool requestClosed = false;
   bool responseStarted = false;
   bool responseCancelled = false;
@@ -1204,8 +1415,20 @@ final class _CockpitPendingNetworkRecord {
   int receivedWebSocketBytes = 0;
   int _webSocketSequence = 0;
 
-  /// Set as soon as a mock rule matches, so in-flight entries are marked too.
-  _CockpitMockAnswer? mockAnswer;
+  /// Atomic world rule marker captured per answered hop.
+  CockpitWorldMarker? worldMarker;
+
+  /// Near-miss diagnostics when no active world rule matched.
+  List<CockpitWorldUnmatchedHint> unmatchedHints =
+      const <CockpitWorldUnmatchedHint>[];
+
+  void setWorldAnswer(String worldName, String ruleId, String mode) {
+    worldMarker = CockpitWorldMarker(
+      world: worldName,
+      ruleId: ruleId,
+      mode: mode,
+    );
+  }
 
   void captureRequestHeaders(Map<String, String> headers) {
     requestHeaders = headers;
@@ -1221,20 +1444,25 @@ final class _CockpitPendingNetworkRecord {
   ) {
     requestBodyBytes += bytes.length;
     observer._markActivity(this);
-    if (!observer.captureBodies || requestTruncated) {
+    if (!observer.captureBodies) {
       return;
     }
-    final remaining = observer.maxBodyBytes - _requestBytes.length;
-    if (remaining <= 0) {
-      requestTruncated = true;
-      return;
+    _appendBounded(
+      _requestBytes,
+      bytes,
+      observer.maxBodyBytes,
+      isTruncated: () => requestTruncated,
+      markTruncated: () => requestTruncated = true,
+    );
+    if (observer.retainCapturedBodies) {
+      _appendBounded(
+        _capturedRequestBytes,
+        bytes,
+        observer.maxCapturedBodyBytes,
+        isTruncated: () => capturedRequestTruncated,
+        markTruncated: () => capturedRequestTruncated = true,
+      );
     }
-    if (bytes.length > remaining) {
-      _requestBytes.add(bytes.take(remaining).toList(growable: false));
-      requestTruncated = true;
-      return;
-    }
-    _requestBytes.add(bytes);
   }
 
   void captureResponseBytes(
@@ -1243,20 +1471,66 @@ final class _CockpitPendingNetworkRecord {
   ) {
     responseBodyBytes += bytes.length;
     observer._markActivity(this);
-    if (!observer.captureBodies || responseTruncated) {
+    if (!observer.captureBodies) {
       return;
     }
-    final remaining = observer.maxBodyBytes - _responseBytes.length;
+    _appendBounded(
+      _responseBytes,
+      bytes,
+      observer.maxBodyBytes,
+      isTruncated: () => responseTruncated,
+      markTruncated: () => responseTruncated = true,
+    );
+    if (observer.retainCapturedBodies) {
+      _appendBounded(
+        _capturedResponseBytes,
+        bytes,
+        observer.maxCapturedBodyBytes,
+        isTruncated: () => capturedResponseTruncated,
+        markTruncated: () => capturedResponseTruncated = true,
+      );
+    }
+  }
+
+  static void _appendBounded(
+    BytesBuilder builder,
+    List<int> bytes,
+    int maxBytes, {
+    required bool Function() isTruncated,
+    required void Function() markTruncated,
+  }) {
+    if (isTruncated()) {
+      return;
+    }
+    final remaining = maxBytes - builder.length;
     if (remaining <= 0) {
-      responseTruncated = true;
+      markTruncated();
       return;
     }
     if (bytes.length > remaining) {
-      _responseBytes.add(bytes.take(remaining).toList(growable: false));
-      responseTruncated = true;
+      builder.add(bytes.sublist(0, remaining));
+      markTruncated();
       return;
     }
-    _responseBytes.add(bytes);
+    builder.add(bytes);
+  }
+
+  CockpitCapturedNetworkBody buildCapturedBody(
+    CockpitHttpNetworkObserver observer,
+  ) {
+    return CockpitCapturedNetworkBody(
+      requestId: requestId,
+      requestBody: observer.previewBytes(
+        _capturedRequestBytes.toBytes(),
+        headers: requestHeaders,
+      ),
+      responseBody: observer.previewBytes(
+        _capturedResponseBytes.toBytes(),
+        headers: responseHeaders,
+      ),
+      requestBodyTruncated: capturedRequestTruncated,
+      responseBodyTruncated: capturedResponseTruncated,
+    );
   }
 
   void captureWebSocketFrame(
@@ -1374,26 +1648,9 @@ final class _CockpitPendingNetworkRecord {
       error: error == null || !observer.redact
           ? error
           : CockpitHttpNetworkObserver._redactor.text(error!),
-      mock: mockAnswer?.marker,
+      world: worldMarker,
+      unmatchedHints: unmatchedHints,
     );
-  }
-}
-
-/// Which mock rule ended up answering a request.
-///
-/// Redirect hops replace the rule as the request progresses, so the marker is
-/// resolved when the entry is built rather than when the request starts.
-final class _CockpitMockAnswer {
-  _CockpitMockAnswer(this.scenario);
-
-  final String scenario;
-  String? ruleId;
-
-  CockpitMockMarker? get marker {
-    final ruleId = this.ruleId;
-    return ruleId == null
-        ? null
-        : CockpitMockMarker(scenario: scenario, rule: ruleId);
   }
 }
 

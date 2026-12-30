@@ -32,23 +32,37 @@ Map<String, Object?> _recorderSessionResponse() => _object(
   precision: 'structural',
 );
 
-/// Result of `mock.apply` and `mock.clear`, as `CockpitMockResult` encodes it:
-/// whether the session's traffic changed, and the mock state now in effect.
-/// `scenario` is absent once every mock is cleared.
-Map<String, Object?> _mockStateResponse(String kind) => _structuralResponse(
+Map<String, Object?> _worldStateProperties() => <String, Object?>{
+  'active': _boolean,
+  'world': _string,
+  'unmatchedPolicy': _string,
+  'appliedAt': _utcTimestamp,
+  'transports': _stringList,
+  'rules': _array(
+    _object(
+      properties: const <String, Object?>{
+        'id': _id,
+        'transport': _string,
+        'hits': _integer,
+        'times': _integer,
+        'remaining': _integer,
+      },
+      required: const <String>['id', 'transport', 'hits'],
+    ),
+    maximum: cockpitWorldRuleMaximumCount * 3,
+  ),
+  'unmatchedCount': _integer,
+  'unappliedEnvironmentFields': _stringList,
+};
+
+Map<String, Object?> _worldStateResponse(String kind) => _structuralResponse(
   '$kind result.',
   properties: <String, Object?>{
     'changed': _boolean,
-    'scenario': _string,
-    'http': _array(
-      _object(
-        properties: const <String, Object?>{'id': _id, 'hits': _integer},
-        required: const <String>['id', 'hits'],
-      ),
-      maximum: cockpitMockRuleMaximumCount,
-    ),
+    'offline': _boolean,
+    ..._worldStateProperties(),
   },
-  required: const <String>['changed', 'http'],
+  required: const <String>['changed', 'active'],
 );
 
 final Map<String, Object?> _recorderStep = _object(
@@ -325,8 +339,16 @@ final Map<String, Map<String, Object?>> _responseSchemas =
         'recording.stop',
       ])
         kind: _structuralResponse('$kind result.'),
-      for (final kind in const <String>['mock.apply', 'mock.clear'])
-        kind: _mockStateResponse(kind),
+      'world.status': _structuralResponse(
+        'world.status result.',
+        properties: <String, Object?>{
+          ..._worldStateProperties(),
+          'declaredWorld': _string,
+        },
+        required: const <String>['active'],
+      ),
+      for (final kind in const <String>['world.apply', 'world.clear'])
+        kind: _worldStateResponse(kind),
       for (final kind in const <String>[
         'recorder.start',
         'recorder.pause',

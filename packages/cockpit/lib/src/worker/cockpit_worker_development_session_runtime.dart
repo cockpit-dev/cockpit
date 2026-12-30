@@ -9,6 +9,7 @@ import '../application/cockpit_application_service_exception.dart';
 import '../application/cockpit_entrypoint_resolver.dart';
 import '../application/cockpit_launch_development_session_service.dart';
 import '../application/cockpit_platform_app_stopper.dart';
+import '../application/cockpit_world_service.dart';
 import '../bridge/cockpit_web_remote_session_bridge_server.dart';
 import '../development/cockpit_development_session_handle.dart';
 import '../development/cockpit_development_session_machine_launcher.dart';
@@ -191,10 +192,9 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         developmentSessionId,
         <String, String>{
           if (authToken.isNotEmpty) cockpitRemoteAuthDartDefineName: authToken,
-          if (request.mockScenario case final scenario?)
-            cockpitMockScenarioDartDefineName: scenario.toJsonText(),
         },
       );
+      final declaredWorld = request.world;
       final endpointRequest = CockpitLaunchDevelopmentMachineSessionRequest(
         projectDir: projectDir,
         target: target,
@@ -209,6 +209,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         launchId: developmentSessionId,
         authToken: authToken,
         authTokenDartDefineFile: dartDefineFile,
+        awaitBootstrap: declaredWorld != null,
         launchConfiguration: request.launchConfiguration,
       );
       final endpoint = await _machineLauncher.resolveRemoteSessionEndpoint(
@@ -245,12 +246,37 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         launchId: developmentSessionId,
         authToken: authToken,
         authTokenDartDefineFile: dartDefineFile,
+        awaitBootstrap: declaredWorld != null,
         launchConfiguration: await _launchConfiguration(
           developmentSessionId: developmentSessionId,
           platform: request.platform,
           configuration: request.launchConfiguration,
         ),
       );
+      final deadline = _utcNow().add(request.launchTimeout);
+      var worldBootstrapped = false;
+      Future<void>? worldBootstrapInFlight;
+      Future<void> bootstrapIfNeeded(Uri baseUri, {required bool release}) {
+        if (declaredWorld == null || worldBootstrapped) {
+          return Future<void>.value();
+        }
+        return worldBootstrapInFlight ??= (() async {
+          try {
+            await cockpitBootstrapWorld(
+              baseUri: baseUri,
+              authToken: authToken,
+              world: declaredWorld,
+              assets: request.worldAssets,
+              timeout: _remaining(deadline),
+              releaseBootstrap: release,
+            );
+            worldBootstrapped = true;
+          } finally {
+            worldBootstrapInFlight = null;
+          }
+        })();
+      }
+
       final supervisor = CockpitDevelopmentSessionSupervisor(
         initialHandle: CockpitDevelopmentSessionHandle(
           developmentSessionId: developmentSessionId,
@@ -291,6 +317,9 @@ final class CockpitWorkerDevelopmentSessionRuntime {
           baseUri: baseUri,
           authToken: authToken,
           readiness: true,
+          onBootstrapping: declaredWorld == null
+              ? null
+              : () => bootstrapIfNeeded(baseUri, release: true),
         ),
         appReachabilityProbe: _appReachabilityProbe,
         webBridgeServerFactory: ({required handle}) =>
@@ -316,7 +345,6 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         settleTimeout: request.launchTimeout,
       );
       startupSupervisor = supervisor;
-      final deadline = _utcNow().add(request.launchTimeout);
       await supervisor.start();
       final launched = await _machineLauncher.launchWithLifecycle(
         machineRequest,
@@ -328,6 +356,14 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         CockpitDevelopmentSessionState.ready,
         timeout: _remaining(deadline),
       );
+      final initialSnapshot = await _snapshot(supervisor);
+      if (declaredWorld != null && !worldBootstrapped) {
+        await bootstrapIfNeeded(
+          initialSnapshot.handle.remoteSessionHandle?.baseUri ??
+              initialSnapshot.handle.baseUri,
+          release: false,
+        );
+      }
       // `app.debugPort` normally precedes the settled-ready state, but the
       // event can still be in flight; a bounded grace lets the launch receipt
       // carry the debug-attach URI whenever the build exposes one.
@@ -761,6 +797,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
     required Uri baseUri,
     required String authToken,
     required bool readiness,
+    Future<void> Function()? onBootstrapping,
   }) async {
     if (platform == 'android') {
       await _portForwarder.ensureForwarded(
@@ -776,12 +813,31 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         flutterExecutable: _sdkEnvironment.flutterExecutable,
       );
     }
+    CockpitRemoteSessionStatus? status;
     try {
       final client = CockpitRemoteSessionClient(
         baseUri: baseUri,
         authToken: authToken,
       );
-      return readiness ? await client.ready() : await client.ping();
+      if (!readiness) {
+        return await client.ping();
+      }
+      if (onBootstrapping != null) {
+        status = await client.readStatus();
+      } else {
+        return await client.ready();
+      }
+    } on Object {
+      return false;
+    }
+    if (status.phase == 'bootstrapping') {
+      await onBootstrapping();
+    }
+    try {
+      return await CockpitRemoteSessionClient(
+        baseUri: baseUri,
+        authToken: authToken,
+      ).ready();
     } on Object {
       return false;
     }

@@ -591,19 +591,20 @@ void main() {
     );
   });
 
-  test('mock schemas describe the scenario a session may apply', () {
+  test('world schemas describe apply, clear, and status operations', () {
     final definitions = Map<String, Object?>.from(
       CockpitSupervisorOperationSchema.document()[r'$defs']!
           as Map<Object?, Object?>,
     );
     Map<String, Object?> definition(String name) =>
         Map<String, Object?>.from(definitions[name]! as Map<Object?, Object?>);
-    final apply = JsonSchema.create(definition('mock.apply.request'));
-    final response = JsonSchema.create(definition('mock.apply.response'));
+    final apply = JsonSchema.create(definition('world.apply.request'));
+    final response = JsonSchema.create(definition('world.apply.response'));
 
     final valid = <String, Object?>{
       'sessionId': 'session-1',
-      'scenario': 'checkout-error',
+      'schemaVersion': cockpitWorldSchemaVersion,
+      'world': 'checkout-error',
       'http': <Object?>[
         <String, Object?>{
           'id': 'cart-500',
@@ -614,12 +615,12 @@ void main() {
           'status': 500,
           'delayMs': 300,
           'times': 1,
-          'body': <String, Object?>{'message': 'upstream unavailable'},
+          'json': <String, Object?>{'message': 'upstream unavailable'},
         },
       ],
     };
     expect(apply.validate(valid).isValid, isTrue);
-    final withoutName = Map<String, Object?>.from(valid)..remove('scenario');
+    final withoutName = Map<String, Object?>.from(valid)..remove('world');
     expect(apply.validate(withoutName).isValid, isFalse);
     expect(
       apply.validate(<String, Object?>{
@@ -634,14 +635,13 @@ void main() {
       apply.validate(<String, Object?>{
         ...valid,
         'http': <Object?>[
-          for (var index = 0; index <= cockpitMockRuleMaximumCount; index += 1)
+          for (var index = 0; index <= cockpitWorldRuleMaximumCount; index += 1)
             <String, Object?>{'id': 'rule-$index', 'path': '/r'},
         ],
       }).isValid,
       isFalse,
     );
 
-    // A change outlives the session unless it is asked to be transient.
     expect(
       apply.validate(<String, Object?>{...valid, 'persist': false}).isValid,
       isTrue,
@@ -651,14 +651,22 @@ void main() {
       isFalse,
     );
 
-    final clear = JsonSchema.create(definition('mock.clear.request'));
+    final clear = JsonSchema.create(definition('world.clear.request'));
     for (final input in const <Map<String, Object?>>[
       <String, Object?>{'sessionId': 'session-1'},
       <String, Object?>{'sessionId': 'session-1', 'persist': true},
       <String, Object?>{'sessionId': 'session-1', 'persist': false},
+      <String, Object?>{'targetId': 'target-1'},
     ]) {
       expect(clear.validate(input).isValid, isTrue, reason: '$input');
     }
+    expect(
+      clear.validate(<String, Object?>{
+        'sessionId': 'session-1',
+        'targetId': 'target-1',
+      }).isValid,
+      isFalse,
+    );
     expect(
       clear.validate(<String, Object?>{
         'sessionId': 'session-1',
@@ -666,17 +674,14 @@ void main() {
       }).isValid,
       isFalse,
     );
-    expect(definition('mock.clear.request')['required'], const <String>[
-      'sessionId',
-    ]);
 
-    // The result is flat: what changed, then the state now in effect.
     expect(
       response.validate(<String, Object?>{
         'changed': true,
-        'scenario': 'checkout-error',
-        'http': <Object?>[
-          <String, Object?>{'id': 'cart-500', 'hits': 0},
+        'active': true,
+        'world': 'checkout-error',
+        'rules': <Object?>[
+          <String, Object?>{'id': 'cart-500', 'transport': 'http', 'hits': 0},
         ],
       }).isValid,
       isTrue,
@@ -684,15 +689,21 @@ void main() {
     expect(
       response.validate(<String, Object?>{
         'changed': false,
-        'http': <Object?>[],
+        'active': false,
       }).isValid,
       isTrue,
     );
     expect(
-      response.validate(<String, Object?>{
-        'scenario': 'checkout-error',
-      }).isValid,
+      response.validate(<String, Object?>{'world': 'checkout-error'}).isValid,
       isFalse,
+    );
+
+    final statusRequest = JsonSchema.create(definition('world.status.request'));
+    expect(
+      statusRequest.validate(<String, Object?>{
+        'sessionId': 'session-1',
+      }).isValid,
+      isTrue,
     );
   });
 

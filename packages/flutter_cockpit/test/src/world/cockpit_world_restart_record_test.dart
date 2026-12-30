@@ -1,0 +1,240 @@
+import 'dart:io';
+
+import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
+import 'package:flutter_cockpit/src/world/cockpit_http_world_transport.dart';
+import 'package:flutter_cockpit/src/world/cockpit_world_restart_record.dart';
+import 'package:test/test.dart';
+
+final _worldA = CockpitWorld(
+  world: 'alpha',
+  http: <CockpitWorldHttpRule>[
+    CockpitWorldHttpRule(id: 'health', path: '/health', status: 503),
+  ],
+);
+
+final _worldB = CockpitWorld(
+  world: 'beta',
+  http: <CockpitWorldHttpRule>[
+    CockpitWorldHttpRule(id: 'items', path: '/items', status: 200),
+  ],
+);
+
+void main() {
+  late Directory tempDir;
+
+  setUp(() {
+    tempDir = Directory.systemTemp.createTempSync('cockpit-world-record-');
+  });
+
+  tearDown(() {
+    if (tempDir.existsSync()) {
+      tempDir.deleteSync(recursive: true);
+    }
+  });
+
+  test('isolates state.json and assets under cockpit-world/<launchId>/', () {
+    final record = CockpitWorldRestartRecord.open(
+      launchId: 'session-a',
+      directory: tempDir.path,
+    )!;
+    record.write(_worldA);
+
+    final stateFile = File(
+      '${tempDir.path}/cockpit-world/session-a/state.json',
+    );
+    expect(stateFile.existsSync(), isTrue);
+    expect(
+      record.assetsDirectory.path,
+      '${tempDir.path}/cockpit-world/session-a/assets',
+    );
+
+    final reopened = CockpitWorldRestartRecord.open(
+      launchId: 'session-a',
+      directory: tempDir.path,
+    )!;
+    expect(reopened.exists, isTrue);
+    expect(reopened.world, _worldA);
+  });
+
+  test(
+    'preserves active sibling sessions and only prunes >24h directories',
+    () {
+      final staleDir = Directory('${tempDir.path}/cockpit-world/stale-session')
+        ..createSync(recursive: true);
+      File('${staleDir.path}/state.json').writeAsStringSync('{"world":null}');
+      final staleTime = staleDir.statSync().modified;
+
+      final activeDir = Directory(
+        '${tempDir.path}/cockpit-world/active-session',
+      )..createSync(recursive: true);
+      final activeState = File('${activeDir.path}/state.json')
+        ..writeAsStringSync('{"world":null}');
+      activeState.setLastModifiedSync(staleTime.add(const Duration(hours: 10)));
+
+      // Within 24h: neither sibling session is pruned.
+      CockpitWorldRestartRecord.open(
+        launchId: 'current-session',
+        directory: tempDir.path,
+        now: () => staleTime.add(const Duration(hours: 2)),
+      );
+      expect(activeDir.existsSync(), isTrue);
+      expect(staleDir.existsSync(), isTrue);
+
+      // Past 24h for staleDir, still within 24h for activeState.
+      CockpitWorldRestartRecord.open(
+        launchId: 'current-session',
+        directory: tempDir.path,
+        now: () => staleTime.add(const Duration(hours: 25)),
+      );
+      expect(staleDir.existsSync(), isFalse);
+      expect(activeDir.existsSync(), isTrue);
+    },
+  );
+
+  test(
+    'empty directory falls back to systemTemp and never resolves to root',
+    () {
+      final record = CockpitWorldRestartRecord.open(
+        launchId: 'empty-dir-check',
+        directory: '',
+      )!;
+      expect(
+        record.assetsDirectory.path,
+        startsWith(Directory.systemTemp.path),
+      );
+      expect(record.assetsDirectory.path, isNot(startsWith('/cockpit-world')));
+    },
+  );
+
+  test('rejects invalid and traversal launchIds', () {
+    for (final invalid in <String>['', ' ', '.', '..', 'a/b', r'a\b', 'a b']) {
+      expect(
+        CockpitWorldRestartRecord.open(
+          launchId: invalid,
+          directory: tempDir.path,
+        ),
+        isNull,
+        reason: 'launchId="$invalid"',
+      );
+    }
+  });
+
+  test('treats explicit null world as cleared and ignores corrupt JSON', () {
+    final record = CockpitWorldRestartRecord.open(
+      launchId: 'clear-test',
+      directory: tempDir.path,
+    )!;
+    record.write(null);
+    final cleared = CockpitWorldRestartRecord.open(
+      launchId: 'clear-test',
+      directory: tempDir.path,
+    )!;
+    expect(cleared.exists, isTrue);
+    expect(cleared.world, isNull);
+
+    File(
+      '${tempDir.path}/cockpit-world/clear-test/state.json',
+    ).writeAsStringSync('{corrupt');
+    final corrupt = CockpitWorldRestartRecord.open(
+      launchId: 'clear-test',
+      directory: tempDir.path,
+    )!;
+    expect(corrupt.exists, isFalse);
+    expect(corrupt.world, isNull);
+  });
+
+  test('restore(launchWorld: null) clears an active world', () async {
+    final controller = CockpitWorldController(
+      transports: <CockpitWorldTransport>[CockpitHttpWorldTransport()],
+    );
+    await controller.apply(_worldA);
+    expect(controller.activeWorld, _worldA);
+
+    await controller.restore(launchWorld: null);
+    expect(controller.activeWorld, isNull);
+    expect(controller.state.active, isFalse);
+  });
+
+  test('apply rejects unsupported transport layers loudly', () async {
+    final controller = CockpitWorldController(
+      transports: <CockpitWorldTransport>[CockpitHttpWorldTransport()],
+    );
+    final worldWithChannel = CockpitWorld(
+      world: 'with-channel',
+      channel: <CockpitWorldChannelRule>[
+        CockpitWorldChannelRule(
+          id: 'prefs',
+          name: 'plugins.flutter.io/shared_preferences',
+          method: 'getAll',
+          result: const <String, Object?>{'ok': true},
+        ),
+      ],
+    );
+
+    await expectLater(
+      controller.apply(worldWithChannel),
+      throwsA(
+        isA<CockpitUnsupportedWorldTransportException>().having(
+          (e) => e.unsupportedTransports,
+          'unsupportedTransports',
+          const <String>{'channel'},
+        ),
+      ),
+    );
+    expect(controller.activeWorld, isNull);
+  });
+
+  test(
+    'apply rejects missing assetSha256 and leaves active world intact',
+    () async {
+      final controller = CockpitWorldController(
+        transports: <CockpitWorldTransport>[CockpitHttpWorldTransport()],
+      );
+      await controller.apply(_worldA);
+
+      final missingAsset = 'a' * 64;
+      final worldWithMissingAsset = CockpitWorld(
+        world: 'missing-asset',
+        http: <CockpitWorldHttpRule>[
+          CockpitWorldHttpRule(
+            id: 'img',
+            path: '/cover.png',
+            assetSha256: missingAsset,
+          ),
+        ],
+      );
+
+      await expectLater(
+        controller.apply(worldWithMissingAsset),
+        throwsA(
+          isA<CockpitWorldAssetException>().having(
+            (e) => e.code,
+            'code',
+            'assetMissing',
+          ),
+        ),
+      );
+      expect(controller.activeWorld, _worldA);
+    },
+  );
+
+  test('failed restart record write leaves active world unchanged', () async {
+    final blocker = File('${tempDir.path}/blocker')..writeAsStringSync('');
+    final record = CockpitWorldRestartRecord.open(
+      launchId: 'launch-1',
+      directory: blocker.path,
+    )!;
+    final controller = CockpitWorldController(
+      transports: <CockpitWorldTransport>[CockpitHttpWorldTransport()],
+      restartRecord: record,
+    );
+    await controller.apply(_worldA, persist: false);
+
+    await expectLater(
+      controller.apply(_worldB),
+      throwsA(isA<FileSystemException>()),
+    );
+    await expectLater(controller.clear(), throwsA(isA<FileSystemException>()));
+    expect(controller.activeWorld, _worldA);
+  });
+}

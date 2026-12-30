@@ -58,7 +58,7 @@ void main() {
         expect(preflight.headers['vary'], 'Origin');
         expect(
           preflight.headers['access-control-allow-methods'],
-          'GET, POST, OPTIONS',
+          'GET, POST, PUT, OPTIONS',
         );
         expect(
           preflight.headers['access-control-allow-headers'],

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:cockpit_protocol/cockpit_remote_bridge_protocol.dart';
+import 'package:crypto/crypto.dart';
 
 import 'cockpit_browser_recording_adapter_resolver.dart';
 import '../remote/cockpit_remote_command_timeout_budget.dart';
@@ -71,6 +72,9 @@ final class CockpitWebRemoteSessionBridgeServer {
       <String, _PendingBridgeRequest>{};
   final Map<String, _BridgeArtifactEntry> _localArtifacts =
       <String, _BridgeArtifactEntry>{};
+  final Map<String, _BridgeWorldAssetEntry> _worldAssets =
+      <String, _BridgeWorldAssetEntry>{};
+  int _worldAssetTotalBytes = 0;
   Uri? _baseUri;
   CockpitRecordingSession? _activeRecordingSession;
 
@@ -133,6 +137,34 @@ final class CockpitWebRemoteSessionBridgeServer {
         }
         await _handleConnect(request);
         return;
+      }
+
+      final routePath = _routePathFor(request.uri.path);
+      final worldAssetSha256 = _worldAssetSha256(routePath);
+      if (worldAssetSha256 != null) {
+        if (request.method == 'OPTIONS') {
+          _applyWorldAssetCorsHeaders(request.response);
+          request.response.statusCode = HttpStatus.noContent;
+          await request.response.close();
+          return;
+        }
+        if (request.method == 'GET') {
+          final response = await _getWorldAsset(worldAssetSha256);
+          _applyWorldAssetCorsHeaders(request.response);
+          await _writeResponse(request.response, response);
+          return;
+        }
+        if (request.method == 'PUT') {
+          if (!_isAuthorized(request)) {
+            _applyWorldAssetCorsHeaders(request.response);
+            await _unauthorizedResponse(request.response);
+            return;
+          }
+          final response = await _putWorldAsset(request, worldAssetSha256);
+          _applyWorldAssetCorsHeaders(request.response);
+          await _writeResponse(request.response, response);
+          return;
+        }
       }
 
       if (!_isAuthorized(request)) {
@@ -366,24 +398,34 @@ final class CockpitWebRemoteSessionBridgeServer {
         'message': 'The browser bridge is not connected.',
       }, statusCode: HttpStatus.serviceUnavailable);
     }
-    final bodyText = await _readBoundedRequestText(request);
-    Map<String, Object?>? jsonBody;
-    if (bodyText.isNotEmpty) {
-      final decoded = jsonDecode(bodyText);
-      if (decoded is! Map<Object?, Object?>) {
-        return const CockpitRemoteSessionEndpointResponse.json(
-          <String, Object?>{
-            'error': 'invalidPayload',
-            'message': 'Request body must be a JSON object.',
-          },
-          statusCode: HttpStatus.badRequest,
-        );
-      }
-      jsonBody = Map<String, Object?>.from(decoded);
-    }
     final routePath = _routePathFor(request.uri.path);
     if (routePath == '/ready') {
+      await request.drain<void>();
       return _readyForwardResponse();
+    }
+    final rawBytes = await _readBoundedRequestBytes(request);
+    final isJsonContent = _isJsonRequest(request);
+    Map<String, Object?>? jsonBody;
+    String? bytesBase64;
+    String? contentType;
+    if (isJsonContent || rawBytes.isEmpty) {
+      if (rawBytes.isNotEmpty) {
+        final decoded = jsonDecode(utf8.decode(rawBytes));
+        if (decoded is! Map<Object?, Object?>) {
+          return const CockpitRemoteSessionEndpointResponse.json(
+            <String, Object?>{
+              'error': 'invalidPayload',
+              'message': 'Request body must be a JSON object.',
+            },
+            statusCode: HttpStatus.badRequest,
+          );
+        }
+        jsonBody = Map<String, Object?>.from(decoded);
+      }
+    } else {
+      bytesBase64 = base64Encode(rawBytes);
+      contentType =
+          request.headers.contentType?.mimeType ?? 'application/octet-stream';
     }
 
     final selected = await _selectConnectionFor(routePath);
@@ -395,7 +437,9 @@ final class CockpitWebRemoteSessionBridgeServer {
       connection: connection,
       method: request.method,
       path: request.uri.toString(),
+      contentType: contentType,
       jsonBody: jsonBody,
+      bytesBase64: bytesBase64,
       timeout: _forwardTimeoutFor(request, jsonBody),
     );
     if (_isUnmountedRootResponse(response)) {
@@ -405,13 +449,20 @@ final class CockpitWebRemoteSessionBridgeServer {
         excludedConnection: connection,
       );
       final retryConnection = retry.connection;
-      if (retryConnection != null && _canRetryForwardedRequest(jsonBody)) {
+      if (retryConnection != null &&
+          _canRetryForwardedRequest(
+            request.method,
+            jsonBody,
+            hasBinaryBody: bytesBase64 != null,
+          )) {
         return _endpointResponseFromBridgeResponse(
           await _sendBridgeRequest(
             connection: retryConnection,
             method: request.method,
             path: request.uri.toString(),
+            contentType: contentType,
             jsonBody: jsonBody,
+            bytesBase64: bytesBase64,
             timeout: _forwardTimeoutFor(request, jsonBody),
           ),
         );
@@ -505,7 +556,9 @@ final class CockpitWebRemoteSessionBridgeServer {
     required _BridgeConnection connection,
     required String method,
     required String path,
+    String? contentType,
     Map<String, Object?>? jsonBody,
+    String? bytesBase64,
     required Duration timeout,
   }) async {
     if (connection.closed) {
@@ -530,7 +583,9 @@ final class CockpitWebRemoteSessionBridgeServer {
             requestId: requestId,
             method: method,
             path: path,
+            contentType: contentType,
             jsonBody: jsonBody,
+            bytesBase64: bytesBase64,
           ).toJson(),
         ),
       );
@@ -606,19 +661,17 @@ final class CockpitWebRemoteSessionBridgeServer {
         message.contains('FlutterCockpitRoot is not mounted');
   }
 
-  bool _canRetryForwardedRequest(Map<String, Object?>? jsonBody) {
-    if (jsonBody == null) {
-      return true;
+  bool _canRetryForwardedRequest(
+    String method,
+    Map<String, Object?>? jsonBody, {
+    required bool hasBinaryBody,
+  }) {
+    if (jsonBody == null && !hasBinaryBody) {
+      return method == 'GET' || method == 'HEAD';
     }
-    return switch (jsonBody['commandType']) {
-      'assertText' ||
-      'assertVisible' ||
-      'captureScreenshot' ||
-      'collectSnapshot' ||
-      'waitFor' ||
-      'waitForUiIdle' => true,
-      _ => false,
-    };
+    final commandType = jsonBody?['commandType'];
+    return commandType is String &&
+        _retryableReadOnlyCommandTypes.contains(commandType);
   }
 
   CockpitRemoteSessionEndpointResponse _bridgeUnavailableResponse() {
@@ -941,6 +994,9 @@ final class CockpitWebRemoteSessionBridgeServer {
   Future<void> _deleteGeneratedArtifacts() async {
     final artifacts = _localArtifacts.values.toList(growable: false);
     _localArtifacts.clear();
+    final worldAssets = _worldAssets.values.toList(growable: false);
+    _worldAssets.clear();
+    _worldAssetTotalBytes = 0;
     for (final artifact in artifacts) {
       if (!artifact.deleteOnClose) {
         continue;
@@ -958,6 +1014,146 @@ final class CockpitWebRemoteSessionBridgeServer {
         // Best-effort cleanup only for bridge-generated artifact files.
       }
     }
+    for (final asset in worldAssets) {
+      try {
+        final file = File(asset.filePath);
+        if (await file.exists()) {
+          await file.delete();
+        }
+      } on Object {
+        // Best-effort cleanup only for bridge-hosted world assets.
+      }
+    }
+  }
+
+  void _applyWorldAssetCorsHeaders(HttpResponse response) {
+    response.headers.set('Access-Control-Allow-Origin', allowedOrigin ?? '*');
+    response.headers.set('Access-Control-Allow-Methods', 'GET, PUT, OPTIONS');
+    response.headers.set(
+      'Access-Control-Allow-Headers',
+      'Content-Type, x-cockpit-token, Authorization',
+    );
+    response.headers.set('Cache-Control', 'no-store');
+  }
+
+  Future<CockpitRemoteSessionEndpointResponse> _getWorldAsset(
+    String sha256Hex,
+  ) async {
+    final entry = _worldAssets[sha256Hex];
+    if (entry == null) {
+      return const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+        'error': 'assetNotFound',
+        'message': 'World asset is not stored on the bridge.',
+      }, statusCode: HttpStatus.notFound);
+    }
+    final file = File(entry.filePath);
+    if (!file.existsSync()) {
+      _worldAssets.remove(sha256Hex);
+      _worldAssetTotalBytes -= entry.byteLength;
+      return const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+        'error': 'assetNotFound',
+        'message': 'World asset file is no longer available.',
+      }, statusCode: HttpStatus.notFound);
+    }
+    return CockpitRemoteSessionEndpointResponse.binaryFile(
+      entry.filePath,
+      contentType: entry.contentType,
+    );
+  }
+
+  Future<CockpitRemoteSessionEndpointResponse> _putWorldAsset(
+    HttpRequest request,
+    String sha256Hex,
+  ) async {
+    if (request.contentLength > cockpitWorldAssetMaximumBytes) {
+      await request.drain<void>();
+      return const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+        'error': 'assetTooLarge',
+        'message':
+            'World asset exceeds the $cockpitWorldAssetMaximumBytes byte limit.',
+      }, statusCode: HttpStatus.requestEntityTooLarge);
+    }
+    final existing = _worldAssets[sha256Hex];
+    final previousTotal = _worldAssetTotalBytes - (existing?.byteLength ?? 0);
+    final file = await _artifactTempFileFactory('world_asset_$sha256Hex.bin');
+    await file.parent.create(recursive: true);
+    final sink = file.openWrite();
+    final digestSink = _SingleDigestSink();
+    final hasher = sha256.startChunkedConversion(digestSink);
+    var byteLength = 0;
+    var tooLarge = false;
+    var totalExceeded = false;
+    try {
+      await for (final chunk in request) {
+        byteLength += chunk.length;
+        if (byteLength > cockpitWorldAssetMaximumBytes) {
+          tooLarge = true;
+          continue;
+        }
+        if (previousTotal + byteLength > cockpitWorldAssetsTotalMaximumBytes) {
+          totalExceeded = true;
+          continue;
+        }
+        if (!tooLarge && !totalExceeded) {
+          hasher.add(chunk);
+          sink.add(chunk);
+        }
+      }
+      await sink.close();
+      hasher.close();
+    } catch (_) {
+      await sink.close();
+      if (await file.exists()) await file.delete();
+      rethrow;
+    }
+    if (tooLarge) {
+      if (await file.exists()) await file.delete();
+      return const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+        'error': 'assetTooLarge',
+        'message':
+            'World asset exceeds the $cockpitWorldAssetMaximumBytes byte limit.',
+      }, statusCode: HttpStatus.requestEntityTooLarge);
+    }
+    if (totalExceeded) {
+      if (await file.exists()) await file.delete();
+      return const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+        'error': 'assetsQuotaExceeded',
+        'message':
+            'Combined world assets exceed the $cockpitWorldAssetsTotalMaximumBytes byte limit.',
+      }, statusCode: HttpStatus.requestEntityTooLarge);
+    }
+    final actualDigest = digestSink.digest.toString();
+    if (actualDigest != sha256Hex) {
+      if (await file.exists()) await file.delete();
+      return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+        'error': 'assetDigestMismatch',
+        'message':
+            'Uploaded asset SHA-256 "$actualDigest" does not match "$sha256Hex".',
+      }, statusCode: HttpStatus.badRequest);
+    }
+    if (existing != null) {
+      try {
+        final previous = File(existing.filePath);
+        if (previous.path != file.path && await previous.exists()) {
+          await previous.delete();
+        }
+      } on Object {
+        // Best-effort cleanup of replaced temp asset.
+      }
+    }
+    final contentType =
+        request.headers.contentType?.toString() ?? 'application/octet-stream';
+    _worldAssets[sha256Hex] = _BridgeWorldAssetEntry(
+      filePath: file.path,
+      contentType: contentType,
+      byteLength: byteLength,
+    );
+    _worldAssetTotalBytes = previousTotal + byteLength;
+    return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+      'sha256': sha256Hex,
+      'byteLength': byteLength,
+      'contentType': contentType,
+    });
   }
 
   void _failPending(Object error) {
@@ -1094,6 +1290,80 @@ final class _BridgeArtifactEntry {
 
   final String? sourceFilePath;
   final bool deleteOnClose;
+}
+
+final class _BridgeWorldAssetEntry {
+  const _BridgeWorldAssetEntry({
+    required this.filePath,
+    required this.contentType,
+    required this.byteLength,
+  });
+
+  final String filePath;
+  final String contentType;
+  final int byteLength;
+}
+
+final class _SingleDigestSink implements Sink<Digest> {
+  Digest? _digest;
+
+  Digest get digest => _digest!;
+
+  @override
+  void add(Digest data) {
+    _digest = data;
+  }
+
+  @override
+  void close() {}
+}
+
+final RegExp _worldAssetRoutePattern = RegExp(
+  r'^/world/assets/([0-9a-f]{64})$',
+);
+
+String? _worldAssetSha256(String? routePath) {
+  if (routePath == null) return null;
+  return _worldAssetRoutePattern.firstMatch(routePath)?.group(1);
+}
+
+final Set<String> _retryableReadOnlyCommandTypes = <String>{
+  CockpitCommandType.assertVisible.name,
+  CockpitCommandType.assertText.name,
+  CockpitCommandType.assertScreenshot.name,
+  CockpitCommandType.captureScreenshot.name,
+  CockpitCommandType.collectSnapshot.name,
+  CockpitCommandType.describeApp.name,
+  CockpitCommandType.waitFor.name,
+  CockpitCommandType.waitForUiIdle.name,
+  CockpitCommandType.waitForNetworkIdle.name,
+};
+
+bool _isJsonRequest(HttpRequest request) {
+  final mime = request.headers.contentType?.mimeType;
+  if (mime == null) return true;
+  return mime == 'application/json' || mime.endsWith('+json');
+}
+
+Future<List<int>> _readBoundedRequestBytes(HttpRequest request) async {
+  if (request.contentLength > _maxBridgeRequestBytes) {
+    await request.drain<void>();
+    throw const _BridgeRequestTooLarge();
+  }
+  final bytes = BytesBuilder(copy: false);
+  var length = 0;
+  var tooLarge = false;
+  await for (final chunk in request) {
+    if (tooLarge) continue;
+    length += chunk.length;
+    if (length > _maxBridgeRequestBytes) {
+      tooLarge = true;
+      continue;
+    }
+    bytes.add(chunk);
+  }
+  if (tooLarge) throw const _BridgeRequestTooLarge();
+  return bytes.takeBytes();
 }
 
 final class _BridgeConnection {

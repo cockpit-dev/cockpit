@@ -152,26 +152,26 @@ final class DeterministicCaseDelegate implements CockpitCaseExecutionDelegate {
   }
 
   @override
-  Future<CockpitTestKernelOperationResult> applyMock({
+  Future<CockpitTestKernelOperationResult> applyWorld({
     required CockpitTestExecutionNode node,
-    required CockpitTestMockPlanOperation operation,
+    required CockpitTestWorldPlanOperation operation,
     required Duration timeout,
     required bool cleanup,
     required CockpitCaseOperationLease lease,
   }) async {
-    events.add('mock:apply:${node.stepId}');
+    events.add('world:apply:${node.stepId}');
     return const CockpitTestKernelOperationResult.success();
   }
 
   @override
-  Future<CockpitTestKernelOperationResult> clearMock({
+  Future<CockpitTestKernelOperationResult> clearWorld({
     required CockpitTestExecutionNode node,
-    required CockpitTestClearMockPlanOperation operation,
+    required CockpitTestClearWorldPlanOperation operation,
     required Duration timeout,
     required bool cleanup,
     required CockpitCaseOperationLease lease,
   }) async {
-    events.add('mock:clear:${node.stepId}');
+    events.add('world:clear:${node.stepId}');
     return const CockpitTestKernelOperationResult.success();
   }
 

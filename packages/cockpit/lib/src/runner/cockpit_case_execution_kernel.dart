@@ -107,17 +107,17 @@ abstract interface class CockpitCaseExecutionDelegate {
     required CockpitCaseOperationLease lease,
   });
 
-  Future<CockpitTestKernelOperationResult> applyMock({
+  Future<CockpitTestKernelOperationResult> applyWorld({
     required CockpitTestExecutionNode node,
-    required CockpitTestMockPlanOperation operation,
+    required CockpitTestWorldPlanOperation operation,
     required Duration timeout,
     required bool cleanup,
     required CockpitCaseOperationLease lease,
   });
 
-  Future<CockpitTestKernelOperationResult> clearMock({
+  Future<CockpitTestKernelOperationResult> clearWorld({
     required CockpitTestExecutionNode node,
-    required CockpitTestClearMockPlanOperation operation,
+    required CockpitTestClearWorldPlanOperation operation,
     required Duration timeout,
     required bool cleanup,
     required CockpitCaseOperationLease lease,
@@ -300,20 +300,27 @@ final class CockpitCaseExecutionKernel {
     required CockpitMonotonicDeadline deadline,
     required List<CockpitTestError> collectedErrors,
   }) async {
-    // Each residual stands on its own: a recording that will not stop must
-    // not keep a mock scenario in the target.
+    // Each residual runs independently; residualWorld gets its own guaranteed
+    // timeout budget so slow prior cleanup never starves world restoration.
+    const minimumWorldCleanupTimeout = Duration(seconds: 5);
     for (final node in _delegate.residualCleanupNodes) {
+      final isWorldRestore =
+          node.operation is CockpitTestRestoreWorldPlanOperation;
+      final nodeDeadline =
+          isWorldRestore && deadline.remaining < minimumWorldCleanupTimeout
+          ? CockpitMonotonicDeadline.after(_clock, minimumWorldCleanupTimeout)
+          : deadline;
       final handle = _recorder.startStep(node);
       try {
         final result = await _controlled(
           (lease) => _delegate.cleanupResidual(
             node: node,
-            timeout: deadline.remaining,
+            timeout: nodeDeadline.remaining,
             lease: lease,
           ),
           control: control,
           cleanupControl: cleanupControl,
-          deadline: deadline,
+          deadline: nodeDeadline,
         );
         final error = result.error;
         if (error == null) {
@@ -604,9 +611,9 @@ final class CockpitCaseExecutionKernel {
           degradationReason: result.degradationReason,
           evidence: result.evidence,
         );
-      case CockpitTestMockPlanOperation():
+      case CockpitTestWorldPlanOperation():
         final applied = await _controlled(
-          (lease) => _delegate.applyMock(
+          (lease) => _delegate.applyWorld(
             node: node,
             operation: operation,
             timeout: deadline.remaining,
@@ -625,9 +632,9 @@ final class CockpitCaseExecutionKernel {
           degradationReason: applied.degradationReason,
           evidence: applied.evidence,
         );
-      case CockpitTestClearMockPlanOperation():
+      case CockpitTestClearWorldPlanOperation():
         final cleared = await _controlled(
-          (lease) => _delegate.clearMock(
+          (lease) => _delegate.clearWorld(
             node: node,
             operation: operation,
             timeout: deadline.remaining,
@@ -646,10 +653,8 @@ final class CockpitCaseExecutionKernel {
           degradationReason: cleared.degradationReason,
           evidence: cleared.evidence,
         );
-      case CockpitTestRestoreMockPlanOperation():
-        throw StateError(
-          'Restoring a mock scenario belongs to the residual cleanup.',
-        );
+      case CockpitTestRestoreWorldPlanOperation():
+        throw StateError('Restoring a world belongs to the residual cleanup.');
       case CockpitTestIfPlanOperation():
         final conditionResult = await _evaluateCondition(
           node,
@@ -894,9 +899,9 @@ final class CockpitCaseExecutionKernel {
       CockpitTestStopRecordingPlanOperation() ||
       CockpitTestStartPerformancePlanOperation() ||
       CockpitTestStopPerformancePlanOperation() ||
-      CockpitTestMockPlanOperation() ||
-      CockpitTestClearMockPlanOperation() ||
-      CockpitTestRestoreMockPlanOperation() => Duration.zero,
+      CockpitTestWorldPlanOperation() ||
+      CockpitTestClearWorldPlanOperation() ||
+      CockpitTestRestoreWorldPlanOperation() => Duration.zero,
     };
   }
 

@@ -90,7 +90,7 @@ final class CockpitDemoAcceptanceResult {
     this.locationTravelSupported,
     this.nativeBlackBoxSupported,
     this.nativeLocatorSupported,
-    this.httpMockSupported,
+    this.worldHttpSupported,
     this.systemControlAdapter,
     this.recordingLimitations = const <String>[],
     this.failure,
@@ -117,7 +117,7 @@ final class CockpitDemoAcceptanceResult {
   final bool? locationTravelSupported;
   final bool? nativeBlackBoxSupported;
   final bool? nativeLocatorSupported;
-  final bool? httpMockSupported;
+  final bool? worldHttpSupported;
   final String? systemControlAdapter;
   final List<String> recordingLimitations;
   final Map<String, Object?>? failure;
@@ -150,7 +150,7 @@ final class CockpitDemoAcceptanceResult {
       'nativeBlackBoxSupported': nativeBlackBoxSupported,
     if (nativeLocatorSupported != null)
       'nativeLocatorSupported': nativeLocatorSupported,
-    if (httpMockSupported != null) 'httpMockSupported': httpMockSupported,
+    if (worldHttpSupported != null) 'worldHttpSupported': worldHttpSupported,
     if (systemControlAdapter != null)
       'systemControlAdapter': systemControlAdapter,
     if (recordingLimitations.isNotEmpty)
@@ -204,7 +204,7 @@ final class CockpitDemoAcceptanceRunner {
     bool? locationTravelSupported;
     bool? nativeBlackBoxSupported;
     bool? nativeLocatorSupported;
-    bool? httpMockSupported;
+    bool? worldHttpSupported;
     _CockpitDemoVisualBaseline? visualBaseline;
     File? generatedVisualBaseline;
     String? systemControlAdapter;
@@ -369,8 +369,11 @@ final class CockpitDemoAcceptanceRunner {
       if (statusOutput == null) {
         throw const FormatException('Remote session status is unavailable.');
       }
-      // Whether the app can answer HTTP requests from a mock scenario.
-      httpMockSupported = statusOutput['httpMock'] == true;
+      // Whether the app supports the HTTP deterministic world transport.
+      final rawWorldTransports = statusOutput['worldTransports'];
+      worldHttpSupported =
+          rawWorldTransports is List<Object?> &&
+          rawWorldTransports.contains('http');
       final rawRecordingCapabilities = statusOutput['recordingCapabilities'];
       if (rawRecordingCapabilities is! Map<Object?, Object?>) {
         throw const FormatException(
@@ -541,7 +544,7 @@ final class CockpitDemoAcceptanceRunner {
         nativeTargetId: nativeTarget?.targetId,
         platformAppId: platformAppId,
         nativeLocatorSupported: nativeLocatorSupported,
-        httpMockSupported: httpMockSupported,
+        worldHttpSupported: worldHttpSupported,
       );
 
       advance('run', 'Submitting the indexed regression suite.');
@@ -611,7 +614,7 @@ final class CockpitDemoAcceptanceRunner {
         visualRegressionSupported: visualRegressionSupported,
         locationTravelSupported: locationTravelSupported,
         nativeBlackBoxSupported: nativeBlackBoxSupported,
-        httpMockSupported: httpMockSupported,
+        worldHttpSupported: worldHttpSupported,
         platform: request.platform,
       );
       await _verifyOfflineReportBundle(
@@ -622,7 +625,7 @@ final class CockpitDemoAcceptanceRunner {
         locationTravelSupported: locationTravelSupported,
         nativeBlackBoxSupported: nativeBlackBoxSupported,
         nativeLocatorSupported: nativeLocatorSupported,
-        httpMockSupported: httpMockSupported,
+        worldHttpSupported: worldHttpSupported,
         nativeTargetId: nativeTarget?.targetId,
         platform: request.platform,
       );
@@ -698,7 +701,7 @@ final class CockpitDemoAcceptanceRunner {
       locationTravelSupported: locationTravelSupported,
       nativeBlackBoxSupported: nativeBlackBoxSupported,
       nativeLocatorSupported: nativeLocatorSupported,
-      httpMockSupported: httpMockSupported,
+      worldHttpSupported: worldHttpSupported,
       systemControlAdapter: systemControlAdapter,
       recordingLimitations:
           recordingCapabilities?.recordingLimitations ?? const <String>[],
@@ -735,7 +738,7 @@ CockpitTestSuite _suiteForRuntime(
   required String? nativeTargetId,
   required String? platformAppId,
   required bool nativeLocatorSupported,
-  required bool httpMockSupported,
+  required bool worldHttpSupported,
 }) {
   final json = Map<String, Object?>.from(suite.toJson());
   final rawCases = json['cases'];
@@ -906,7 +909,7 @@ CockpitTestSuite _suiteForRuntime(
   if (!locationTravelSupported) {
     excludedTags.add('requires-location-travel');
   }
-  if (!httpMockSupported) excludedTags.add('requires-http-mock');
+  if (!worldHttpSupported) excludedTags.add('requires-world-http');
   if (excludedTags.isEmpty) {
     json.remove('excludeTags');
   } else {
@@ -941,7 +944,7 @@ CockpitTestSuite _suiteForRuntime(
       'captureProfile': ?visualCaptureProfile,
     },
     'locationTravel': <String, Object?>{'supported': locationTravelSupported},
-    'httpMock': <String, Object?>{'supported': httpMockSupported},
+    'worldHttp': <String, Object?>{'supported': worldHttpSupported},
     'mixedPlane': <String, Object?>{
       'supported': mixedPlaneSupported,
       'locatorValidation': nativeLocatorSupported,
@@ -1279,7 +1282,7 @@ void _verifyAcceptanceReport(
   required bool visualRegressionSupported,
   required bool locationTravelSupported,
   required bool nativeBlackBoxSupported,
-  required bool httpMockSupported,
+  required bool worldHttpSupported,
   required String platform,
 }) {
   if (!report.complete ||
@@ -1311,9 +1314,9 @@ void _verifyAcceptanceReport(
           : CockpitRunOutcome.skipped,
     ),
     'matrixEvidence': (2, CockpitRunOutcome.passed),
-    'mockSyncHealth': (
+    'worldSyncHealth': (
       1,
-      httpMockSupported ? CockpitRunOutcome.passed : CockpitRunOutcome.skipped,
+      worldHttpSupported ? CockpitRunOutcome.passed : CockpitRunOutcome.skipped,
     ),
     'nativeBlackBox': (
       1,
@@ -1355,7 +1358,7 @@ Future<void> _verifyOfflineReportBundle({
   required bool locationTravelSupported,
   required bool nativeBlackBoxSupported,
   required bool nativeLocatorSupported,
-  required bool httpMockSupported,
+  required bool worldHttpSupported,
   required String? nativeTargetId,
   required String platform,
 }) async {
@@ -1480,22 +1483,22 @@ Future<void> _verifyOfflineReportBundle({
       'Canonical report does not prove the required workflow capabilities.',
     );
   }
-  final mockExecutions = bundle.executions
-      .where((execution) => execution.entryId == 'mockSyncHealth')
+  final worldExecutions = bundle.executions
+      .where((execution) => execution.entryId == 'worldSyncHealth')
       .toList(growable: false);
-  if (httpMockSupported) {
-    final mockSteps = <CockpitTestStepResult>[
-      for (final execution in mockExecutions) ...execution.result.steps,
+  if (worldHttpSupported) {
+    final worldSteps = <CockpitTestStepResult>[
+      for (final execution in worldExecutions) ...execution.result.steps,
     ];
-    if (mockExecutions.length != 1 ||
-        !mockSteps.any((step) => step.operation == 'mock.apply') ||
-        !mockSteps.any((step) => step.operation == 'mock.clear') ||
-        !mockSteps.any(
+    if (worldExecutions.length != 1 ||
+        !worldSteps.any((step) => step.operation == 'world.apply') ||
+        !worldSteps.any((step) => step.operation == 'world.clear') ||
+        !worldSteps.any(
           (step) =>
-              step.operation == 'mock.restore' && step.section == 'finally',
+              step.operation == 'world.restore' && step.section == 'finally',
         )) {
       throw const FormatException(
-        'Canonical report does not prove mock scenario convergence.',
+        'Canonical report does not prove deterministic world convergence.',
       );
     }
   }

@@ -1,0 +1,7 @@
+{
+  "schemaVersion": "cockpit.test/v2",
+  "kind": "case",
+  "id": "invalid-world-both",
+  "target": { "platform": "flutter", "targetKind": "flutterApp", "plane": "semantic" },
+  "steps": [{ "stepId": "w", "world": { "file": "cockpit/worlds/a.yaml", "world": "a" } }]
+}

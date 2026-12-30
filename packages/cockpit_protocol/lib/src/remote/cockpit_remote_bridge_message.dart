@@ -8,13 +8,20 @@ final class CockpitRemoteBridgeRequest {
     required this.requestId,
     required this.method,
     required this.path,
+    this.contentType,
     this.jsonBody,
+    this.bytesBase64,
   });
 
   final String requestId;
   final String method;
   final String path;
+  final String? contentType;
   final Map<String, Object?>? jsonBody;
+  final String? bytesBase64;
+
+  List<int>? get binaryBody =>
+      bytesBase64 == null ? null : base64Decode(bytesBase64!);
 
   Uri get uri => Uri.parse(path);
 
@@ -23,12 +30,16 @@ final class CockpitRemoteBridgeRequest {
     'requestId': requestId,
     'method': method,
     'path': path,
+    if (contentType != null) 'contentType': contentType,
     if (jsonBody != null) 'jsonBody': jsonBody,
+    if (bytesBase64 != null) 'bytesBase64': bytesBase64,
   };
 
   /// Decodes a CockpitRemoteBridgeRequest from a JSON object.
   factory CockpitRemoteBridgeRequest.fromJson(Map<String, Object?> json) {
     final jsonBody = json['jsonBody'];
+    final bytesBase64 = json['bytesBase64'];
+    final contentType = json['contentType'];
     final requestId = json['requestId'];
     final method = json['method'];
     final path = json['path'];
@@ -47,18 +58,38 @@ final class CockpitRemoteBridgeRequest {
         'Bridge request field "path" must be a non-empty string.',
       );
     }
+    if (contentType != null && contentType is! String) {
+      throw const FormatException(
+        'Bridge request field "contentType" must be a string.',
+      );
+    }
     if (jsonBody != null && jsonBody is! Map<Object?, Object?>) {
       throw const FormatException(
         'Bridge request field "jsonBody" must be a JSON object.',
       );
     }
+    if (bytesBase64 != null && bytesBase64 is! String) {
+      throw const FormatException(
+        'Bridge request field "bytesBase64" must be a string.',
+      );
+    }
+    if (jsonBody != null && bytesBase64 != null) {
+      throw const FormatException(
+        'Bridge request must not contain both "jsonBody" and "bytesBase64".',
+      );
+    }
+    if (bytesBase64 != null) {
+      base64Decode(bytesBase64 as String);
+    }
     return CockpitRemoteBridgeRequest(
       requestId: requestId,
       method: method,
       path: path,
+      contentType: contentType as String?,
       jsonBody: jsonBody == null
           ? null
           : Map<String, Object?>.from(jsonBody as Map<Object?, Object?>),
+      bytesBase64: bytesBase64 as String?,
     );
   }
 }

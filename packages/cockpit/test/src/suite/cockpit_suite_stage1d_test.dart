@@ -996,8 +996,7 @@ cases:
           tempDir,
           report: report,
           redactor: redactor,
-          activeWorld: 'staging',
-          activeMock: 'mocks/degraded.yaml',
+          activeWorld: 'worlds/degraded.yaml',
           recentErrors: <String>['Bearer $secret'],
           crashSummaries: const <CockpitCrashEvidenceSummary>[
             CockpitCrashEvidenceSummary(
@@ -1017,8 +1016,7 @@ cases:
         expect(lonText, contains('[REDACTED]'));
         final decodedLon = lon.decode(lonText) as Map<Object?, Object?>;
         expect(decodedLon['outcome'], 'failed');
-        expect(decodedLon['activeWorld'], 'staging');
-        expect(decodedLon['mock'], 'mocks/degraded.yaml');
+        expect(decodedLon['world'], 'worlds/degraded.yaml');
         expect(
           decodedLon['reproduceCommand'],
           'cockpit verify --suite handoffSuite',

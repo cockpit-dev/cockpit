@@ -5,6 +5,7 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:path/path.dart' as p;
 
 import 'cockpit_entrypoint_resolver.dart';
+import '../foundation/cockpit_world_document.dart';
 import '../platform/ios/cockpit_ios_device_connection.dart';
 import '../development/cockpit_development_session_machine_launcher.dart';
 import '../session/cockpit_flutter_launch_configuration.dart';
@@ -36,6 +37,8 @@ final class CockpitLaunchAppRequest {
     this.authToken = '',
     this.appHandlePath,
     this.launchConfiguration = CockpitFlutterLaunchConfiguration.empty,
+    this.world,
+    this.worldAssets = const <CockpitWorldAssetUpload>[],
   });
 
   final String projectDir;
@@ -54,6 +57,12 @@ final class CockpitLaunchAppRequest {
   final String authToken;
   final String? appHandlePath;
   final CockpitFlutterLaunchConfiguration launchConfiguration;
+
+  /// Baseline deterministic world pushed during launch bootstrap.
+  final CockpitWorld? world;
+
+  /// Pre-resolved binary asset uploads required by [world].
+  final List<CockpitWorldAssetUpload> worldAssets;
 }
 
 final class CockpitLaunchAppResult {
@@ -142,6 +151,8 @@ final class CockpitLaunchAppService {
           authToken: request.authToken,
           persistAppHandlePath: request.appHandlePath,
           launchConfiguration: request.launchConfiguration,
+          world: request.world,
+          worldAssets: request.worldAssets,
         ),
       );
       _registry?.recordDevelopmentSession(
@@ -248,6 +259,8 @@ final class CockpitLaunchAppService {
         authenticationEnabled: request.authenticationEnabled,
         authToken: request.authToken,
         launchConfiguration: request.launchConfiguration,
+        world: request.world,
+        worldAssets: request.worldAssets,
       ),
     );
     _registry?.recordRemoteSession(

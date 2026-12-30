@@ -77,50 +77,52 @@ steps:
     );
   });
 
-  test('mock steps bind a scenario from the step or from a workspace file', () {
-    final compiled = compiler.compile(_mockCase()).requireCase();
+  test('world steps bind a world from the step or from a workspace file', () {
+    final compiled = compiler.compile(_worldCase()).requireCase();
     final fileOperation =
         compiled.testCase.setup.single.operation
-            as CockpitTestMockOperationTemplate;
-    expect(fileOperation.file, 'cockpit/mocks/relay-degraded.yaml');
+            as CockpitTestWorldOperationTemplate;
+    expect(fileOperation.file?.value, 'cockpit/worlds/relay-degraded.yaml');
 
     final plan = CockpitTestVariableBinder(
-      scenarioFileReader: (_) =>
-          'scenario: relay-degraded\n'
+      worldFileReader: (_) =>
+          'schemaVersion: cockpit.world/v1\n'
+          'world: relay-degraded\n'
           'http:\n'
           '  - {id: health, path: /sync/health, status: 503}\n',
     ).bind(compiled);
 
-    final setup = plan.setup.single.operation as CockpitTestMockPlanOperation;
+    final setup = plan.setup.single.operation as CockpitTestWorldPlanOperation;
     expect(
-      setup.scenario,
-      const CockpitMockScenario(
-        name: 'relay-degraded',
-        http: <CockpitMockHttpRule>[
-          CockpitMockHttpRule(id: 'health', path: '/sync/health', status: 503),
+      setup.world,
+      CockpitWorld(
+        world: 'relay-degraded',
+        http: <CockpitWorldHttpRule>[
+          CockpitWorldHttpRule(id: 'health', path: '/sync/health', status: 503),
         ],
       ),
     );
-    final inline = plan.steps[0].operation as CockpitTestMockPlanOperation;
+    expect(setup.sourceFile, 'cockpit/worlds/relay-degraded.yaml');
+    final inline = plan.steps[0].operation as CockpitTestWorldPlanOperation;
     expect(
-      inline.scenario,
-      const CockpitMockScenario(
-        name: 'slow-cart',
-        http: <CockpitMockHttpRule>[
-          CockpitMockHttpRule(id: 'cart', path: '/api/cart*', delayMs: 300),
+      inline.world,
+      CockpitWorld(
+        world: 'slow-cart',
+        http: <CockpitWorldHttpRule>[
+          CockpitWorldHttpRule(id: 'cart', path: '/api/cart*', delayMs: 300),
         ],
       ),
     );
-    expect(plan.steps[1].operation, isA<CockpitTestClearMockPlanOperation>());
+    expect(plan.steps[1].operation, isA<CockpitTestClearWorldPlanOperation>());
   });
 
-  test('a scenario file a mock step cannot use fails binding', () {
-    final compiled = compiler.compile(_mockCase()).requireCase();
-    const file = 'cockpit/mocks/relay-degraded.yaml';
+  test('a world file a world step cannot use fails binding', () {
+    final compiled = compiler.compile(_worldCase()).requireCase();
+    const file = 'cockpit/worlds/relay-degraded.yaml';
 
-    CockpitTestError bind(CockpitTestScenarioFileReader? reader) {
+    CockpitTestError bind(CockpitTestWorldFileReader? reader) {
       try {
-        CockpitTestVariableBinder(scenarioFileReader: reader).bind(compiled);
+        CockpitTestVariableBinder(worldFileReader: reader).bind(compiled);
       } on CockpitTestBindingException catch (error) {
         return error.error;
       }
@@ -129,14 +131,15 @@ steps:
 
     final errors = <String, CockpitTestError>{
       'unreadable': bind(
-        (_) => throw const CockpitTestScenarioFileException(
-          'Mock scenario file is not readable.',
+        (_) => throw const CockpitTestWorldFileException(
+          'World file is not readable.',
         ),
       ),
       'not an object': bind((_) => '[1, 2]'),
       'invalid rule': bind(
         (_) =>
-            'scenario: relay\n'
+            'schemaVersion: cockpit.world/v1\n'
+            'world: relay\n'
             'http:\n'
             '  - {id: health, path: /sync/health, status: 700}\n',
       ),
@@ -145,55 +148,49 @@ steps:
     for (final error in errors.values) {
       expect(error.code, CockpitTestErrorCode.bindingFailed);
     }
-    expect(
-      errors['unreadable']?.message,
-      'Mock scenario file is not readable.',
-    );
+    expect(errors['unreadable']?.message, 'World file is not readable.');
     expect(
       errors['not an object']?.message,
-      'Mock scenario file $file is invalid: A mock scenario must be an '
-      'object at $file.',
+      'World file $file is invalid: A world document must be an object at $file.',
     );
     expect(
       errors['invalid rule']?.message,
-      'Mock scenario file $file is invalid: Expected a bounded integer at '
-      '$file.http[0].status.',
+      contains('Expected a bounded integer at $file.http[0].status.'),
     );
     expect(
       errors['no reader']?.message,
-      contains('no scenario file reader is configured'),
+      contains('no world file reader is configured'),
     );
 
-    // A step that declares its scenario needs no file at all.
     final inline = compiler
         .compile(
-          _mockCase().replaceFirst(
-            'mock: {file: cockpit/mocks/relay-degraded.yaml}',
-            'mock: {scenario: relay-degraded}',
+          _worldCase().replaceFirst(
+            'world: {file: cockpit/worlds/relay-degraded.yaml}',
+            'world: {world: relay-degraded}',
           ),
         )
         .requireCase();
     expect(
       CockpitTestVariableBinder().bind(inline).setup.single.operation,
-      isA<CockpitTestMockPlanOperation>(),
+      isA<CockpitTestWorldPlanOperation>(),
     );
   });
 }
 
-String _mockCase() => '''
+String _worldCase() => '''
 schemaVersion: cockpit.test/v2
 kind: case
-id: mockCase
+id: worldCase
 target: {platform: android, targetKind: flutterApp, plane: semantic}
 setup:
   - stepId: degradeRelay
-    mock: {file: cockpit/mocks/relay-degraded.yaml}
+    world: {file: cockpit/worlds/relay-degraded.yaml}
 steps:
   - stepId: slowCart
-    mock:
-      scenario: slow-cart
+    world:
+      world: slow-cart
       http: [{id: cart, path: /api/cart*, delayMs: 300}]
-  - {stepId: backToRealNetwork, clearMock: {}}
+  - {stepId: backToRealNetwork, clearWorld: {}}
 ''';
 
 String _bindingCase({bool requiredInput = false}) =>

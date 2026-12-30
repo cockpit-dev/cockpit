@@ -670,7 +670,7 @@ void main() {
     expect(value['netFailures'], 0);
   });
 
-  test('dev status names the mock scenario in effect', () {
+  test('dev status names the world in effect', () {
     const renderer = CockpitCliOutputRenderer();
 
     Map<Object?, Object?> status(Map<String, Object?> network) =>
@@ -695,33 +695,29 @@ void main() {
             as Map<Object?, Object?>;
 
     final active = status(<String, Object?>{
-      'mock': <String, Object?>{
-        'scenario': 'relay-degraded',
-        'http': <Object?>[
-          <String, Object?>{'id': 'health', 'hits': 3},
+      'world': <String, Object?>{
+        'active': true,
+        'world': 'relay-degraded',
+        'rules': <Object?>[
+          <String, Object?>{'id': 'health', 'transport': 'http', 'hits': 3},
         ],
       },
     });
-    expect(active, containsPair('mock', 'relay-degraded'));
-    // Rule hits belong to `dev mock`; a status line only explains the rest.
-    expect(active, isNot(contains('http')));
-    // The scenario the next launch starts from is named while it is another.
-    expect(active, isNot(contains('declaredMock')));
+    expect(active, containsPair('world', 'relay-degraded'));
+    expect(active, isNot(contains('rules')));
+    expect(active, isNot(contains('declaredWorld')));
     expect(
       status(<String, Object?>{
-        'mock': <String, Object?>{
-          'scenario': 'checkout-error',
-          'http': <Object?>[],
-        },
-        'declaredMock': 'relay-degraded',
+        'world': <String, Object?>{'active': true, 'world': 'checkout-error'},
+        'declaredWorld': 'relay-degraded',
       }),
-      containsPair('declaredMock', 'relay-degraded'),
+      containsPair('declaredWorld', 'relay-degraded'),
     );
     expect(
       status(<String, Object?>{
-        'mock': <String, Object?>{'http': <Object?>[]},
+        'world': <String, Object?>{'active': false},
       }),
-      isNot(contains('mock')),
+      isNot(contains('world')),
     );
   });
 
@@ -1278,7 +1274,7 @@ void main() {
     expect(moreSocket['frames'], hasLength(1));
   });
 
-  test('dev network names the scenario and marks the rows it answered', () {
+  test('dev network names the active world and marks matched rows', () {
     const renderer = CockpitCliOutputRenderer();
     const data = <String, Object?>{
       'ok': true,
@@ -1286,11 +1282,12 @@ void main() {
       'session': '1',
       'state': <String, Object?>{
         'available': true,
-        'mock': <String, Object?>{
-          'scenario': 'relay-degraded',
-          'http': <Object?>[
-            <String, Object?>{'id': 'health', 'hits': 1},
-            <String, Object?>{'id': 'relay', 'hits': 0},
+        'world': <String, Object?>{
+          'active': true,
+          'world': 'relay-degraded',
+          'rules': <Object?>[
+            <String, Object?>{'id': 'health', 'transport': 'http', 'hits': 1},
+            <String, Object?>{'id': 'relay', 'transport': 'http', 'hits': 0},
           ],
         },
         'entries': <Object?>[
@@ -1300,9 +1297,10 @@ void main() {
             'uri': 'http://127.0.0.1:8123/sync/health',
             'state': 'completed',
             'statusCode': 503,
-            'mock': <String, Object?>{
-              'scenario': 'relay-degraded',
-              'rule': 'health',
+            'world': <String, Object?>{
+              'world': 'relay-degraded',
+              'ruleId': 'health',
+              'mode': 'respond',
             },
           },
           <String, Object?>{
@@ -1325,23 +1323,25 @@ void main() {
               ),
             )!
             as Map<Object?, Object?>;
-    expect(value['mock'], const <String, Object?>{
-      'scenario': 'relay-degraded',
-      'http': <Object?>[
-        <String, Object?>{'id': 'health', 'hits': 1},
-        <String, Object?>{'id': 'relay', 'hits': 0},
+    expect(value['world'], const <String, Object?>{
+      'world': 'relay-degraded',
+      'rules': <Object?>[
+        <String, Object?>{'id': 'health', 'transport': 'http', 'hits': 1},
+        <String, Object?>{'id': 'relay', 'transport': 'http', 'hits': 0},
       ],
     });
     final entries = value['entries']! as List<Object?>;
     expect(
-      (entries[0] as Map<Object?, Object?>)['mock'],
-      const <String, Object?>{'scenario': 'relay-degraded', 'rule': 'health'},
+      (entries[0] as Map<Object?, Object?>)['world'],
+      const <String, Object?>{
+        'world': 'relay-degraded',
+        'ruleId': 'health',
+        'mode': 'respond',
+      },
     );
-    expect(entries[1], isNot(contains('mock')));
-    // What is in effect and what the next launch starts from agree here.
-    expect(value, isNot(contains('declaredMock')));
+    expect(entries[1], isNot(contains('world')));
+    expect(value, isNot(contains('declaredWorld')));
 
-    // They disagree after a transient change: both are worth knowing.
     final transient =
         lon.decode(
               renderer.renderAi(
@@ -1350,24 +1350,23 @@ void main() {
                   ...data,
                   'state': <String, Object?>{
                     ...(data['state']! as Map<String, Object?>),
-                    'declaredMock': 'checkout-error',
+                    'declaredWorld': 'checkout-error',
                   },
                 },
                 view: CockpitCliOutputView.brief,
               ),
             )!
             as Map<Object?, Object?>;
-    expect(transient['declaredMock'], 'checkout-error');
-    expect(transient['mock'], const <String, Object?>{
-      'scenario': 'relay-degraded',
-      'http': <Object?>[
-        <String, Object?>{'id': 'health', 'hits': 1},
-        <String, Object?>{'id': 'relay', 'hits': 0},
+    expect(transient['declaredWorld'], 'checkout-error');
+    expect(transient['world'], const <String, Object?>{
+      'world': 'relay-degraded',
+      'rules': <Object?>[
+        <String, Object?>{'id': 'health', 'transport': 'http', 'hits': 1},
+        <String, Object?>{'id': 'relay', 'transport': 'http', 'hits': 0},
       ],
     });
 
-    // An empty state only says that nothing is mocked.
-    final unmocked =
+    final inactive =
         lon.decode(
               renderer.renderAi(
                 command: 'dev.network',
@@ -1377,27 +1376,25 @@ void main() {
                   'session': '1',
                   'state': <String, Object?>{
                     'available': true,
-                    'mock': <String, Object?>{'http': <Object?>[]},
+                    'world': <String, Object?>{'active': false},
                   },
                 },
                 view: CockpitCliOutputView.brief,
               ),
             )!
             as Map<Object?, Object?>;
-    expect(unmocked, isNot(contains('mock')));
+    expect(inactive, isNot(contains('world')));
   });
 
-  test('dev mock reports the scenario in effect and the files on disk', () {
+  test('dev world reports active world state and files on disk', () {
     const renderer = CockpitCliOutputRenderer();
-    const scenarios = <Object?>[
-      <String, Object?>{'file': 'cockpit/mocks/relay.yaml', 'name': 'relay'},
+    const worlds = <Object?>[
+      <String, Object?>{'file': 'cockpit/worlds/relay.yaml', 'name': 'relay'},
       <String, Object?>{
-        'file': 'cockpit/mocks/broken.yaml',
-        'error': 'A mock scenario must be an object.',
+        'file': 'cockpit/worlds/broken.yaml',
+        'error': 'A world document must be an object.',
       },
     ];
-    // A file that cannot be applied is listed with the reason in both compact
-    // views, so a brief reader never reaches for it.
     for (final view in const <CockpitCliOutputView>[
       CockpitCliOutputView.brief,
       CockpitCliOutputView.more,
@@ -1405,20 +1402,24 @@ void main() {
       final value =
           lon.decode(
                 renderer.renderAi(
-                  command: 'dev.mock',
+                  command: 'dev.world',
                   data: const <String, Object?>{
                     'ok': true,
-                    'action': 'mock',
+                    'action': 'world',
                     'session': '1',
                     'state': <String, Object?>{
                       'available': true,
-                      'scenario': 'relay-degraded',
-                      'http': <Object?>[
-                        <String, Object?>{'id': 'health', 'hits': 3},
+                      'active': true,
+                      'world': 'relay-degraded',
+                      'rules': <Object?>[
+                        <String, Object?>{
+                          'id': 'health',
+                          'transport': 'http',
+                          'hits': 3,
+                        },
                       ],
-                      // A transient change leaves the two apart.
-                      'declaredMock': 'checkout-error',
-                      'scenarios': scenarios,
+                      'declaredWorld': 'checkout-error',
+                      'worlds': worlds,
                     },
                   },
                   view: view,
@@ -1427,24 +1428,24 @@ void main() {
               as Map<Object?, Object?>;
       expect(value, const <String, Object?>{
         'available': true,
-        'scenario': 'relay-degraded',
-        'http': <Object?>[
-          <String, Object?>{'id': 'health', 'hits': 3},
+        'world': 'relay-degraded',
+        'rules': <Object?>[
+          <String, Object?>{'id': 'health', 'transport': 'http', 'hits': 3},
         ],
-        'declaredMock': 'checkout-error',
-        'scenarios': scenarios,
+        'declaredWorld': 'checkout-error',
+        'worlds': worlds,
         'session': 1,
       }, reason: '$view');
     }
   });
 
-  test('dev mock reports a change the way every dev command does', () {
+  test('dev world reports a change the way every dev command does', () {
     const renderer = CockpitCliOutputRenderer();
 
     Map<Object?, Object?> render(Map<String, Object?> data) =>
         lon.decode(
               renderer.renderAi(
-                command: 'dev.mock',
+                command: 'dev.world',
                 data: data,
                 view: CockpitCliOutputView.brief,
               ),
@@ -1453,28 +1454,27 @@ void main() {
 
     final applied = render(const <String, Object?>{
       'ok': true,
-      'action': 'mock',
+      'action': 'world',
       'session': '1',
       'changed': 'applied',
       'state': <String, Object?>{
         'changed': true,
-        'scenario': 'relay-degraded',
-        'http': <Object?>[],
+        'active': true,
+        'world': 'relay-degraded',
       },
     });
     expect(applied, const <String, Object?>{
-      'scenario': 'relay-degraded',
+      'world': 'relay-degraded',
       'changed': 'applied',
       'session': 1,
     });
 
-    // A clear that found nothing to remove claims no change at all.
     final unchanged = render(const <String, Object?>{
       'ok': true,
-      'action': 'mock',
+      'action': 'world',
       'session': '1',
       'changed': 'none',
-      'state': <String, Object?>{'changed': false, 'http': <Object?>[]},
+      'state': <String, Object?>{'changed': false, 'active': false},
     });
     expect(unchanged, const <String, Object?>{'session': 1});
   });

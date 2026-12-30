@@ -287,15 +287,15 @@ void main() {
     );
   });
 
-  test('mock steps take a confined file or an inline scenario', () {
-    CockpitTestStepTemplate step(Map<String, Object?> mock) =>
+  test('world steps take a confined file or an inline world', () {
+    CockpitTestStepTemplate step(Map<String, Object?> world) =>
         CockpitTestStepTemplate.fromJson(<String, Object?>{
-          'stepId': 'mockStep',
-          'mock': mock,
+          'stepId': 'worldStep',
+          'world': world,
         }, path: r'$.steps[0]');
 
     final inline = step(<String, Object?>{
-      'scenario': 'relay-degraded',
+      'world': 'relay-degraded',
       'http': <Object?>[
         <String, Object?>{
           'id': 'health',
@@ -305,57 +305,58 @@ void main() {
       ],
     });
     final inlineOperation =
-        inline.operation as CockpitTestMockOperationTemplate;
+        inline.operation as CockpitTestWorldOperationTemplate;
     expect(inlineOperation.file, isNull);
     expect(
-      inlineOperation.scenario,
-      const CockpitMockScenario(
-        name: 'relay-degraded',
-        http: <CockpitMockHttpRule>[
-          CockpitMockHttpRule(id: 'health', path: '/sync/health', status: 503),
+      inlineOperation.world,
+      CockpitWorld(
+        world: 'relay-degraded',
+        http: <CockpitWorldHttpRule>[
+          CockpitWorldHttpRule(id: 'health', path: '/sync/health', status: 503),
         ],
       ),
     );
     expect(
-      step(inline.toJson()['mock']! as Map<String, Object?>).toJson(),
+      step(inline.toJson()['world']! as Map<String, Object?>).toJson(),
       inline.toJson(),
     );
 
     final fromFile = step(<String, Object?>{
-      'file': 'cockpit/mocks/relay.yaml',
+      'file': 'cockpit/worlds/relay.yaml',
     });
     final fileOperation =
-        fromFile.operation as CockpitTestMockOperationTemplate;
-    expect(fileOperation.file, 'cockpit/mocks/relay.yaml');
-    expect(fileOperation.scenario, isNull);
+        fromFile.operation as CockpitTestWorldOperationTemplate;
+    expect(fileOperation.file?.value, 'cockpit/worlds/relay.yaml');
+    expect(fileOperation.world, isNull);
     expect(fromFile.toJson(), <String, Object?>{
-      'stepId': 'mockStep',
-      'mock': <String, Object?>{'file': 'cockpit/mocks/relay.yaml'},
+      'stepId': 'worldStep',
+      'world': <String, Object?>{'file': 'cockpit/worlds/relay.yaml'},
     });
 
     final clear = CockpitTestStepTemplate.fromJson(<String, Object?>{
       'stepId': 'clear',
-      'clearMock': <String, Object?>{},
+      'clearWorld': <String, Object?>{},
     }, path: r'$.steps[0]');
-    expect(clear.operation.wireName, 'clearMock');
+    expect(clear.operation.wireName, 'clearWorld');
     expect(clear.toJson(), <String, Object?>{
       'stepId': 'clear',
-      'clearMock': <String, Object?>{},
+      'clearWorld': <String, Object?>{},
     });
 
-    for (final mock in <Map<String, Object?>>[
+    for (final world in <Map<String, Object?>>[
       <String, Object?>{},
-      <String, Object?>{'file': 'a.yaml', 'scenario': 'a'},
+      <String, Object?>{'file': 'a.yaml', 'world': 'a'},
       <String, Object?>{'http': <Object?>[]},
       <String, Object?>{'file': '../outside.yaml'},
       <String, Object?>{'file': '/etc/passwd'},
-      <String, Object?>{'file': r'cockpit\mocks\relay.yaml'},
+      <String, Object?>{'file': r'cockpit\worlds\relay.yaml'},
+      <String, Object?>{'file': 42},
     ]) {
-      expect(() => step(mock), throwsFormatException, reason: '$mock');
+      expect(() => step(world), throwsFormatException, reason: '$world');
     }
     expect(
       () => step(<String, Object?>{
-        'scenario': 'relay',
+        'world': 'relay',
         'http': <Object?>[
           <String, Object?>{
             'id': 'health',
@@ -368,7 +369,7 @@ void main() {
         isA<FormatException>().having(
           (error) => error.message,
           'message',
-          contains(r'$.steps[0].mock.http[0].status'),
+          contains(r'$.steps[0].world.http[0].status'),
         ),
       ),
     );

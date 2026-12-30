@@ -14,12 +14,13 @@ import '../adapters/cockpit_recording_adapter.dart';
 import '../development/cockpit_development_probe.dart';
 import '../development/cockpit_development_session_handle.dart';
 import '../foundation/cockpit_ids.dart';
+import '../foundation/cockpit_workspace_file_sandbox.dart';
 import '../remote/cockpit_remote_automation_adapter.dart';
 import '../remote/cockpit_remote_capture_adapter.dart';
-import '../remote/cockpit_remote_mock_adapter.dart';
 import '../remote/cockpit_remote_performance_adapter.dart';
 import '../remote/cockpit_remote_recording_adapter.dart';
 import '../remote/cockpit_remote_session_client.dart';
+import '../remote/cockpit_remote_world_adapter.dart';
 import '../session/cockpit_remote_session_handle.dart';
 import '../targets/cockpit_target_handle.dart';
 import '../test/cockpit_test_action_lowerer.dart';
@@ -30,7 +31,6 @@ import '../system_control/cockpit_system_test_automation_adapter.dart';
 import '../system_control/cockpit_system_test_evidence_adapters.dart';
 import '../system_control/cockpit_system_test_target.dart';
 import 'cockpit_case_run_adapter.dart';
-import 'cockpit_mock_declaration_store.dart';
 import 'cockpit_worker_artifact_registry.dart';
 import 'cockpit_worker_document_index.dart';
 import 'cockpit_worker_resource_identity.dart';
@@ -38,6 +38,7 @@ import 'cockpit_worker_run_ownership_authority.dart';
 import 'cockpit_worker_runtime_state_store.dart';
 import 'cockpit_worker_value_reader.dart';
 import 'cockpit_workspace_application_adapters.dart';
+import 'cockpit_world_declaration_store.dart';
 
 export 'cockpit_worker_runtime_state_store.dart'
     show
@@ -201,7 +202,7 @@ final class CockpitWorkerRuntimeRegistry
     CockpitSystemControlService? systemControlService,
     CockpitSystemControlActionService? systemActionService,
     CockpitTokenGenerator? tokenGenerator,
-    CockpitMockDeclarationStore? mockDeclarations,
+    CockpitWorldDeclarationStore? worldDeclarations,
     DateTime Function()? utcNow,
   }) : _stateStore = stateStore,
        _stopAppService = stopAppService ?? CockpitStopAppService(),
@@ -211,8 +212,8 @@ final class CockpitWorkerRuntimeRegistry
            runOwnershipAuthority ??
            const CockpitDenyAllWorkerRunOwnershipAuthority(),
        _tokenGenerator = tokenGenerator ?? CockpitSecureTokenGenerator(),
-       _mockDeclarations =
-           mockDeclarations ?? CockpitMockDeclarationStore.memory(),
+       _worldDeclarations =
+           worldDeclarations ?? CockpitWorldDeclarationStore.memory(),
        _utcNow = utcNow ?? (() => DateTime.now().toUtc()) {
     _systemControlService =
         systemControlService ?? CockpitSystemControlService();
@@ -240,7 +241,7 @@ final class CockpitWorkerRuntimeRegistry
   final CockpitWorkerDevelopmentSessionRestarter? _developmentSessionRestarter;
   final CockpitWorkerRunOwnershipAuthority _runOwnershipAuthority;
   final CockpitTokenGenerator _tokenGenerator;
-  final CockpitMockDeclarationStore _mockDeclarations;
+  final CockpitWorldDeclarationStore _worldDeclarations;
   final DateTime Function() _utcNow;
   late final CockpitSystemControlService _systemControlService;
   late final CockpitSystemControlActionService _systemActionService;
@@ -349,6 +350,29 @@ final class CockpitWorkerRuntimeRegistry
     required Map<String, Object?> input,
   }) => _locked(() async {
     await _ensureLoaded();
+    if (kind == 'world.clear') {
+      final sessionValue = input['sessionId'];
+      final targetValue = input['targetId'];
+      if ((sessionValue == null) == (targetValue == null)) {
+        throw const FormatException(
+          'world.clear requires exactly one of sessionId or targetId.',
+        );
+      }
+      if (sessionValue != null) {
+        final sessionId = workerId(sessionValue, r'$.input.sessionId');
+        return _sessionResourcePlan(
+          _sessions[sessionId] ??
+              (throw _unknownReference('session', sessionId)),
+        );
+      }
+      final targetId = workerId(targetValue, r'$.input.targetId');
+      final target =
+          _targets[targetId] ?? (throw _unknownReference('target', targetId));
+      return CockpitWorkerApplicationResourcePlan(
+        primaryResourceId: target.deviceResourceId,
+        requiresPort: false,
+      );
+    }
     if (kind == 'system.action') {
       final targetId = _systemActionTargetId(input);
       final target =
@@ -1223,15 +1247,16 @@ final class CockpitWorkerRuntimeRegistry
           performanceAdapter: status.performanceCapture
               ? CockpitRemotePerformanceAdapter(client: client)
               : null,
-          // A case run leaves the application on the scenario its target
-          // declares, which is read when the run ends rather than now.
-          mockAdapter: status.httpMock
-              ? CockpitRemoteMockAdapter(
+          // A case run leaves the application on the world its target declares,
+          // which is read when the run ends rather than at selection time.
+          worldAdapter: status.worldTransports.isNotEmpty
+              ? CockpitRemoteWorldAdapter(
                   client: client,
-                  declaredScenario: () => registration == null
-                      ? Future<CockpitMockScenario?>.value()
-                      : _mockDeclarations.scenarioOf(
-                          cockpitMockDeclarationKey(registration),
+                  sandbox: CockpitWorkspaceFileSandbox(workspaceRoot),
+                  declaredWorld: () => registration == null
+                      ? Future<CockpitWorld?>.value()
+                      : _worldDeclarations.worldOf(
+                          cockpitWorldDeclarationKey(registration),
                         ),
                 )
               : null,

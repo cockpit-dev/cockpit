@@ -200,6 +200,8 @@ const Map<String, String> _devCommands = <String, String>{
   'network.read': 'cockpit dev diagnose',
   'network.body': 'cockpit dev network REQUEST --body response',
   'logs.read': 'cockpit dev diagnose',
-  'mock.apply': 'cockpit dev mock --file cockpit/mocks/checkout-error.yaml',
-  'mock.clear': 'cockpit dev mock clear',
+  'world.status': 'cockpit dev world status',
+  'world.apply':
+      'cockpit dev world apply --file cockpit/worlds/checkout-error.yaml',
+  'world.clear': 'cockpit dev world clear',
 };

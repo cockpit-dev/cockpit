@@ -292,16 +292,19 @@ Future<CockpitRemoteSessionStatus> cockpitWaitForRemoteSessionReady({
   String? expectedSessionId,
   String? expectedPlatform,
   String? authToken,
+  Future<void> Function(Uri baseUri, Duration remaining)? onBootstrapping,
   Duration pollInterval = const Duration(milliseconds: 500),
 }) async {
   final deadline = DateTime.now().add(timeout);
   String? lastRejectedStatus;
+  var bootstrapped = false;
 
   while (true) {
     final remaining = deadline.difference(DateTime.now());
     if (remaining <= Duration.zero) {
       break;
     }
+    CockpitRemoteSessionStatus? matched;
     try {
       final status = await statusReader(
         baseUri,
@@ -312,13 +315,27 @@ Future<CockpitRemoteSessionStatus> cockpitWaitForRemoteSessionReady({
         expectedSessionId: expectedSessionId,
         expectedPlatform: expectedPlatform,
       )) {
-        return status;
+        matched = status;
+      } else {
+        lastRejectedStatus =
+            'sessionId=${status.sessionId}, expectedSessionId=${expectedSessionId ?? ''}, '
+            'platform=${status.platform}, expectedPlatform=${expectedPlatform ?? ''}';
       }
-      lastRejectedStatus =
-          'sessionId=${status.sessionId}, expectedSessionId=${expectedSessionId ?? ''}, '
-          'platform=${status.platform}, expectedPlatform=${expectedPlatform ?? ''}';
     } on Object {
       // Keep polling until the new app exposes its remote endpoint.
+    }
+    if (matched != null) {
+      if (matched.phase == 'bootstrapping' &&
+          onBootstrapping != null &&
+          !bootstrapped) {
+        bootstrapped = true;
+        await onBootstrapping(baseUri, deadline.difference(DateTime.now()));
+        continue;
+      }
+      if (matched.phase == 'ready') {
+        return matched;
+      }
+      lastRejectedStatus = 'phase=${matched.phase}';
     }
     final retryDelay = deadline.difference(DateTime.now());
     if (retryDelay <= Duration.zero) {

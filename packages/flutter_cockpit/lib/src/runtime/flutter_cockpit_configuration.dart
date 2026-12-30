@@ -11,7 +11,7 @@ import 'cockpit_interaction_policy.dart';
 import 'cockpit_target_registry.dart';
 import 'cockpit_discovery_policy.dart';
 import 'cockpit_diagnostics_config.dart';
-import 'flutter_cockpit_mock_restart_configuration.dart';
+import 'flutter_cockpit_world_restart_configuration.dart';
 import 'flutter_cockpit_recorder_config.dart';
 import '../performance/cockpit_performance_collector.dart';
 import '../performance/cockpit_performance_plugin.dart';
@@ -37,7 +37,7 @@ final class FlutterCockpitConfiguration {
     this.discoveryPolicy = const CockpitDiscoveryPolicy(),
     this.diagnostics = const CockpitDiagnosticsConfig(),
     this.recorder = const FlutterCockpitRecorderConfig(),
-    this.mockRestart = const FlutterCockpitMockRestartConfiguration(),
+    this.worldRestart = const FlutterCockpitWorldRestartConfiguration(),
   });
 
   final String initialRouteName;
@@ -58,7 +58,7 @@ final class FlutterCockpitConfiguration {
   final CockpitDiscoveryPolicy discoveryPolicy;
   final CockpitDiagnosticsConfig diagnostics;
   final FlutterCockpitRecorderConfig recorder;
-  final FlutterCockpitMockRestartConfiguration mockRestart;
+  final FlutterCockpitWorldRestartConfiguration worldRestart;
 
   FlutterCockpitConfiguration copyWith({
     String? initialRouteName,
@@ -79,7 +79,7 @@ final class FlutterCockpitConfiguration {
     CockpitDiscoveryPolicy? discoveryPolicy,
     CockpitDiagnosticsConfig? diagnostics,
     FlutterCockpitRecorderConfig? recorder,
-    FlutterCockpitMockRestartConfiguration? mockRestart,
+    FlutterCockpitWorldRestartConfiguration? worldRestart,
     bool clearFlutterVersion = false,
     bool clearRegistry = false,
     bool clearNativeCapture = false,
@@ -148,7 +148,7 @@ final class FlutterCockpitConfiguration {
       recorder: clearRecorder
           ? const FlutterCockpitRecorderConfig()
           : (recorder ?? this.recorder),
-      mockRestart: mockRestart ?? this.mockRestart,
+      worldRestart: worldRestart ?? this.worldRestart,
     );
   }
 
@@ -175,7 +175,7 @@ final class FlutterCockpitConfiguration {
             other.discoveryPolicy == discoveryPolicy &&
             other.diagnostics == diagnostics &&
             other.recorder == recorder &&
-            other.mockRestart == mockRestart;
+            other.worldRestart == worldRestart;
   }
 
   @override
@@ -198,7 +198,7 @@ final class FlutterCockpitConfiguration {
     discoveryPolicy,
     diagnostics,
     recorder,
-    mockRestart,
+    worldRestart,
   );
 }
 

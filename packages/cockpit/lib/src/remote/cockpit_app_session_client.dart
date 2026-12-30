@@ -131,14 +131,33 @@ final class CockpitAppSessionClient implements CockpitActiveOperationAborter {
     cancellation: cancellation,
   );
 
-  Future<CockpitMockResult> applyMock(
-    CockpitMockScenario scenario, {
+  Future<void> uploadWorldAsset({
+    required String sha256,
+    required Stream<List<int>> bytes,
+    int? contentLength,
+    String contentType = 'application/octet-stream',
+    Duration? requestTimeout,
+    Future<void>? cancellation,
+  }) => _run(
+    (effectiveCancellation) => _client.uploadWorldAsset(
+      sha256: sha256,
+      bytes: bytes,
+      contentLength: contentLength,
+      contentType: contentType,
+      requestTimeout: requestTimeout,
+      cancellation: effectiveCancellation,
+    ),
+    cancellation: cancellation,
+  );
+
+  Future<CockpitWorldResult> applyWorld(
+    CockpitWorld world, {
     Duration? requestTimeout,
     bool persist = true,
     Future<void>? cancellation,
   }) => _run(
-    (effectiveCancellation) => _client.applyMock(
-      scenario,
+    (effectiveCancellation) => _client.applyWorld(
+      world,
       requestTimeout: requestTimeout,
       persist: persist,
       cancellation: effectiveCancellation,
@@ -146,14 +165,36 @@ final class CockpitAppSessionClient implements CockpitActiveOperationAborter {
     cancellation: cancellation,
   );
 
-  Future<CockpitMockResult> clearMock({
+  Future<CockpitWorldResult> clearWorld({
     Duration? requestTimeout,
     bool persist = true,
     Future<void>? cancellation,
   }) => _run(
-    (effectiveCancellation) => _client.clearMock(
+    (effectiveCancellation) => _client.clearWorld(
       requestTimeout: requestTimeout,
       persist: persist,
+      cancellation: effectiveCancellation,
+    ),
+    cancellation: cancellation,
+  );
+
+  Future<CockpitWorldState> readWorldStatus({
+    Duration? requestTimeout,
+    Future<void>? cancellation,
+  }) => _run(
+    (effectiveCancellation) => _client.readWorldStatus(
+      requestTimeout: requestTimeout,
+      cancellation: effectiveCancellation,
+    ),
+    cancellation: cancellation,
+  );
+
+  Future<void> releaseBootstrap({
+    Duration? requestTimeout,
+    Future<void>? cancellation,
+  }) => _run(
+    (effectiveCancellation) => _client.releaseBootstrap(
+      requestTimeout: requestTimeout,
       cancellation: effectiveCancellation,
     ),
     cancellation: cancellation,

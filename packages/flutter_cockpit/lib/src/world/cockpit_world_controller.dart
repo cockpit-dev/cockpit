@@ -1,0 +1,323 @@
+import 'dart:async';
+
+import 'package:cockpit_protocol/cockpit_protocol.dart';
+
+import 'cockpit_world_asset_store.dart';
+import 'cockpit_world_restart_record.dart';
+import 'cockpit_world_transport.dart';
+
+/// Structured error raised when a world declares layers that have no registered
+/// [CockpitWorldTransport].
+final class CockpitUnsupportedWorldTransportException implements Exception {
+  const CockpitUnsupportedWorldTransportException({
+    required this.unsupportedTransports,
+    required this.supportedTransports,
+  });
+
+  final Set<String> unsupportedTransports;
+  final Set<String> supportedTransports;
+
+  String get message =>
+      'Unsupported world transport layer(s): '
+      '${(unsupportedTransports.toList()..sort()).join(', ')}. '
+      'Supported: '
+      '${supportedTransports.isEmpty ? 'none' : (supportedTransports.toList()..sort()).join(', ')}.';
+
+  @override
+  String toString() => 'CockpitUnsupportedWorldTransportException: $message';
+}
+
+/// Coordinates registered [CockpitWorldTransport] layers, asset lifecycle, and
+/// isolated hot-restart persistence for one running application.
+final class CockpitWorldController {
+  CockpitWorldController({
+    required List<CockpitWorldTransport> transports,
+    CockpitWorldAssetStore? assets,
+    CockpitWorldRestartRecord? restartRecord,
+  }) : _transports = List<CockpitWorldTransport>.unmodifiable(transports),
+       _transportsById = _indexTransports(transports),
+       _assets = assets ?? CockpitWorldAssetStore(),
+       _restartRecord = restartRecord;
+
+  final List<CockpitWorldTransport> _transports;
+  final Map<String, CockpitWorldTransport> _transportsById;
+  CockpitWorldAssetStore _assets;
+  CockpitWorldRestartRecord? _restartRecord;
+  CockpitWorld? _activeWorld;
+  CockpitWorld? _recordedWorld;
+  DateTime? _appliedAt;
+  Future<void>? _operationChain;
+
+  /// Currently active world, or null when every transport is cleared.
+  CockpitWorld? get activeWorld => _activeWorld;
+
+  /// Transport layer IDs supported by this controller.
+  Set<String> get supportedTransports =>
+      Set<String>.unmodifiable(_transportsById.keys);
+
+  /// Binary asset store backing `bodyFile` / `assetSha256` HTTP rules.
+  CockpitWorldAssetStore get assets => _assets;
+
+  /// Snapshot of the active world and rule counters across all transports.
+  CockpitWorldState get state {
+    final active = _activeWorld;
+    final rules = <CockpitWorldRuleState>[
+      for (final transport in _transports) ...transport.ruleStates,
+    ];
+    final unmatched = _transports.fold<int>(
+      0,
+      (total, transport) => total + transport.unmatchedCount,
+    );
+    if (active == null) {
+      return CockpitWorldState(
+        active: false,
+        transports: supportedTransports,
+        rules: List<CockpitWorldRuleState>.unmodifiable(rules),
+        unmatchedCount: unmatched,
+      );
+    }
+    return CockpitWorldState(
+      active: true,
+      world: active.world,
+      unmatchedPolicy: active.unmatchedPolicy,
+      appliedAt: _appliedAt,
+      transports: supportedTransports,
+      rules: List<CockpitWorldRuleState>.unmodifiable(rules),
+      unmatchedCount: unmatched,
+    );
+  }
+
+  /// Restores the world this launch should run with.
+  ///
+  /// A persisted restart record (including an explicit clear written as null)
+  /// always outranks [launchWorld]. Passing `launchWorld: null` when no record
+  /// exists explicitly clears any currently active world.
+  Future<void> restore({CockpitWorld? launchWorld}) {
+    return _serialize(() async {
+      final record = _restartRecord;
+      _recordedWorld = record?.exists == true ? record!.world : null;
+      final target = record?.exists == true ? record!.world : launchWorld;
+      if (target == null) {
+        await _install(null);
+        _assets.retainOnly(_referencedAssets(null, _recordedWorld));
+        return;
+      }
+      _validateSupported(target);
+      await _install(target);
+      _assets.retainOnly(_referencedAssets(target, _recordedWorld));
+    });
+  }
+
+  /// Attaches [record] (and optionally migrates [assets] to [record.assetsDirectory])
+  /// and restores state from it.
+  Future<void> attachRestartRecord(
+    CockpitWorldRestartRecord? record, {
+    CockpitWorld? launchWorld,
+    CockpitWorldAssetStore? assets,
+  }) {
+    _restartRecord = record;
+    if (assets != null) {
+      _assets = assets;
+    } else if (record != null) {
+      _assets.attachDirectory(record.assetsDirectory);
+    }
+    return restore(launchWorld: launchWorld);
+  }
+
+  /// Validates and activates [world] atomically across all transports.
+  ///
+  /// Throws [CockpitUnsupportedWorldTransportException] if any non-empty
+  /// layer in [world] has no registered transport, and
+  /// [CockpitWorldAssetException] if any referenced `assetSha256` is missing.
+  Future<CockpitWorldResult> apply(CockpitWorld world, {bool persist = true}) {
+    return _serialize(() async {
+      _validateSupported(world);
+      _validateAssetsPresent(world);
+
+      final previousWorld = _activeWorld;
+      final previousAppliedAt = _appliedAt;
+      final previousRecorded = _recordedWorld;
+
+      if (persist) {
+        // Persist first so a write failure leaves the active world unchanged.
+        _restartRecord?.write(world);
+        if (_restartRecord != null) {
+          _recordedWorld = world;
+        }
+      }
+
+      try {
+        await _install(world);
+      } on Object {
+        if (persist) {
+          try {
+            _restartRecord?.write(previousRecorded);
+            _recordedWorld = previousRecorded;
+          } on Object {
+            // Preserve the original transport failure.
+          }
+        }
+        try {
+          await _install(previousWorld, appliedAtOverride: previousAppliedAt);
+        } on Object {
+          // Best-effort rollback only.
+        }
+        rethrow;
+      }
+
+      _assets.retainOnly(_referencedAssets(world, _recordedWorld));
+      return CockpitWorldResult(changed: true, state: state);
+    });
+  }
+
+  /// Clears every registered transport and garbage-collects unreferenced assets.
+  Future<CockpitWorldResult> clear({bool persist = true}) {
+    return _serialize(() async {
+      if (persist) {
+        _restartRecord?.write(null);
+        if (_restartRecord != null) {
+          _recordedWorld = null;
+        }
+      }
+      final wasActive = _activeWorld != null;
+      await _install(null);
+      _assets.retainOnly(_referencedAssets(null, _recordedWorld));
+      return CockpitWorldResult(changed: wasActive, state: state);
+    });
+  }
+
+  /// Disposes every registered transport.
+  Future<void> dispose() async {
+    for (final transport in _transports) {
+      await transport.dispose();
+    }
+  }
+
+  /// Whether every non-empty layer in [world] has a registered transport.
+  bool supports(CockpitWorld world) => _unsupportedTransports(world).isEmpty;
+
+  void _validateSupported(CockpitWorld world) {
+    final unsupported = _unsupportedTransports(world);
+    if (unsupported.isNotEmpty) {
+      throw CockpitUnsupportedWorldTransportException(
+        unsupportedTransports: unsupported,
+        supportedTransports: supportedTransports,
+      );
+    }
+  }
+
+  Set<String> _unsupportedTransports(CockpitWorld world) {
+    final required = <String>{
+      if (world.http.isNotEmpty) 'http',
+      if (world.ws.isNotEmpty) 'ws',
+      if (world.channel.isNotEmpty) 'channel',
+      if (world.environment != null && !world.environment!.isEmpty)
+        'environment',
+      if (world.fixtures.isNotEmpty) 'fixtures',
+      ...world.extensions.keys,
+    };
+    return required.difference(_transportsById.keys.toSet());
+  }
+
+  void _validateAssetsPresent(CockpitWorld world) {
+    for (final rule in world.http) {
+      final sha256 = rule.assetSha256;
+      if (sha256 != null && !_assets.contains(sha256)) {
+        throw CockpitWorldAssetException(
+          code: 'assetMissing',
+          message: 'HTTP rule "${rule.id}" references missing asset "$sha256".',
+        );
+      }
+    }
+  }
+
+  Future<void> _install(
+    CockpitWorld? world, {
+    DateTime? appliedAtOverride,
+  }) async {
+    for (final transport in _transports) {
+      await transport.apply(world, _assets);
+    }
+    _activeWorld = world;
+    _appliedAt = world == null
+        ? null
+        : (appliedAtOverride ?? DateTime.now().toUtc());
+  }
+
+  Future<T> _serialize<T>(Future<T> Function() action) {
+    final previous = _operationChain;
+    final completer = Completer<void>();
+    final nextChain = completer.future;
+    _operationChain = nextChain;
+
+    // Run synchronously when idle so binding construction restores in-memory
+    // routers before returning to callers that make requests immediately.
+    if (previous == null) {
+      late final Future<T> result;
+      try {
+        result = action();
+      } on Object {
+        if (identical(_operationChain, nextChain)) {
+          _operationChain = null;
+        }
+        completer.complete();
+        rethrow;
+      }
+      return result.whenComplete(() {
+        if (identical(_operationChain, nextChain)) {
+          _operationChain = null;
+        }
+        completer.complete();
+      });
+    }
+
+    return previous
+        .catchError((Object _, StackTrace _) {})
+        .then((_) => action())
+        .whenComplete(() {
+          if (identical(_operationChain, nextChain)) {
+            _operationChain = null;
+          }
+          completer.complete();
+        });
+  }
+
+  static Map<String, CockpitWorldTransport> _indexTransports(
+    List<CockpitWorldTransport> transports,
+  ) {
+    final indexed = <String, CockpitWorldTransport>{};
+    for (final transport in transports) {
+      if (indexed.containsKey(transport.id)) {
+        throw ArgumentError.value(
+          transport.id,
+          'transports',
+          'Duplicate world transport id "${transport.id}".',
+        );
+      }
+      indexed[transport.id] = transport;
+    }
+    return Map<String, CockpitWorldTransport>.unmodifiable(indexed);
+  }
+
+  static Set<String> _referencedAssets(
+    CockpitWorld? active,
+    CockpitWorld? recorded,
+  ) {
+    final retained = <String>{};
+    void collect(CockpitWorld? world) {
+      if (world == null) {
+        return;
+      }
+      for (final rule in world.http) {
+        final sha256 = rule.assetSha256;
+        if (sha256 != null) {
+          retained.add(sha256);
+        }
+      }
+    }
+
+    collect(active);
+    collect(recorded);
+    return retained;
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "schemaVersion": "cockpit.test/v2",
+  "kind": "case",
+  "id": "invalid-world-channel",
+  "target": { "platform": "flutter", "targetKind": "flutterApp", "plane": "semantic" },
+  "steps": [{ "stepId": "w", "world": { "world": "ch", "channel": [{ "id": "a", "name": "dev.cockpit.control", "method": "ping" }] } }]
+}

@@ -89,6 +89,7 @@ final class CockpitLinuxRemoteSessionLauncher
             flutterVersion: flutterVersion,
             launchId: options.launchId,
             authTokenDartDefineFile: options.authTokenDartDefineFile,
+            awaitBootstrap: options.awaitBootstrap,
             enableInteractionRecorder:
                 options.launchConfiguration.enableInteractionRecorder,
           ),
@@ -121,6 +122,7 @@ final class CockpitLinuxRemoteSessionLauncher
         expectedSessionId: options.launchId,
         expectedPlatform: options.platform,
         authToken: options.authToken,
+        onBootstrapping: options.onBootstrapping,
       );
       return CockpitRemoteSessionHandle.fromRemoteStatus(
         projectDir: options.projectDir,

@@ -6,9 +6,9 @@ import '../application/cockpit_application_service_exception.dart';
 import '../adapters/cockpit_automation_adapter.dart';
 import '../adapters/cockpit_active_operation_aborter.dart';
 import '../adapters/cockpit_capture_adapter.dart';
-import '../adapters/cockpit_mock_adapter.dart';
 import '../adapters/cockpit_recording_adapter.dart';
 import '../adapters/cockpit_performance_adapter.dart';
+import '../adapters/cockpit_world_adapter.dart';
 import '../artifacts/cockpit_test_attempt_recorder.dart';
 import '../test/cockpit_test_action_lowerer.dart';
 import '../test/cockpit_test_execution_plan.dart';
@@ -23,7 +23,7 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
     CockpitCaptureAdapter? captureAdapter,
     CockpitRecordingAdapter? recordingAdapter,
     CockpitPerformanceAdapter? performanceAdapter,
-    CockpitMockAdapter? mockAdapter,
+    CockpitWorldAdapter? worldAdapter,
     required CockpitTestSecretResolver secretResolver,
     required CockpitTestSafetyPolicy safetyPolicy,
     required CockpitTestActionLowerer lowerer,
@@ -40,7 +40,7 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
        _captureAdapter = captureAdapter,
        _recordingAdapter = recordingAdapter,
        _performanceAdapter = performanceAdapter,
-       _mockAdapter = mockAdapter,
+       _worldAdapter = worldAdapter,
        _secretResolver = secretResolver,
        _safetyPolicy = safetyPolicy,
        _lowerer = lowerer,
@@ -58,7 +58,7 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
   final CockpitCaptureAdapter? _captureAdapter;
   final CockpitRecordingAdapter? _recordingAdapter;
   final CockpitPerformanceAdapter? _performanceAdapter;
-  final CockpitMockAdapter? _mockAdapter;
+  final CockpitWorldAdapter? _worldAdapter;
   final CockpitTestSecretResolver _secretResolver;
   final CockpitTestSafetyPolicy _safetyPolicy;
   final CockpitTestActionLowerer _lowerer;
@@ -77,7 +77,7 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
   String? _activeRecordingDriverId;
   String? _activeRecordingDegradationReason;
   CockpitPerformanceCaptureSession? _performanceSession;
-  bool _mockTouched = false;
+  bool _worldTouched = false;
 
   @override
   Future<CockpitTestKernelOperationResult> executeAction({
@@ -107,6 +107,13 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
     }
     if (safetyError != null) {
       return CockpitTestKernelOperationResult.failure(safetyError);
+    }
+    if (action.kind == CockpitTestActionKind.assertWorldHits) {
+      return _assertWorldHits(node, action, timeout, lease);
+    }
+    if (action.kind == CockpitTestActionKind.waitFor &&
+        action.condition?.kind == CockpitTestConditionKind.worldRuleHit) {
+      return _waitForWorldRuleHit(node, action.condition!, timeout, lease);
     }
     CockpitTestAction resolved;
     try {
@@ -229,6 +236,9 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
     required bool cleanup,
     required CockpitCaseOperationLease lease,
   }) async {
+    if (condition.kind == CockpitTestConditionKind.worldRuleHit) {
+      return _evaluateWorldRuleHit(node, condition, timeout, lease);
+    }
     final requestedPlane = cockpitRequestedPlane(node, _plan.target.plane);
     final driver = _driverFor(requestedPlane);
     if (driver == null) {
@@ -548,73 +558,271 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
   }
 
   @override
-  Future<CockpitTestKernelOperationResult> applyMock({
+  Future<CockpitTestKernelOperationResult> applyWorld({
     required CockpitTestExecutionNode node,
-    required CockpitTestMockPlanOperation operation,
+    required CockpitTestWorldPlanOperation operation,
     required Duration timeout,
     required bool cleanup,
     required CockpitCaseOperationLease lease,
-  }) => _changeMock(
+  }) => _changeWorld(
     node,
     lease,
-    failure: 'The mock scenario failed to be applied.',
-    change: (adapter) => adapter.apply(operation.scenario, timeout: timeout),
+    operationName: 'world',
+    failure: 'The deterministic world failed to be applied.',
+    change: (adapter) => adapter.apply(
+      operation.world,
+      assets: operation.assets,
+      timeout: timeout,
+    ),
   );
 
   @override
-  Future<CockpitTestKernelOperationResult> clearMock({
+  Future<CockpitTestKernelOperationResult> clearWorld({
     required CockpitTestExecutionNode node,
-    required CockpitTestClearMockPlanOperation operation,
+    required CockpitTestClearWorldPlanOperation operation,
     required Duration timeout,
     required bool cleanup,
     required CockpitCaseOperationLease lease,
-  }) => _changeMock(
+  }) => _changeWorld(
     node,
     lease,
-    failure: 'Mocking failed to be cleared.',
+    operationName: 'clearWorld',
+    failure: 'The deterministic world failed to be cleared.',
     change: (adapter) => adapter.clear(timeout: timeout),
   );
 
-  Future<CockpitTestKernelOperationResult> _changeMock(
+  Future<CockpitTestKernelOperationResult> _changeWorld(
     CockpitTestExecutionNode node,
     CockpitCaseOperationLease lease, {
+    required String operationName,
     required String failure,
-    required Future<CockpitMockResult> Function(CockpitMockAdapter adapter)
+    required Future<CockpitWorldResult> Function(CockpitWorldAdapter adapter)
     change,
+    bool authorize = true,
   }) async {
-    final adapter = _mockAdapter;
+    if (authorize) {
+      final safetyError = await cockpitAuthorizeTestAction(
+        policy: _safetyPolicy,
+        request: CockpitTestSafetyRequest(
+          phase: CockpitTestSafetyPhase.dispatch,
+          runContext: _runContext,
+          target: _plan.target,
+          targetEnvironment: _targetEnvironment,
+          stepId: node.stepId,
+          executionId: node.executionId,
+          operation: operationName,
+          declaration: node.safety,
+          isMutation: true,
+        ),
+      );
+      if (!lease.isActive) return _abortedOperation(node);
+      if (safetyError != null) {
+        return CockpitTestKernelOperationResult.failure(safetyError);
+      }
+    }
+    final adapter = _worldAdapter;
     if (adapter == null) {
       return CockpitTestKernelOperationResult.failure(
-        _mockError(node, 'Mock adapter is unavailable.'),
+        _worldError(node, 'World adapter is unavailable.'),
       );
     }
     if (!lease.isActive) return _abortedOperation(node);
-    // The application may be halfway through the change when the call fails,
-    // so the run owes it a restore from the first attempt on.
-    _mockTouched = true;
+    // Mark touched before awaiting so even partial failures trigger restore.
+    _worldTouched = true;
     try {
+      if (adapter is CockpitActiveOperationAborter) {
+        _registerAbort(lease, adapter);
+      }
       await change(adapter);
     } on Object catch (error) {
       if (!lease.isActive) return _abortedOperation(node);
       return CockpitTestKernelOperationResult.failure(
-        _mockError(node, failure, details: _adapterExceptionDetails(error)),
+        _worldError(node, failure, details: _adapterExceptionDetails(error)),
       );
     }
     if (!lease.isActive) return _abortedOperation(node);
     return const CockpitTestKernelOperationResult.success(
       actualPlane: CockpitTestPlane.semantic,
-      driverId: 'httpMock',
+      driverId: 'world',
     );
+  }
+
+  Future<CockpitTestKernelOperationResult> _assertWorldHits(
+    CockpitTestExecutionNode node,
+    CockpitTestAction action,
+    Duration timeout,
+    CockpitCaseOperationLease lease,
+  ) async {
+    final adapter = _worldAdapter;
+    if (adapter == null) {
+      return CockpitTestKernelOperationResult.failure(
+        _worldError(node, 'World adapter is unavailable.'),
+      );
+    }
+    if (!lease.isActive) return _abortedOperation(node);
+    late final CockpitWorldState state;
+    try {
+      if (adapter is CockpitActiveOperationAborter) {
+        _registerAbort(lease, adapter);
+      }
+      state = await adapter.readStatus(timeout: timeout);
+    } on Object catch (error) {
+      if (!lease.isActive) return _abortedOperation(node);
+      return CockpitTestKernelOperationResult.failure(
+        _worldError(
+          node,
+          'World status could not be read.',
+          details: _adapterExceptionDetails(error),
+        ),
+      );
+    }
+    if (!lease.isActive) return _abortedOperation(node);
+    final assertNoUnmatched =
+        action.value<bool>(CockpitTestActionField.assertNoUnmatched) ?? false;
+    if (assertNoUnmatched && state.unmatchedCount > 0) {
+      return CockpitTestKernelOperationResult.failure(
+        CockpitTestError(
+          code: CockpitTestErrorCode.assertionFailed,
+          message:
+              'Expected no unmatched requests, but observed '
+              '${state.unmatchedCount}.',
+          stepId: node.stepId,
+          details: <String, Object?>{'unmatchedCount': state.unmatchedCount},
+        ),
+      );
+    }
+    final ruleId = action.value<String>(CockpitTestActionField.ruleId);
+    if (ruleId != null) {
+      final minHits = action.value<int>(CockpitTestActionField.minHits);
+      final maxHits = action.value<int>(CockpitTestActionField.maxHits);
+      final effectiveMin = minHits ?? (maxHits == null ? 1 : 0);
+      final hits = _hitsForRule(state, ruleId);
+      if (hits < effectiveMin || (maxHits != null && hits > maxHits)) {
+        return CockpitTestKernelOperationResult.failure(
+          CockpitTestError(
+            code: CockpitTestErrorCode.assertionFailed,
+            message:
+                'World rule "$ruleId" had $hits hit(s); expected '
+                '${maxHits == null ? "at least $effectiveMin" : "$effectiveMin..$maxHits"}.',
+            stepId: node.stepId,
+            details: <String, Object?>{
+              'ruleId': ruleId,
+              'hits': hits,
+              'minHits': effectiveMin,
+              'maxHits': ?maxHits,
+            },
+          ),
+        );
+      }
+    }
+    return const CockpitTestKernelOperationResult.success(
+      actualPlane: CockpitTestPlane.semantic,
+      driverId: 'world',
+    );
+  }
+
+  Future<CockpitTestKernelOperationResult> _waitForWorldRuleHit(
+    CockpitTestExecutionNode node,
+    CockpitTestCondition condition,
+    Duration timeout,
+    CockpitCaseOperationLease lease,
+  ) async {
+    final stopwatch = Stopwatch()..start();
+    const pollInterval = Duration(milliseconds: 50);
+    while (true) {
+      final remaining = timeout - stopwatch.elapsed;
+      if (remaining <= Duration.zero) {
+        return CockpitTestKernelOperationResult.failure(
+          CockpitTestError(
+            code: CockpitTestErrorCode.timeout,
+            message:
+                'Timed out waiting for world rule "${condition.ruleId}" to reach '
+                '${condition.minHits ?? 1} hit(s).',
+            stepId: node.stepId,
+          ),
+        );
+      }
+      final evaluated = await _evaluateWorldRuleHit(
+        node,
+        condition,
+        remaining,
+        lease,
+      );
+      if (!lease.isActive) return _abortedOperation(node);
+      if (evaluated.evaluation.state == CockpitTestConditionState.matched) {
+        return const CockpitTestKernelOperationResult.success(
+          actualPlane: CockpitTestPlane.semantic,
+          driverId: 'world',
+        );
+      }
+      if (evaluated.evaluation.state == CockpitTestConditionState.error) {
+        return CockpitTestKernelOperationResult.failure(
+          evaluated.evaluation.error!,
+        );
+      }
+      final wait = timeout - stopwatch.elapsed;
+      if (wait <= Duration.zero) continue;
+      await Future<void>.delayed(wait < pollInterval ? wait : pollInterval);
+    }
+  }
+
+  Future<CockpitTestKernelConditionResult> _evaluateWorldRuleHit(
+    CockpitTestExecutionNode node,
+    CockpitTestCondition condition,
+    Duration timeout,
+    CockpitCaseOperationLease lease,
+  ) async {
+    final adapter = _worldAdapter;
+    if (adapter == null) {
+      return CockpitTestKernelConditionResult(
+        evaluation: CockpitTestConditionEvaluation.error(
+          _worldError(node, 'World adapter is unavailable.'),
+        ),
+      );
+    }
+    if (!lease.isActive) return _abortedCondition(node);
+    try {
+      if (adapter is CockpitActiveOperationAborter) {
+        _registerAbort(lease, adapter);
+      }
+      final state = await adapter.readStatus(timeout: timeout);
+      if (!lease.isActive) return _abortedCondition(node);
+      final hits = _hitsForRule(state, condition.ruleId!);
+      final required = condition.minHits ?? 1;
+      return CockpitTestKernelConditionResult(
+        evaluation: hits >= required
+            ? const CockpitTestConditionEvaluation.matched()
+            : const CockpitTestConditionEvaluation.notMatched(),
+      );
+    } on Object catch (error) {
+      if (!lease.isActive) return _abortedCondition(node);
+      return CockpitTestKernelConditionResult(
+        evaluation: CockpitTestConditionEvaluation.error(
+          _worldError(
+            node,
+            'World status could not be read.',
+            details: _adapterExceptionDetails(error),
+          ),
+        ),
+      );
+    }
+  }
+
+  static int _hitsForRule(CockpitWorldState state, String ruleId) {
+    for (final rule in state.rules) {
+      if (rule.id == ruleId) return rule.hits;
+    }
+    return 0;
   }
 
   @override
   List<CockpitTestExecutionNode> get residualCleanupNodes =>
       <CockpitTestExecutionNode>[
         ?_captureResidualNode,
-        if (_mockTouched)
+        if (_worldTouched)
           _residualNode(
-            'residualMock',
-            const CockpitTestRestoreMockPlanOperation(),
+            'residualWorld',
+            const CockpitTestRestoreWorldPlanOperation(),
           ),
       ];
 
@@ -667,11 +875,13 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
         lease: lease,
       );
     }
-    if (operation is CockpitTestRestoreMockPlanOperation) {
-      return _changeMock(
+    if (operation is CockpitTestRestoreWorldPlanOperation) {
+      return _changeWorld(
         node,
         lease,
-        failure: 'The declared mock scenario failed to be restored.',
+        operationName: 'restoreWorld',
+        failure: 'The declared world failed to be restored.',
+        authorize: false,
         change: (adapter) => adapter.restore(timeout: timeout),
       );
     }
@@ -1122,7 +1332,7 @@ CockpitTestError _performanceError(
   details: details,
 );
 
-CockpitTestError _mockError(
+CockpitTestError _worldError(
   CockpitTestExecutionNode node,
   String message, {
   Map<String, Object?> details = const <String, Object?>{},

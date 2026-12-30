@@ -592,7 +592,8 @@ void main() {
     expect(active.isActive, isTrue);
     expect(active.responseBodyPreview, contains('data: first'));
     expect(active.responseBodyBytes, greaterThan(0));
-    expect(observer.snapshot(maxEntries: 2).inFlightCount, 1);
+    // Live SSE stays active for inspection without wedging waitForIdle().
+    expect(observer.snapshot(maxEntries: 2).inFlightCount, 0);
 
     releaseResponse.complete();
     await requestFuture;

@@ -8,7 +8,7 @@ import '../session/cockpit_session_controller.dart';
 import 'cockpit_discovery_policy.dart';
 import 'cockpit_diagnostics_config.dart';
 import 'flutter_cockpit_configuration.dart';
-import 'flutter_cockpit_mock_restart_configuration.dart';
+import 'flutter_cockpit_world_restart_configuration.dart';
 import 'cockpit_interaction_policy.dart';
 import 'cockpit_runtime_observer.dart';
 import 'cockpit_runtime_observer_configuration.dart';
@@ -38,7 +38,7 @@ final class FlutterCockpitConfig {
     this.discoveryPolicy = const CockpitDiscoveryPolicy(),
     this.diagnostics = const CockpitDiagnosticsConfig(),
     this.recorder = const FlutterCockpitRecorderConfig(),
-    this.mockRestart = const FlutterCockpitMockRestartConfiguration(),
+    this.worldRestart = const FlutterCockpitWorldRestartConfiguration(),
   });
 
   const FlutterCockpitConfig.production({
@@ -61,7 +61,7 @@ final class FlutterCockpitConfig {
     this.discoveryPolicy = const CockpitDiscoveryPolicy(),
     this.diagnostics = const CockpitDiagnosticsConfig(),
     this.recorder = const FlutterCockpitRecorderConfig(),
-    this.mockRestart = const FlutterCockpitMockRestartConfiguration(),
+    this.worldRestart = const FlutterCockpitWorldRestartConfiguration(),
   });
 
   factory FlutterCockpitConfig.fromRuntimeConfiguration(
@@ -86,7 +86,7 @@ final class FlutterCockpitConfig {
       discoveryPolicy: configuration.discoveryPolicy,
       diagnostics: configuration.diagnostics,
       recorder: configuration.recorder,
-      mockRestart: configuration.mockRestart,
+      worldRestart: configuration.worldRestart,
     );
   }
 
@@ -108,7 +108,7 @@ final class FlutterCockpitConfig {
   final CockpitDiscoveryPolicy discoveryPolicy;
   final CockpitDiagnosticsConfig diagnostics;
   final FlutterCockpitRecorderConfig recorder;
-  final FlutterCockpitMockRestartConfiguration mockRestart;
+  final FlutterCockpitWorldRestartConfiguration worldRestart;
 
   FlutterCockpitConfiguration toRuntimeConfiguration() {
     return FlutterCockpitConfiguration(
@@ -130,7 +130,7 @@ final class FlutterCockpitConfig {
       discoveryPolicy: discoveryPolicy,
       diagnostics: diagnostics,
       recorder: recorder,
-      mockRestart: mockRestart,
+      worldRestart: worldRestart,
     );
   }
 
@@ -153,7 +153,7 @@ final class FlutterCockpitConfig {
     CockpitDiscoveryPolicy? discoveryPolicy,
     CockpitDiagnosticsConfig? diagnostics,
     FlutterCockpitRecorderConfig? recorder,
-    FlutterCockpitMockRestartConfiguration? mockRestart,
+    FlutterCockpitWorldRestartConfiguration? worldRestart,
   }) {
     return FlutterCockpitConfig(
       initialRouteName: initialRouteName ?? this.initialRouteName,
@@ -177,7 +177,7 @@ final class FlutterCockpitConfig {
       discoveryPolicy: discoveryPolicy ?? this.discoveryPolicy,
       diagnostics: diagnostics ?? this.diagnostics,
       recorder: recorder ?? this.recorder,
-      mockRestart: mockRestart ?? this.mockRestart,
+      worldRestart: worldRestart ?? this.worldRestart,
     );
   }
 
@@ -204,7 +204,7 @@ final class FlutterCockpitConfig {
             other.discoveryPolicy == discoveryPolicy &&
             other.diagnostics == diagnostics &&
             other.recorder == recorder &&
-            other.mockRestart == mockRestart;
+            other.worldRestart == worldRestart;
   }
 
   @override
@@ -227,7 +227,7 @@ final class FlutterCockpitConfig {
     discoveryPolicy,
     diagnostics,
     recorder,
-    mockRestart,
+    worldRestart,
   );
 }
 

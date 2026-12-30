@@ -536,7 +536,7 @@ cases:
     );
     expect(
       schemaJson[r'$defs']! as Map<String, Object?>,
-      contains('mock.apply.request'),
+      contains('world.apply.request'),
     );
 
     final workspaceRetirement = await _cli(packageRoot, environment, <String>[

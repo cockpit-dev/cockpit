@@ -146,7 +146,7 @@ Object? _compactDevState(
     'reload' || 'restart' || 'stop' => _compactDevLifecycle(state),
     'screenshot' => _compactDevScreenshot(state, more: more),
     'network' => _compactDevNetwork(state, more: more),
-    'mock' => _compactDevMock(state),
+    'world' => _compactDevWorld(state),
     'describe-app' => <String, Object?>{
       'appState': ?state['appState'],
       if (more)
@@ -307,9 +307,11 @@ Map<String, Object?> _compactDevStatus(
   final networkFailureCount = network == null
       ? 0
       : _devNetworkFailureCount(network);
-  final networkMock = network is Map<Object?, Object?> ? network['mock'] : null;
-  final declaredMock = network is Map<Object?, Object?>
-      ? network['declaredMock']
+  final networkWorld = network is Map<Object?, Object?>
+      ? network['world']
+      : null;
+  final declaredWorld = network is Map<Object?, Object?>
+      ? network['declaredWorld']
       : null;
   final result = <String, Object?>{
     ..._pick(state, const <String>[
@@ -334,11 +336,11 @@ Map<String, Object?> _compactDevStatus(
     if (more || errorCount > 0) 'errorCount': errorCount,
     if (more || networkFailureCount > 0)
       'networkFailureCount': networkFailureCount,
-    // An active scenario explains whatever else this status reports, and so
-    // does the one the next launch would start from while it is another.
-    if (networkMock case final Map<Object?, Object?> mock)
-      'mock': ?mock['scenario'],
-    if (declaredMock case final String declared) 'declaredMock': declared,
+    // An active world explains whatever else this status reports, and so
+    // does the declared world when the next launch would start from another.
+    if (networkWorld case final Map<Object?, Object?> world)
+      'world': ?world['world'],
+    if (declaredWorld case final String declared) 'declaredWorld': declared,
   };
   if (more) {
     if (ui is Map<Object?, Object?>) {
@@ -692,35 +694,40 @@ Map<String, Object?> _compactDevNetwork(
   if (state['continuing'] == true) 'continuing': true,
 };
 
-/// The state of `dev mock`: the scenario in effect, its rule hits, the
-/// scenario the next launch would start from while that is another one, and
-/// the scenario files on disk.
-///
-/// Whether anything changed is the envelope's to say, so the operation's own
-/// boolean is dropped here.
-Map<String, Object?> _compactDevMock(Map<Object?, Object?> state) {
-  final scenarios = state['scenarios'];
+/// Concise projection of `dev world` state.
+Map<String, Object?> _compactDevWorld(Map<Object?, Object?> state) {
+  final worlds = state['worlds'];
   return <String, Object?>{
-    ..._pick(state, const <String>['available']),
-    ...?_compactMockState(state),
-    if (state['declaredMock'] case final String declared)
-      'declaredMock': declared,
-    if (scenarios is List<Object?>)
-      'scenarios': <Object?>[
-        for (final scenario in scenarios)
-          if (scenario is Map<Object?, Object?>) scenario,
+    ..._pick(state, const <String>['available', 'offline']),
+    ...?_compactWorldState(state),
+    if (state['declaredWorld'] case final String declared)
+      'declaredWorld': declared,
+    if (worlds is List<Object?>)
+      'worlds': <Object?>[
+        for (final world in worlds)
+          if (world is Map<Object?, Object?>) world,
       ],
   };
 }
 
-/// The mock state an application reported, or null while no scenario is in
-/// effect. A state that only says "nothing is mocked" is not worth a field.
-Map<String, Object?>? _compactMockState(Object? value) {
-  if (value is! Map<Object?, Object?> || value['scenario'] == null) return null;
-  final http = value['http'];
+/// Active world state projection, or null while inactive.
+Map<String, Object?>? _compactWorldState(Object? value) {
+  if (value is! Map<Object?, Object?> || value['world'] == null) return null;
+  final rules = value['rules'];
+  final transports = value['transports'];
+  final unapplied = value['unappliedEnvironmentFields'];
   return <String, Object?>{
-    'scenario': value['scenario'],
-    if (http is List<Object?> && http.isNotEmpty) 'http': http,
+    'world': value['world'],
+    if (value['unmatchedPolicy'] != null &&
+        value['unmatchedPolicy'] != 'passthrough')
+      'unmatchedPolicy': value['unmatchedPolicy'],
+    if (transports is List<Object?> && transports.isNotEmpty)
+      'transports': transports,
+    if (rules is List<Object?> && rules.isNotEmpty) 'rules': rules,
+    if ((value['unmatchedCount'] as num? ?? 0) > 0)
+      'unmatchedCount': value['unmatchedCount'],
+    if (unapplied is List<Object?> && unapplied.isNotEmpty)
+      'unappliedEnvironmentFields': unapplied,
   };
 }
 

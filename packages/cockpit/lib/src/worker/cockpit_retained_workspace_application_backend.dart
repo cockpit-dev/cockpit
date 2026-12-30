@@ -10,7 +10,7 @@ import 'cockpit_worker_application_support.dart';
 import 'cockpit_worker_development_session_runtime.dart';
 import 'cockpit_worker_document_index.dart';
 import 'cockpit_worker_forwarded_port_handoff.dart';
-import 'cockpit_mock_declaration_store.dart';
+import 'cockpit_world_declaration_store.dart';
 import 'cockpit_worker_interactive_operations.dart';
 import 'cockpit_worker_lifecycle_operations.dart';
 import 'cockpit_worker_process_manager.dart';
@@ -37,7 +37,7 @@ final class CockpitRetainedWorkspaceApplicationBackend
     CockpitVmNetworkProfiler? networkProfiler,
     void Function(String value)? sensitiveValueRegistrar,
     void Function(String message)? diagnosticLogger,
-    CockpitMockDeclarationStore? mockDeclarations,
+    CockpitWorldDeclarationStore? worldDeclarations,
   }) {
     workerId(workspaceId, r'$.workspaceId');
     workerString(workspaceRoot, r'$.workspaceRoot', maximum: 32768);
@@ -57,6 +57,7 @@ final class CockpitRetainedWorkspaceApplicationBackend
       workspaceRoot: workspaceRoot,
       lifecycle: CockpitWorkerLifecycleOperations(
         workspaceId: workspaceId,
+        workspaceRoot: workspaceRoot,
         registry: registry,
         targets: registry,
         portHandoff: portHandoff,
@@ -66,10 +67,11 @@ final class CockpitRetainedWorkspaceApplicationBackend
         systemActionService: systemActionService,
         sensitiveValueRegistrar: sensitiveValueRegistrar,
         diagnosticLogger: diagnosticLogger,
-        mockDeclarations: mockDeclarations,
+        worldDeclarations: worldDeclarations,
       ),
       remote: CockpitWorkerRemoteOperations(
         workspaceId: workspaceId,
+        workspaceRoot: workspaceRoot,
         producerRoot: producerRoot,
         registry: registry,
         targets: registry,
@@ -78,6 +80,7 @@ final class CockpitRetainedWorkspaceApplicationBackend
         snapshotStore: snapshots,
         sensitiveValueRegistrar: sensitiveValueRegistrar,
         diagnosticLogger: diagnosticLogger,
+        worldDeclarations: worldDeclarations,
       ),
       interactive: CockpitWorkerInteractiveOperations(
         workspaceId: workspaceId,
@@ -92,7 +95,7 @@ final class CockpitRetainedWorkspaceApplicationBackend
         networkProfiler: networkProfiler,
         systemControlService: systemControlService,
         systemActionService: systemActionService,
-        mockDeclarations: mockDeclarations,
+        worldDeclarations: worldDeclarations,
       ),
       sanitizer: resultSanitizer,
     );

@@ -7,19 +7,22 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 void main() {
-  test('embedded schema is byte-identical to the published schema', () {
+  test('embedded schemas are byte-identical to published schemas', () {
     expect(
       File(
         p.join(_packageRoot().path, 'schema', 'cockpit.test.v2.schema.json'),
       ).readAsStringSync(),
       cockpitTestV2SchemaJson,
     );
+    expect(
+      File(
+        p.join(_packageRoot().path, 'schema', 'cockpit.world.v1.schema.json'),
+      ).readAsStringSync(),
+      cockpitWorldV1SchemaJson,
+    );
   });
 
   test('repository skill schema mirrors stay byte-identical', () {
-    final canonical = File(
-      p.join(_packageRoot().path, 'schema', 'cockpit.test.v2.schema.json'),
-    ).readAsStringSync();
     final workspaceRoot = Directory(p.dirname(_packageRoot().path)).parent;
     final mirrorRoots = <String>[
       'skills/cockpit',
@@ -35,20 +38,20 @@ void main() {
       'plugins/claude-code/cockpit/skills/cockpit',
       'plugins/kiro/cockpit/skills/cockpit',
     ];
-    final mirrorPaths = mirrorRoots
-        .map(
-          (root) => p.join(
-            workspaceRoot.path,
-            root,
-            'references',
-            'cockpit.test.v2.schema.json',
-          ),
-        )
-        .toList(growable: false);
-    for (final path in mirrorPaths) {
-      final mirror = File(path);
-      if (mirror.existsSync()) {
-        expect(mirror.readAsStringSync(), canonical, reason: path);
+    for (final fileName in const <String>[
+      'cockpit.test.v2.schema.json',
+      'cockpit.world.v1.schema.json',
+    ]) {
+      final canonical = File(
+        p.join(_packageRoot().path, 'schema', fileName),
+      ).readAsStringSync();
+      for (final root in mirrorRoots) {
+        final mirror = File(
+          p.join(workspaceRoot.path, root, 'references', fileName),
+        );
+        if (mirror.existsSync()) {
+          expect(mirror.readAsStringSync(), canonical, reason: mirror.path);
+        }
       }
     }
   });

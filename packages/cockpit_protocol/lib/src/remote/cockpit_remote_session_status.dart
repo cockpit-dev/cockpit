@@ -1,9 +1,12 @@
+import 'package:collection/collection.dart';
+
 import '../recording/cockpit_recording_capabilities.dart';
 import '../recording/cockpit_recording_session.dart';
 import '../model/cockpit_environment.dart';
 import '../runtime/cockpit_capabilities.dart';
 import '../runtime/cockpit_snapshot.dart';
 import '../performance/cockpit_performance_capture.dart';
+import '../world/cockpit_world_state.dart';
 
 final class CockpitRemoteSessionStatus {
   /// Creates a CockpitRemoteSessionStatus.
@@ -20,9 +23,17 @@ final class CockpitRemoteSessionStatus {
     this.activeRecording,
     this.activePerformance,
     this.performanceCapture = false,
-    this.httpMock = false,
+    this.world,
+    this.worldTransports = const <String>{},
+    this.phase = 'ready',
     this.buildMode,
-  });
+  }) {
+    if (phase != 'bootstrapping' && phase != 'ready') {
+      throw FormatException(
+        'Unsupported session phase "$phase". Expected bootstrapping or ready.',
+      );
+    }
+  }
 
   final String sessionId;
   final String platform;
@@ -37,9 +48,18 @@ final class CockpitRemoteSessionStatus {
   final CockpitPerformanceCaptureSession? activePerformance;
   final bool performanceCapture;
 
-  /// Whether the running application can mock HTTP traffic in session.
-  final bool httpMock;
+  /// Active deterministic world state inside the running application.
+  final CockpitWorldState? world;
+
+  /// World transport layers supported by the running application (e.g. `http`,
+  /// `ws`, `channel`, `environment`, `fixtures`).
+  final Set<String> worldTransports;
+
+  /// Remote session lifecycle phase (`bootstrapping` or `ready`).
+  final String phase;
   final String? buildMode;
+
+  static const SetEquality<String> _setEquality = SetEquality<String>();
 
   /// Encodes this CockpitRemoteSessionStatus as a JSON object.
   Map<String, Object?> toJson() => <String, Object?>{
@@ -56,7 +76,10 @@ final class CockpitRemoteSessionStatus {
     if (activePerformance != null)
       'activePerformance': activePerformance!.toJson(),
     if (performanceCapture) 'performanceCapture': true,
-    if (httpMock) 'httpMock': true,
+    if (world != null) 'world': world!.toJson(),
+    if (worldTransports.isNotEmpty)
+      'worldTransports': (worldTransports.toList(growable: false)..sort()),
+    if (phase != 'ready') 'phase': phase,
     if (buildMode != null) 'build': buildMode,
   };
 
@@ -72,6 +95,19 @@ final class CockpitRemoteSessionStatus {
     final environmentJson = json['environment'];
     final activeRecordingJson = json['activeRecording'];
     final activePerformanceJson = json['activePerformance'];
+    final worldJson = json['world'];
+    final rawTransports = json['worldTransports'];
+    final phase = json['phase'];
+    if (phase != null && phase != 'bootstrapping' && phase != 'ready') {
+      throw FormatException(
+        'Unsupported session phase "$phase" at $path.phase.',
+      );
+    }
+    final worldTransports = rawTransports == null
+        ? const <String>{}
+        : (rawTransports as List<Object?>)
+              .map((item) => item! as String)
+              .toSet();
     final buildMode = json['build'];
 
     return CockpitRemoteSessionStatus(
@@ -113,7 +149,14 @@ final class CockpitRemoteSessionStatus {
               ),
             ),
       performanceCapture: json['performanceCapture'] as bool? ?? false,
-      httpMock: json['httpMock'] as bool? ?? false,
+      world: worldJson == null
+          ? null
+          : CockpitWorldState.fromJson(
+              Map<String, Object?>.from(worldJson as Map<Object?, Object?>),
+              path: '$path.world',
+            ),
+      worldTransports: Set<String>.unmodifiable(worldTransports),
+      phase: phase as String? ?? 'ready',
       buildMode: buildMode as String?,
     );
   }
@@ -134,7 +177,9 @@ final class CockpitRemoteSessionStatus {
             other.activeRecording == activeRecording &&
             other.activePerformance == activePerformance &&
             other.performanceCapture == performanceCapture &&
-            other.httpMock == httpMock &&
+            other.world == world &&
+            _setEquality.equals(other.worldTransports, worldTransports) &&
+            other.phase == phase &&
             other.buildMode == buildMode;
   }
 
@@ -152,7 +197,9 @@ final class CockpitRemoteSessionStatus {
     activeRecording,
     activePerformance,
     performanceCapture,
-    httpMock,
+    world,
+    _setEquality.hash(worldTransports),
+    phase,
     buildMode,
   );
 }

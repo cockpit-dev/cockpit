@@ -1,0 +1,20 @@
+# Answers the demo's relay health probe with a 503, so Settings reports a
+# degraded relay without turning on the app's own failure-mode switch.
+#
+# Apply it from this shell directory with:
+#   cockpit dev world apply --file worlds/sync-health-degraded.yaml
+#
+# e2e/cases/world_sync_health.case.yaml applies the same file from a case step,
+# where the path is relative to the workspace root.
+#
+# The relay listens on a port chosen at launch, so the rule matches the path
+# on any host.
+schemaVersion: cockpit.world/v1
+world: sync-health-degraded
+http:
+  - id: health
+    path: /sync/health
+    status: 503
+    json:
+      status: degraded
+      summary: Relay is under maintenance.

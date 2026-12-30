@@ -262,12 +262,17 @@ final class CockpitWorkspaceApplicationAdapters {
       CockpitLeaseResourceKind.session,
       idField: 'sessionId',
     ),
-    for (final kind in const <String>['mock.apply', 'mock.clear'])
+    const _OperationSpec.read(
+      'world.status',
+      'workspace.sessions',
+      idField: 'sessionId',
+    ),
+    for (final kind in const <String>['world.apply', 'world.clear'])
       _OperationSpec.mutate(
         kind,
         'workspace.sessions',
         CockpitLeaseResourceKind.session,
-        idField: 'sessionId',
+        idField: kind == 'world.apply' ? 'sessionId' : null,
       ),
     const _OperationSpec.mutate(
       'recording.start',
@@ -340,7 +345,11 @@ final class CockpitWorkspaceApplicationAdapters {
                         wait: spec.resourceWait,
                       ),
                     CockpitWorkerResourceRequest(
-                      resourceKind: spec.leaseKind!,
+                      resourceKind:
+                          spec.kind == 'world.clear' &&
+                              input['sessionId'] == null
+                          ? CockpitLeaseResourceKind.device
+                          : spec.leaseKind!,
                       resourceId: resourcePlan.primaryResourceId,
                       ttl: _grantTtl(context),
                       wait: spec.resourceWait,
@@ -444,7 +453,7 @@ const Set<String> _logicalUiPathKeys = <String>{'path'};
 
 /// Kinds whose input describes the application's own traffic, down to URL
 /// paths and response bodies, and can never name a path on this host.
-const Set<String> _hostPathFreeOperationKinds = <String>{'mock.apply'};
+const Set<String> _hostPathFreeOperationKinds = <String>{'world.apply'};
 
 Set<String> _allowedWorkerPathKeys(String operationKind) =>
     switch (operationKind) {

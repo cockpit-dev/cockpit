@@ -1,0 +1,175 @@
+{
+  "schemaVersion": "cockpit.test/v2",
+  "kind": "case",
+  "id": "world-steps",
+  "target": {
+    "platform": "flutter",
+    "targetKind": "flutterApp",
+    "plane": "semantic"
+  },
+  "variables": {
+    "worldPath": {
+      "source": "input",
+      "type": "string",
+      "required": false,
+      "default": "cockpit/worlds/checkout-degraded.yaml"
+    }
+  },
+  "setup": [
+    {
+      "stepId": "degradeRelay",
+      "world": {
+        "file": "cockpit/worlds/sync-health-degraded.yaml"
+      }
+    },
+    {
+      "stepId": "templatedWorldFile",
+      "world": {
+        "file": { "$var": "worldPath" }
+      }
+    }
+  ],
+  "steps": [
+    {
+      "stepId": "slowCart",
+      "world": {
+        "world": "slow-cart",
+        "unmatchedPolicy": "fail",
+        "environment": {
+          "viewport": { "width": 390, "height": 844, "devicePixelRatio": 3.0 },
+          "platform": "iOS",
+          "brightness": "light",
+          "locale": "zh_CN",
+          "textScale": 1.0,
+          "safeArea": { "top": 47, "bottom": 34, "left": 0, "right": 0 },
+          "disableAnimations": false,
+          "deterministicCursor": true,
+          "freezeAnimationsOnCapture": true,
+          "clock": "2026-06-01T09:41:00Z"
+        },
+        "http": [
+          {
+            "id": "cart",
+            "method": "GET",
+            "host": "[::1]:8443",
+            "path": "/api/cart*",
+            "query": { "expand": "items", "empty": "" },
+            "matchHeaders": { "x-client": "app" },
+            "matchBody": { "jsonSubset": [{ "operationName": "GetCart" }] },
+            "status": 503,
+            "headers": {
+              "retry-after": "30",
+              "set-cookie": ["a=1", "b=2"]
+            },
+            "json": { "message": "upstream unavailable" },
+            "delayMs": 300
+          },
+          {
+            "id": "cart-once",
+            "path": "/api/cart",
+            "mode": "abort",
+            "times": 1
+          },
+          {
+            "id": "order-patch",
+            "path": "/api/orders/*",
+            "mode": "patch",
+            "patch": {
+              "set": { "$.data.title": "Deterministic title" },
+              "remove": ["$.data.countdown"],
+              "strict": false
+            }
+          },
+          {
+            "id": "ai-stream",
+            "path": "/api/chat/stream",
+            "mode": "sse",
+            "events": [
+              { "delayMs": 0, "event": "delta", "id": "1", "data": "{\"text\":\"Hi\"}" },
+              { "delayMs": 50, "event": "done", "data": "[DONE]" }
+            ]
+          },
+          {
+            "id": "cover",
+            "path": "/assets/cover.png",
+            "bodyFile": "worlds/assets/cover.png"
+          }
+        ],
+        "ws": [
+          {
+            "id": "ticker",
+            "path": "/ws/market",
+            "mode": "script",
+            "frames": [
+              { "delayMs": 0, "text": "{\"price\":\"98000\"}" },
+              { "delayMs": 20, "bytesBase64": "AQID" }
+            ]
+          }
+        ],
+        "channel": [
+          {
+            "id": "shared-prefs",
+            "name": "plugins.flutter.io/shared_preferences",
+            "codec": "standard",
+            "method": "getAll",
+            "argsMatch": null,
+            "result": { "flutter.ab_v2": true }
+          },
+          {
+            "id": "connectivity-stream",
+            "name": "dev.fluttercommunity.plus/connectivity_status",
+            "codec": "standard",
+            "kind": "eventStream",
+            "events": [
+              { "delayMs": 0, "value": ["wifi"] },
+              { "delayMs": 100, "error": { "code": "LOST", "message": "offline" } }
+            ]
+          }
+        ],
+        "fixtures": [
+          {
+            "name": "checkout.seed_cart",
+            "arguments": { "itemCount": 2 }
+          }
+        ]
+      }
+    },
+    {
+      "stepId": "waitForCart",
+      "action": {
+        "type": "waitFor",
+        "condition": {
+          "type": "worldRuleHit",
+          "ruleId": "cart",
+          "minHits": 1
+        }
+      }
+    },
+    {
+      "stepId": "assertCartHits",
+      "action": {
+        "type": "assertWorldHits",
+        "ruleId": "cart",
+        "minHits": 1,
+        "maxHits": 3,
+        "assertNoUnmatched": true
+      }
+    },
+    {
+      "stepId": "answerEverywhere",
+      "world": {
+        "schemaVersion": "cockpit.world/v1",
+        "world": "offline",
+        "http": [{ "id": "all", "path": "/**", "status": 204 }]
+      }
+    },
+    {
+      "stepId": "noRules",
+      "world": { "world": "named" }
+    },
+    {
+      "stepId": "backToRealNetwork",
+      "clearWorld": {}
+    }
+  ]
+}

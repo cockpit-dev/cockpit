@@ -10,11 +10,11 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 
 import '../model/cockpit_environment.dart';
 import '../capture/cockpit_native_capture.dart';
-import '../mock/cockpit_mock_controller.dart';
-import '../mock/cockpit_mock_restart_record.dart';
-import '../mock/cockpit_mock_scenario.dart';
-import '../mock/cockpit_mock_transport.dart';
-import '../mock/cockpit_http_mock_transport.dart';
+import '../world/cockpit_http_world_transport.dart';
+import '../world/cockpit_world_asset_store.dart';
+import '../world/cockpit_world_controller.dart';
+import '../world/cockpit_world_restart_record.dart';
+import '../world/cockpit_world_transport.dart';
 import '../network/cockpit_http_network_observer.dart';
 import '../network/cockpit_http_network_observer_configuration.dart';
 import '../network/cockpit_network_observer.dart';
@@ -88,7 +88,7 @@ final class FlutterCockpitBinding {
                 onCriticalEvent: _recordCriticalRuntimeEvent,
               )
             : null);
-    _mockController = _createMockController();
+    _worldController = _createWorldController();
     _installNetworkOverridesIfEnabled();
     final primaryObserver = createNavigatorObserver();
     _primaryNavigatorObserver = primaryObserver;
@@ -129,7 +129,9 @@ final class FlutterCockpitBinding {
   bool _isDisposed = false;
   HttpOverrides? _previousHttpOverrides;
   bool _installedGlobalNetworkOverride = false;
-  late final CockpitMockController _mockController;
+  late final CockpitHttpWorldTransport _httpWorldTransport;
+  late final CockpitWorldController _worldController;
+  int? _remoteSessionPort;
   int _configurationVersion = 0;
   int _routeNameUpdateGeneration = 0;
   bool _isRouteTransitioning = false;
@@ -159,76 +161,96 @@ final class FlutterCockpitBinding {
   CockpitPerformanceCaptureSession? get activePerformanceSession =>
       _activePerformanceSession;
 
-  /// The mock controller, or null while the app cannot mock traffic.
+  /// The world controller, or null while the app cannot intercept HTTP traffic.
   ///
   /// The web has no dart:io HTTP stack to intercept, and a custom network
   /// observer is not routed through Cockpit's.
-  CockpitMockController? get mockController =>
-      _canMockHttp ? _mockController : null;
+  CockpitWorldController? get worldController =>
+      _canWorldHttp ? _worldController : null;
 
-  bool get _canMockHttp =>
+  bool get _canWorldHttp =>
       !kIsWeb && networkObserver is CockpitHttpNetworkObserver;
 
-  /// The mock controller, with the scenario this launch starts with.
-  ///
-  /// A hot restart still carries the dart define the launch was compiled
-  /// with, so what the session changed since is kept in a record, which
-  /// outranks it. See [CockpitMockController.restore].
-  CockpitMockController _createMockController() {
-    final controller = CockpitMockController(
-      transports: <CockpitMockTransport>[CockpitHttpMockTransport()],
+  /// Records the loopback port of Cockpit's remote session server so the
+  /// network observer excludes Cockpit's own bridge traffic by default.
+  void setRemoteSessionPort(int? port) {
+    _remoteSessionPort = port;
+    final observer = networkObserver;
+    if (observer is CockpitHttpNetworkObserver) {
+      observer.excludedLoopbackPort = port;
+    }
+  }
+
+  CockpitWorldController _createWorldController() {
+    _httpWorldTransport = CockpitHttpWorldTransport();
+    final controller = CockpitWorldController(
+      transports: <CockpitWorldTransport>[_httpWorldTransport],
     );
-    _restoreMockScenario(controller, configuration);
+    _restoreWorld(controller, configuration);
     return controller;
   }
 
-  /// Starts [controller] from the scenario the launch of [configuration] has
-  /// in effect, and keeps a record for it when the launch names one.
-  void _restoreMockScenario(
-    CockpitMockController controller,
+  void _restoreWorld(
+    CockpitWorldController controller,
     FlutterCockpitConfiguration configuration,
   ) {
-    final restart = configuration.mockRestart;
-    // The web has no file system to keep a record on.
+    final restart = configuration.worldRestart;
+    final launchWorld = _decodeLaunchWorld(restart.launchWorld);
     final record = kIsWeb
         ? null
-        : CockpitMockRestartRecord.open(
+        : CockpitWorldRestartRecord.open(
             launchId: configuration.remoteSession?.launchId,
             directory: restart.directory,
           );
-    controller.attachRestartRecord(
-      record,
-      launchScenario: _decodeLaunchMockScenario(restart.launchScenario),
-    );
-    final scenario = controller.scenario;
-    if (record != null && !record.exists && scenario != null) {
-      // The define reaches this isolate alone: an isolate after a
-      // recompile, or a recovered launch, starts from the record instead.
+    if (record != null &&
+        !record.exists &&
+        launchWorld != null &&
+        controller.supports(launchWorld)) {
       try {
-        record.write(scenario);
+        record.write(launchWorld);
       } on FileSystemException catch (error) {
         debugPrint(
-          'flutter_cockpit could not keep the mock scenario it started '
-          'with for a restart: $error',
+          'flutter_cockpit could not keep the world it started with for a '
+          'restart: $error',
         );
       }
     }
+    final validLaunchWorld =
+        launchWorld != null && controller.supports(launchWorld)
+        ? launchWorld
+        : null;
+    if (launchWorld != null && validLaunchWorld == null) {
+      debugPrint(
+        'flutter_cockpit ignored the launch world definition: unsupported '
+        'transport layer(s).',
+      );
+    }
+    unawaited(
+      controller
+          .attachRestartRecord(
+            record,
+            launchWorld: validLaunchWorld,
+            assets: record == null
+                ? null
+                : CockpitWorldAssetStore(directory: record.assetsDirectory),
+          )
+          .catchError((Object error, StackTrace _) {
+            debugPrint(
+              'flutter_cockpit could not restore the launch world: $error',
+            );
+          }),
+    );
   }
 
-  /// Follows the launch the application names for [next].
-  ///
-  /// Reading the binding before the application configures it, as creating a
-  /// navigator observer does, starts it from the default configuration,
-  /// which knows of no launch to keep a record for.
-  void _reconfigureMockRestart(
+  void _reconfigureWorldRestart(
     FlutterCockpitConfiguration previous,
     FlutterCockpitConfiguration next,
   ) {
-    if (next.mockRestart == previous.mockRestart &&
+    if (next.worldRestart == previous.worldRestart &&
         next.remoteSession?.launchId == previous.remoteSession?.launchId) {
       return;
     }
-    _restoreMockScenario(_mockController, next);
+    _restoreWorld(_worldController, next);
   }
 
   Future<bool> queryNativeCaptureAvailability() async {
@@ -435,11 +457,17 @@ final class FlutterCockpitBinding {
 
   void dispose() {
     _isDisposed = true;
+    final observer = networkObserver;
+    if (observer is CockpitHttpNetworkObserver) {
+      observer.world = null;
+      observer.excludedLoopbackPort = null;
+    }
     if (_installedGlobalNetworkOverride ||
         identical(HttpOverrides.current, networkObserver)) {
       HttpOverrides.global = _previousHttpOverrides;
       _installedGlobalNetworkOverride = false;
     }
+    unawaited(_worldController.dispose());
     currentRouteName.dispose();
     for (final observer in _navigatorObservers) {
       observer.detach();
@@ -512,8 +540,8 @@ final class FlutterCockpitBinding {
       _applyRouteName(nextInitialRouteName);
     }
 
-    _reconfigureNetworkObserver(nextConfiguration);
-    _reconfigureMockRestart(previousConfiguration, nextConfiguration);
+    _reconfigureNetworkObserver(previousConfiguration, nextConfiguration);
+    _reconfigureWorldRestart(previousConfiguration, nextConfiguration);
     _reconfigureRuntimeObserver(
       previousConfig: previousRuntimeObserverConfig,
       nextConfiguration: nextConfiguration,
@@ -590,8 +618,9 @@ final class FlutterCockpitBinding {
       return;
     }
     if (!kIsWeb) {
-      observer.mock = _mockController;
+      observer.world = _httpWorldTransport;
     }
+    observer.excludedLoopbackPort = _remoteSessionPort;
     _previousHttpOverrides = HttpOverrides.current;
     if (!observer.hasAttachedParentOverrides) {
       observer.attachParentOverrides(_previousHttpOverrides);
@@ -601,13 +630,30 @@ final class FlutterCockpitBinding {
   }
 
   void _reconfigureNetworkObserver(
+    FlutterCockpitConfiguration previousConfiguration,
     FlutterCockpitConfiguration nextConfiguration,
   ) {
+    // Keep the live observer instance when config is unchanged so active Dio
+    // HttpClients are never stranded across unrelated configuration updates.
+    if (nextConfiguration.networkObserver == null &&
+        previousConfiguration.networkObserver == null &&
+        networkObserver is CockpitHttpNetworkObserver &&
+        previousConfiguration.httpNetworkObserver ==
+            nextConfiguration.httpNetworkObserver) {
+      return;
+    }
+
     final nextObserver =
         nextConfiguration.networkObserver ??
         _buildHttpNetworkObserver(nextConfiguration.httpNetworkObserver);
     if (identical(networkObserver, nextObserver)) {
       return;
+    }
+
+    final oldObserver = networkObserver;
+    if (oldObserver is CockpitHttpNetworkObserver) {
+      oldObserver.world = null;
+      oldObserver.excludedLoopbackPort = null;
     }
 
     if (_installedGlobalNetworkOverride ||
@@ -1131,11 +1177,11 @@ CockpitHttpNetworkObserver? _buildHttpNetworkObserver(
   );
 }
 
-/// The scenario of the dart define Cockpit launched the application with.
+/// Decodes an optional launch world JSON string.
 ///
-/// Null when there is none, and when there is one the application cannot
-/// read: a broken define must not keep the application from starting.
-CockpitMockScenario? _decodeLaunchMockScenario(String source) {
+/// Invalid payloads are logged and ignored so a bad define never prevents the
+/// application from starting.
+CockpitWorld? _decodeLaunchWorld(String source) {
   final trimmed = source.trim();
   if (trimmed.isEmpty) {
     return null;
@@ -1143,12 +1189,12 @@ CockpitMockScenario? _decodeLaunchMockScenario(String source) {
   try {
     final json = jsonDecode(trimmed);
     if (json is! Map<String, Object?>) {
-      throw const FormatException('A mock scenario must be a JSON object.');
+      throw const FormatException('A world declaration must be a JSON object.');
     }
-    return CockpitMockScenario.fromJson(json);
+    return CockpitWorld.fromJson(json);
   } on FormatException catch (error) {
     debugPrint(
-      'flutter_cockpit ignored the mock scenario dart define: ${error.message}',
+      'flutter_cockpit ignored the launch world definition: ${error.message}',
     );
     return null;
   }

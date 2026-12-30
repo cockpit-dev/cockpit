@@ -12,7 +12,9 @@ import '../application/cockpit_inspect_ui_service.dart';
 import '../application/cockpit_interactive_result_profile.dart';
 import '../application/cockpit_interactive_snapshot_store.dart';
 import '../application/cockpit_interaction_recorder_app_service.dart';
-import '../application/cockpit_mock_service.dart';
+import '../application/cockpit_world_service.dart';
+import '../foundation/cockpit_world_document.dart';
+import '../foundation/cockpit_workspace_file_sandbox.dart';
 import '../application/cockpit_read_errors_service.dart';
 import '../application/cockpit_read_logs_service.dart';
 import '../application/cockpit_read_network_service.dart';
@@ -33,8 +35,8 @@ import '../development/cockpit_vm_network_profiler.dart';
 import '../platform/ios/cockpit_ios_device_connection.dart';
 import '../system_control/cockpit_system_control_action_service.dart';
 import '../system_control/cockpit_system_control_service.dart';
-import 'cockpit_mock_declaration_store.dart';
 import 'cockpit_worker_application_support.dart';
+import 'cockpit_world_declaration_store.dart';
 import 'cockpit_worker_document_index.dart';
 import 'cockpit_worker_development_session_runtime.dart';
 import 'cockpit_worker_process_manager.dart';
@@ -78,8 +80,8 @@ final class CockpitWorkerInteractiveOperations {
     CockpitStartRecordingService? startRecordingService,
     CockpitStopRecordingService? stopRecordingService,
     CockpitResizeViewportService? resizeViewportService,
-    CockpitMockService? mockService,
-    CockpitMockDeclarationStore? mockDeclarations,
+    CockpitWorldService? worldService,
+    CockpitWorldDeclarationStore? worldDeclarations,
     CockpitInteractionRecorderAppService? interactionRecorderService,
   }) {
     final snapshots = snapshotStore ?? CockpitInteractiveSnapshotStore();
@@ -178,9 +180,9 @@ final class CockpitWorkerInteractiveOperations {
           ),
       resizeViewportService:
           resizeViewportService ?? CockpitResizeViewportService(),
-      mockService: mockService ?? CockpitMockService(),
-      mockDeclarations:
-          mockDeclarations ?? CockpitMockDeclarationStore.memory(),
+      worldService: worldService ?? CockpitWorldService(),
+      worldDeclarations:
+          worldDeclarations ?? CockpitWorldDeclarationStore.memory(),
       interactionRecorderService:
           interactionRecorderService ?? CockpitInteractionRecorderAppService(),
     );
@@ -211,8 +213,8 @@ final class CockpitWorkerInteractiveOperations {
     required CockpitStartRecordingService startRecordingService,
     required CockpitStopRecordingService stopRecordingService,
     required CockpitResizeViewportService resizeViewportService,
-    required CockpitMockService mockService,
-    required CockpitMockDeclarationStore mockDeclarations,
+    required CockpitWorldService worldService,
+    required CockpitWorldDeclarationStore worldDeclarations,
     required CockpitInteractionRecorderAppService interactionRecorderService,
   }) : _registry = registry,
        _developmentRuntime = developmentRuntime,
@@ -236,8 +238,8 @@ final class CockpitWorkerInteractiveOperations {
        _startRecording = startRecordingService,
        _stopRecording = stopRecordingService,
        _resizeViewport = resizeViewportService,
-       _mock = mockService,
-       _mockDeclarations = mockDeclarations,
+       _world = worldService,
+       _worldDeclarations = worldDeclarations,
        _interactionRecorder = interactionRecorderService;
 
   static const Set<String> kinds = <String>{
@@ -259,8 +261,9 @@ final class CockpitWorkerInteractiveOperations {
     'recording.start',
     'recording.stop',
     'viewport.set',
-    'mock.apply',
-    'mock.clear',
+    'world.apply',
+    'world.clear',
+    'world.status',
     'recorder.start',
     'recorder.pause',
     'recorder.resume',
@@ -294,8 +297,8 @@ final class CockpitWorkerInteractiveOperations {
   final CockpitStartRecordingService _startRecording;
   final CockpitStopRecordingService _stopRecording;
   final CockpitResizeViewportService _resizeViewport;
-  final CockpitMockService _mock;
-  final CockpitMockDeclarationStore _mockDeclarations;
+  final CockpitWorldService _world;
+  final CockpitWorldDeclarationStore _worldDeclarations;
   final CockpitInteractionRecorderAppService _interactionRecorder;
 
   Future<Map<String, Object?>> execute({
@@ -353,8 +356,9 @@ final class CockpitWorkerInteractiveOperations {
       grants,
       sanitizer,
     ),
-    'mock.apply' => _applyMockOperation(input, context, grants, sanitizer),
-    'mock.clear' => _clearMockOperation(input, context, grants, sanitizer),
+    'world.apply' => _applyWorldOperation(input, context, grants, sanitizer),
+    'world.clear' => _clearWorldOperation(input, context, grants, sanitizer),
+    'world.status' => _worldStatusOperation(input, context, grants, sanitizer),
     'recorder.start' ||
     'recorder.pause' ||
     'recorder.resume' ||
@@ -570,8 +574,8 @@ final class CockpitWorkerInteractiveOperations {
       ),
     );
     final output = result.toJson();
-    final declared = await _declaredMockScenario(pair, result.mock);
-    if (declared != null) output['declaredMock'] = declared;
+    final declared = await _declaredWorldName(pair, result.world);
+    if (declared != null) output['declaredWorld'] = declared;
     return _sanitize(output, pair.binding, sanitizer);
   }
 
@@ -1306,7 +1310,7 @@ final class CockpitWorkerInteractiveOperations {
     return _sanitize(result.toJson(), pair.binding, sanitizer);
   }
 
-  Future<Map<String, Object?>> _applyMockOperation(
+  Future<Map<String, Object?>> _applyWorldOperation(
     Map<String, Object?> input,
     CockpitWorkspaceOperationContext context,
     List<CockpitWorkerResourceGrant> grants,
@@ -1314,68 +1318,180 @@ final class CockpitWorkerInteractiveOperations {
   ) async {
     final pair = await _session(
       input,
-      extra: const <String>{'scenario', 'http', 'persist'},
-      required: const <String>{'scenario'},
+      extra: const <String>{
+        'schemaVersion',
+        'world',
+        'unmatchedPolicy',
+        'environment',
+        'http',
+        'ws',
+        'channel',
+        'fixtures',
+        'extensions',
+        'persist',
+      },
+      required: const <String>{'world'},
     );
-    final scenario = CockpitMockScenario.fromJson(<String, Object?>{
-      'scenario': input['scenario'],
-      if (input['http'] case final Object? http) 'http': http,
-    }, path: r'$.input');
+    final worldJson = Map<String, Object?>.of(input)
+      ..remove('sessionId')
+      ..remove('persist');
+    final parsed = CockpitWorld.fromJson(
+      worldJson,
+      path: r'$.input',
+      requireSchemaVersion: false,
+    );
+    final resolved = await cockpitResolveWorldAssets(
+      parsed,
+      sandbox: CockpitWorkspaceFileSandbox(workspaceRoot),
+      path: r'$.input',
+    );
     final persist = pair.input.boolean('persist', defaultValue: true);
-    return _changeMock(
+    return _changeWorld(
       pair,
       context,
       grants,
       sanitizer,
-      change: (app, requestTimeout) => _mock.apply(
-        CockpitMockApplyRequest(
+      change: (app, requestTimeout) => _world.apply(
+        CockpitWorldApplyRequest(
           app: app,
-          scenario: scenario,
+          world: resolved.world,
+          assets: resolved.assets,
           timeout: requestTimeout,
           persist: persist,
+          cancellation: context.cancellation.whenCancelled,
         ),
       ),
-      // The declaration follows the application, so the next launch starts
-      // from what this operation left in effect.
       declare: persist
-          ? () async =>
-                _mockDeclarations.declare(await _declarationKey(pair), scenario)
+          ? () async => _worldDeclarations.declare(
+              await _declarationKey(pair),
+              resolved.world,
+            )
           : null,
     );
   }
 
-  Future<Map<String, Object?>> _clearMockOperation(
+  Future<Map<String, Object?>> _clearWorldOperation(
     Map<String, Object?> input,
     CockpitWorkspaceOperationContext context,
     List<CockpitWorkerResourceGrant> grants,
     CockpitWorkerResultSanitizer sanitizer,
   ) async {
-    final pair = await _session(input, extra: const <String>{'persist'});
-    final persist = pair.input.boolean('persist', defaultValue: true);
-    return _changeMock(
-      pair,
-      context,
-      grants,
-      sanitizer,
-      change: (app, requestTimeout) => _mock.clear(
-        CockpitMockClearRequest(
-          app: app,
-          timeout: requestTimeout,
-          persist: persist,
-        ),
-      ),
-      declare: persist
-          ? () async => _mockDeclarations.withdraw(await _declarationKey(pair))
-          : null,
+    final values = CockpitWorkerApplicationInput(
+      input,
+      allowed: const <String>{'sessionId', 'targetId', 'persist'},
     );
+    final sessionId = values.optionalId('sessionId');
+    final targetId = values.optionalId('targetId');
+    if ((sessionId == null) == (targetId == null)) {
+      throw const FormatException(
+        'world.clear requires exactly one of sessionId or targetId.',
+      );
+    }
+    final persist = values.boolean('persist', defaultValue: true);
+    if (targetId != null) {
+      final target = await _targets.requireTarget(
+        workspaceId: workspaceId,
+        targetId: targetId,
+      );
+      requireWorkerResourceGrant(
+        context: context,
+        grants: grants,
+        kind: CockpitLeaseResourceKind.device,
+        resourceId: target.deviceResourceId,
+      );
+      final key = cockpitWorldDeclarationKey(target.registration);
+      final previous = await _worldDeclarations.worldOf(key);
+      if (persist) {
+        await _worldDeclarations.withdraw(key);
+      }
+      return sanitizer.sanitize(<String, Object?>{
+        'changed': previous != null,
+        'active': false,
+        'offline': true,
+      }, targetId: targetId);
+    }
+    final pair = await _session(input, extra: const <String>{'persist'});
+    _requireSessionGrant(pair.binding, context, grants);
+    final key = await _declarationKey(pair);
+    final app = await _registry.requireApp(pair.binding.appId);
+    final requestTimeout = context.deadline.difference(DateTime.now().toUtc());
+    if (requestTimeout <= Duration.zero) {
+      throw TimeoutException('Workspace operation deadline expired.');
+    }
+    try {
+      await _requireRunningApp(pair.binding);
+      final result = await runWorkerApplicationOperation(
+        context: context,
+        operation: () => _world.clear(
+          CockpitWorldClearRequest(
+            app: app.handle,
+            timeout: requestTimeout,
+            persist: persist,
+            cancellation: context.cancellation.whenCancelled,
+          ),
+        ),
+      );
+      if (persist) {
+        await _worldDeclarations.withdraw(key);
+      }
+      return await _sanitize(result.toJson(), pair.binding, sanitizer);
+    } on CockpitApplicationServiceException catch (error) {
+      if (!persist ||
+          (error.code != 'remoteUnavailable' && error.code != 'appStopped')) {
+        rethrow;
+      }
+      final previous = await _worldDeclarations.worldOf(key);
+      await _worldDeclarations.withdraw(key);
+      return _sanitize(
+        <String, Object?>{
+          'changed': previous != null,
+          'active': false,
+          'offline': true,
+        },
+        pair.binding,
+        sanitizer,
+      );
+    }
   }
 
-  Future<Map<String, Object?>> _changeMock(
+  Future<Map<String, Object?>> _worldStatusOperation(
+    Map<String, Object?> input,
+    CockpitWorkspaceOperationContext context,
+    List<CockpitWorkerResourceGrant> grants,
+    CockpitWorkerResultSanitizer sanitizer,
+  ) async {
+    final pair = await _session(input);
+    _requireSessionGrant(pair.binding, context, grants, allowUnleased: true);
+    await _requireRunningApp(pair.binding);
+    final app = await _registry.requireApp(pair.binding.appId);
+    final requestTimeout = context.deadline.difference(DateTime.now().toUtc());
+    if (requestTimeout <= Duration.zero) {
+      throw TimeoutException('Workspace operation deadline expired.');
+    }
+    final state = await runWorkerApplicationOperation(
+      context: context,
+      operation: () => _world.status(
+        CockpitWorldStatusRequest(
+          app: app.handle,
+          timeout: requestTimeout,
+          cancellation: context.cancellation.whenCancelled,
+        ),
+      ),
+    );
+    final output = state.toJson();
+    final declared = await _declaredWorldName(pair, state);
+    if (declared != null) {
+      output['declaredWorld'] = declared;
+    }
+    return _sanitize(output, pair.binding, sanitizer);
+  }
+
+  Future<Map<String, Object?>> _changeWorld(
     _SessionInput pair,
     CockpitWorkspaceOperationContext context,
     List<CockpitWorkerResourceGrant> grants,
     CockpitWorkerResultSanitizer sanitizer, {
-    required Future<CockpitMockResult> Function(
+    required Future<CockpitWorldResult> Function(
       CockpitAppHandle app,
       Duration requestTimeout,
     )
@@ -1402,23 +1518,19 @@ final class CockpitWorkerInteractiveOperations {
       workspaceId: workspaceId,
       targetId: pair.binding.targetId,
     );
-    return cockpitMockDeclarationKey(target.registration);
+    return cockpitWorldDeclarationKey(target.registration);
   }
 
-  /// The declared scenario while it is not the one in effect, or null.
-  ///
-  /// A transient change, or an application that started outside Cockpit,
-  /// leaves the two apart; the next launch starts from the declaration again.
-  Future<String?> _declaredMockScenario(
+  Future<String?> _declaredWorldName(
     _SessionInput pair,
-    CockpitMockState? state,
+    CockpitWorldState? state,
   ) async {
-    final declared = await _mockDeclarations.scenarioOf(
+    final declared = await _worldDeclarations.worldOf(
       await _declarationKey(pair),
     );
-    return declared == null || declared.name == state?.scenario
+    return declared == null || declared.world == state?.world
         ? null
-        : declared.name;
+        : declared.world;
   }
 
   Future<Map<String, Object?>> _recorderOperation(

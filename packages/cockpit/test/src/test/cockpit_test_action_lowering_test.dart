@@ -22,6 +22,15 @@ void main() {
         requestedPlane: requestedPlane,
         capabilities: capabilities,
       );
+      if (kind == CockpitTestActionKind.assertWorldHits) {
+        expect(result.isSuccess, isFalse, reason: kind.name);
+        expect(
+          result.error?.code,
+          CockpitTestErrorCode.unsupportedAction,
+          reason: kind.name,
+        );
+        continue;
+      }
       expect(
         result.isSuccess,
         isTrue,

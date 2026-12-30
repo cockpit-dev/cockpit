@@ -26,6 +26,11 @@ void main() {
     'schema',
     'cockpit.test.v2.schema.json',
   );
+  final worldSchemaPath = p.join(
+    packageRoot,
+    'schema',
+    'cockpit.world.v1.schema.json',
+  );
   _writeEmbedded(
     outputPath: p.join(
       packageRoot,
@@ -36,6 +41,18 @@ void main() {
     ),
     constants: <String, String>{
       'cockpitTestV2SchemaJson': File(testSchemaPath).readAsStringSync(),
+    },
+  );
+  _writeEmbedded(
+    outputPath: p.join(
+      packageRoot,
+      'lib',
+      'src',
+      'schema',
+      'cockpit_world_v1_schema.dart',
+    ),
+    constants: <String, String>{
+      'cockpitWorldV1SchemaJson': File(worldSchemaPath).readAsStringSync(),
     },
   );
   _writeEmbedded(

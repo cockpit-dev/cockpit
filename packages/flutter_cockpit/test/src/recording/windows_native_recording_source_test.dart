@@ -3,35 +3,26 @@ import 'dart:io';
 import 'package:test/test.dart';
 
 void main() {
-  test('Windows native recorder bounds slow Media Foundation startup', () {
-    final source = _windowsPluginSource().readAsStringSync();
+  test(
+    'Windows native recorder uses deadlock-free async mailbox and StopAndJoin',
+    () {
+      final source = _windowsPluginSource().readAsStringSync();
+      final header = _windowsPluginHeader().readAsStringSync();
+      final combined = '$source\n$header';
 
-    expect(
-      source,
-      contains(
-        'constexpr auto kRecordingStartupTimeout = '
-        'std::chrono::seconds(20);',
-      ),
-    );
-    expect(
-      source,
-      contains('Native Windows recorder startup timed out after '),
-    );
-    expect(
-      source,
-      contains('initializing Media Foundation and the sink writer'),
-    );
-    expect(
-      source,
-      contains(
-        'constexpr auto kRecordingStartupCancelTimeout = '
-        'std::chrono::seconds(2);',
-      ),
-    );
-    expect(source, contains('std::thread('));
-    expect(source, contains('DetachRecordingThread();'));
-    expect(source, isNot(contains('std::async')));
-  });
+      expect(combined, contains('struct RecordingCallbackMailbox'));
+      expect(source, contains('kRecordingCallbackMessage'));
+      expect(source, contains('PostCallback('));
+      expect(source, contains('StartAsync('));
+      expect(source, contains('StopAndJoin()'));
+      expect(source, contains('MsgWaitForMultipleObjectsEx('));
+      expect(source, contains('QS_SENDMESSAGE'));
+      expect(source, contains('allow_print_window'));
+      expect(source, contains('std::thread('));
+      expect(source, isNot(contains('std::async')));
+      expect(source, isNot(contains('DetachRecordingThread')));
+    },
+  );
 
   test(
     'Windows native recorder keeps conversion, path, and lifecycle contracts',

@@ -627,6 +627,11 @@ CockpitTestActionTemplate _action(
         CockpitTestActionKind.dismissKeyboard ||
         CockpitTestActionKind.clearNetworkActivity:
       break;
+    case CockpitTestActionKind.assertWorldHits:
+      take(CockpitTestActionField.ruleId);
+      take(CockpitTestActionField.minHits);
+      take(CockpitTestActionField.maxHits);
+      take(CockpitTestActionField.assertNoUnmatched);
     case CockpitTestActionKind.hover:
       take(CockpitTestActionField.deviceKind);
     case CockpitTestActionKind.doubleTap:

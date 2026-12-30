@@ -5,7 +5,7 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 import '../cockpit_cli_runtime.dart';
 import '../cockpit_cli_timeout.dart';
 import '../cockpit_cli_output.dart';
-import '../cockpit_dev_mock.dart';
+import '../cockpit_dev_world.dart';
 import '../cockpit_dev_network.dart';
 import '../cockpit_dev_runtime.dart';
 import '../cockpit_dev_start.dart';
@@ -54,7 +54,7 @@ final class CockpitDevCommand extends Command<int> {
     addSubcommand(_viewport(runtime, dev));
     addSubcommand(cockpitDevScreenshotCommand(runtime, dev));
     addSubcommand(_network(runtime, dev));
-    addSubcommand(_mock(runtime, dev));
+    addSubcommand(_world(runtime, dev));
     for (final action in const <String>['reload', 'restart', 'stop']) {
       addSubcommand(_lifecycle(runtime, dev, action));
     }
@@ -448,67 +448,85 @@ void _validateNetworkId(String? value, String name) {
   }
 }
 
-CockpitLeafCommand _mock(
+CockpitLeafCommand _world(
   CockpitCliRuntime runtime,
   CockpitDevRuntime dev,
 ) => CockpitLeafCommand(
   runtime: runtime,
-  name: 'mock',
+  name: 'world',
   description:
-      'Answer the app\'s HTTP traffic from a mock scenario, or report '
-      'the scenario in effect.',
-  invocationSuffix: '[clear] [arguments]',
-  example: 'cockpit dev mock --file cockpit/mocks/checkout-error.yaml',
+      'Apply, clear, or report the deterministic cockpit.world/v1 world for a '
+      'dev session.',
+  invocationSuffix: '[apply|clear|status] [arguments]',
+  example: 'cockpit dev world apply --file cockpit/worlds/checkout-error.yaml',
   configure: (parser) {
     cockpitAddDevSessionOption(parser);
     parser
-      ..addOption('file', help: 'Mock scenario file as YAML, JSON, or LON.')
-      ..addOption('input', help: 'Mock scenario as LON, JSON, or YAML.')
+      ..addOption('file', help: 'World file as YAML, JSON, or LON.')
+      ..addOption('input', help: 'World document as LON, JSON, or YAML.')
       ..addFlag(
         'transient',
         negatable: false,
         help:
             'Keep the change to this run of the app. Without it the change '
-            'is also what the next launch of the target starts with.',
+            'also applies to future launches of the target.',
       );
   },
   action: (arguments) async {
     if (arguments.rest.length > 1) {
-      throw const FormatException('dev mock accepts at most one argument.');
+      throw const FormatException('dev world accepts at most one sub-action.');
     }
     final action = arguments.rest.firstOrNull;
-    if (action != null && action != 'clear') {
-      throw const FormatException(
-        'dev mock accepts only `clear`; pass a scenario with --file or --input.',
-      );
-    }
     final file = arguments.option('file');
     final input = arguments.option('input');
     final sessionReference = arguments.option('session');
     final persist = !arguments.flag('transient');
-    final service = CockpitDevMockService(runtime, dev);
-    if (action == 'clear') {
-      if (file != null || input != null) {
-        throw const FormatException('dev mock clear takes no scenario.');
-      }
-      return service.clear(
+    final service = CockpitDevWorldService(runtime, dev);
+    return switch (action) {
+      'clear' => () {
+        if (file != null || input != null) {
+          throw const FormatException('dev world clear takes no world input.');
+        }
+        return service.clear(
+          sessionReference: sessionReference,
+          persist: persist,
+        );
+      }(),
+      'apply' => service.apply(
+        service.world(file, input),
         sessionReference: sessionReference,
         persist: persist,
-      );
-    }
-    if (file == null && input == null) {
-      if (!persist) {
-        throw const FormatException(
-          'dev mock --transient changes nothing without a scenario or `clear`.',
-        );
-      }
-      return service.status(sessionReference: sessionReference);
-    }
-    return service.apply(
-      service.scenario(file, input),
-      sessionReference: sessionReference,
-      persist: persist,
-    );
+      ),
+      'status' => () {
+        if (file != null || input != null) {
+          throw const FormatException('dev world status takes no world input.');
+        }
+        if (!persist) {
+          throw const FormatException(
+            'dev world status does not accept --transient.',
+          );
+        }
+        return service.status(sessionReference: sessionReference);
+      }(),
+      null => () {
+        if (file != null || input != null) {
+          return service.apply(
+            service.world(file, input),
+            sessionReference: sessionReference,
+            persist: persist,
+          );
+        }
+        if (!persist) {
+          throw const FormatException(
+            'dev world --transient requires apply or clear.',
+          );
+        }
+        return service.status(sessionReference: sessionReference);
+      }(),
+      _ => throw const FormatException(
+        'dev world accepts only `apply`, `clear`, or `status`.',
+      ),
+    };
   },
 );
 

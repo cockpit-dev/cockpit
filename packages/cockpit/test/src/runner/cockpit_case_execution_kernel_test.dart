@@ -581,8 +581,8 @@ void main() {
           const CockpitTestStopRecordingPlanOperation(settleMs: 0),
         ),
         _residualNode(
-          'residualMock',
-          const CockpitTestRestoreMockPlanOperation(),
+          'residualWorld',
+          const CockpitTestRestoreWorldPlanOperation(),
         ),
       ]
       ..residualErrors['residualRecording'] = CockpitTestError(
@@ -611,7 +611,7 @@ void main() {
     expect(recorder.steps.map((step) => step.operation), <String>[
       'action.back',
       'recording.stop',
-      'mock.restore',
+      'world.restore',
     ]);
     expect(recorder.steps.map((step) => step.section), <String>[
       'main',

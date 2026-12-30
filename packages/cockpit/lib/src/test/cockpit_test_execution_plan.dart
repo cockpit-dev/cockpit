@@ -1,5 +1,6 @@
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 
+import '../foundation/cockpit_world_document.dart';
 import 'cockpit_test_secret_resolver.dart';
 
 final class CockpitTestExecutionPlan {
@@ -188,27 +189,31 @@ final class CockpitTestStopPerformancePlanOperation
   final int settleMs;
 }
 
-/// Makes [scenario] answer the application's HTTP traffic until the run
-/// changes it again.
-final class CockpitTestMockPlanOperation extends CockpitTestPlanOperation {
-  const CockpitTestMockPlanOperation(this.scenario);
+/// Applies [world] (with resolved [assets]) until the run changes it again.
+final class CockpitTestWorldPlanOperation extends CockpitTestPlanOperation {
+  const CockpitTestWorldPlanOperation(
+    this.world, {
+    this.assets = const <CockpitWorldAssetUpload>[],
+    this.sourceFile,
+  });
 
-  final CockpitMockScenario scenario;
+  final CockpitWorld world;
+  final List<CockpitWorldAssetUpload> assets;
+  final String? sourceFile;
 }
 
-/// Makes the application reach the real network again until the run changes
-/// that.
-final class CockpitTestClearMockPlanOperation extends CockpitTestPlanOperation {
-  const CockpitTestClearMockPlanOperation();
-}
-
-/// Returns the application to the scenario its target declares, or to the
-/// real network when it declares none.
-///
-/// Only the residual cleanup of a run that mocked issues it.
-final class CockpitTestRestoreMockPlanOperation
+/// Clears the active deterministic world until the run changes that.
+final class CockpitTestClearWorldPlanOperation
     extends CockpitTestPlanOperation {
-  const CockpitTestRestoreMockPlanOperation();
+  const CockpitTestClearWorldPlanOperation();
+}
+
+/// Restores the target's declared baseline world, or clears it when none exists.
+///
+/// Only the residual cleanup of a run that touched the world issues it.
+final class CockpitTestRestoreWorldPlanOperation
+    extends CockpitTestPlanOperation {
+  const CockpitTestRestoreWorldPlanOperation();
 }
 
 final class CockpitTestIfPlanOperation extends CockpitTestPlanOperation {

@@ -5,14 +5,8 @@ import 'package:cockpit/src/application/cockpit_app_temp_store.dart';
 import 'package:cockpit/src/foundation/cockpit_permissions.dart';
 import 'package:cockpit/src/session/cockpit_remote_auth_dart_define_file.dart';
 import 'package:cockpit/src/worker/cockpit_remote_control_define_file.dart';
-import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
-
-const _scenario = CockpitMockScenario(
-  name: 'relay-degraded',
-  http: [CockpitMockHttpRule(id: 'health', path: '/sync/health', status: 503)],
-);
 
 void main() {
   late Directory root;
@@ -40,26 +34,19 @@ void main() {
     return path == null ? null : definesIn(path);
   }
 
-  test(
-    'a launch carries its token and its declared scenario in one file',
-    () async {
-      final path = await file.write('sdevelop001', <String, String>{
-        cockpitRemoteAuthDartDefineName: 'worker-dev-auth-token',
-        cockpitMockScenarioDartDefineName: _scenario.toJsonText(),
-      });
+  test('a launch keeps only its auth token in the define file', () async {
+    final path = await file.write('sdevelop001', <String, String>{
+      cockpitRemoteAuthDartDefineName: 'worker-dev-auth-token',
+    });
 
-      expect(
-        path,
-        endsWith(
-          p.join('sdevelop001', CockpitRemoteControlDefineFile.fileName),
-        ),
-      );
-      expect(await definesIn(path!), <String, Object?>{
-        cockpitRemoteAuthDartDefineName: 'worker-dev-auth-token',
-        cockpitMockScenarioDartDefineName: _scenario.toJsonText(),
-      });
-    },
-  );
+    expect(
+      path,
+      endsWith(p.join('sdevelop001', CockpitRemoteControlDefineFile.fileName)),
+    );
+    expect(await definesIn(path!), <String, Object?>{
+      cockpitRemoteAuthDartDefineName: 'worker-dev-auth-token',
+    });
+  });
 
   test('nothing to carry leaves no file behind', () async {
     expect(await file.write('sdevelop001', const <String, String>{}), isNull);
@@ -69,14 +56,12 @@ void main() {
 
   test('a recovered launch is given the file it was launched with', () async {
     await file.write('sdevelop001', <String, String>{
-      cockpitMockScenarioDartDefineName: _scenario.toJsonText(),
+      cockpitRemoteAuthDartDefineName: 'original-token',
     });
 
     expect(
       await definesOf(file.ofLaunch('sdevelop001', authToken: 'a-newer-token')),
-      <String, Object?>{
-        cockpitMockScenarioDartDefineName: _scenario.toJsonText(),
-      },
+      <String, Object?>{cockpitRemoteAuthDartDefineName: 'original-token'},
     );
   });
 

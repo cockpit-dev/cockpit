@@ -2,9 +2,9 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 
 import '../adapters/cockpit_automation_adapter.dart';
 import '../adapters/cockpit_capture_adapter.dart';
-import '../adapters/cockpit_mock_adapter.dart';
 import '../adapters/cockpit_recording_adapter.dart';
 import '../adapters/cockpit_performance_adapter.dart';
+import '../adapters/cockpit_world_adapter.dart';
 import '../artifacts/cockpit_test_attempt_bundle_writer.dart';
 import '../artifacts/cockpit_test_attempt_recorder.dart';
 import '../infrastructure/cockpit_monotonic_clock.dart';
@@ -12,9 +12,9 @@ import '../test/cockpit_test_action_lowerer.dart';
 import '../test/cockpit_test_document_compiler.dart';
 import '../test/cockpit_test_execution_plan.dart';
 import '../test/cockpit_test_safety_policy.dart';
-import '../test/cockpit_test_scenario_file.dart';
 import '../test/cockpit_test_secret_resolver.dart';
 import '../test/cockpit_test_variable_binder.dart';
+import '../test/cockpit_test_world_file.dart';
 import 'cockpit_case_driver_delegate.dart';
 import 'cockpit_case_execution_control.dart';
 import 'cockpit_case_execution_kernel.dart';
@@ -25,7 +25,7 @@ final class CockpitCaseRunner {
     CockpitCaptureAdapter? captureAdapter,
     CockpitRecordingAdapter? recordingAdapter,
     CockpitPerformanceAdapter? performanceAdapter,
-    CockpitMockAdapter? mockAdapter,
+    CockpitWorldAdapter? worldAdapter,
     CockpitAutomationAdapter? systemAutomationAdapter,
     CockpitCaptureAdapter? systemCaptureAdapter,
     CockpitRecordingAdapter? systemRecordingAdapter,
@@ -34,12 +34,12 @@ final class CockpitCaseRunner {
     CockpitTestBundlePrePublicationValidator? bundlePrePublicationValidator,
     CockpitMonotonicClock? clock,
     CockpitTestActionLowerer lowerer = const CockpitTestActionLowerer(),
-    CockpitTestScenarioFileReader? scenarioFileReader,
+    CockpitTestWorldFileReader? worldFileReader,
   }) : _automationAdapter = automationAdapter,
        _captureAdapter = captureAdapter,
        _recordingAdapter = recordingAdapter,
        _performanceAdapter = performanceAdapter,
-       _mockAdapter = mockAdapter,
+       _worldAdapter = worldAdapter,
        _systemAutomationAdapter = systemAutomationAdapter,
        _systemCaptureAdapter = systemCaptureAdapter,
        _systemRecordingAdapter = systemRecordingAdapter,
@@ -48,13 +48,13 @@ final class CockpitCaseRunner {
        _bundlePrePublicationValidator = bundlePrePublicationValidator,
        _clock = clock ?? CockpitSystemMonotonicClock(),
        _lowerer = lowerer,
-       _scenarioFileReader = scenarioFileReader;
+       _worldFileReader = worldFileReader;
 
   final CockpitAutomationAdapter _automationAdapter;
   final CockpitCaptureAdapter? _captureAdapter;
   final CockpitRecordingAdapter? _recordingAdapter;
   final CockpitPerformanceAdapter? _performanceAdapter;
-  final CockpitMockAdapter? _mockAdapter;
+  final CockpitWorldAdapter? _worldAdapter;
   final CockpitAutomationAdapter? _systemAutomationAdapter;
   final CockpitCaptureAdapter? _systemCaptureAdapter;
   final CockpitRecordingAdapter? _systemRecordingAdapter;
@@ -64,7 +64,7 @@ final class CockpitCaseRunner {
   _bundlePrePublicationValidator;
   final CockpitTestActionLowerer _lowerer;
   final CockpitMonotonicClock _clock;
-  final CockpitTestScenarioFileReader? _scenarioFileReader;
+  final CockpitTestWorldFileReader? _worldFileReader;
   final CockpitTestAttemptBundleWriter _bundleWriter =
       const CockpitTestAttemptBundleWriter();
 
@@ -108,7 +108,7 @@ final class CockpitCaseRunner {
     } else {
       try {
         plan = CockpitTestVariableBinder(
-          scenarioFileReader: _scenarioFileReader,
+          worldFileReader: _worldFileReader,
         ).bind(compiled, inputs: inputs);
       } on CockpitTestBindingException catch (error) {
         return _publishPreparationFailure(
@@ -190,7 +190,7 @@ final class CockpitCaseRunner {
       captureAdapter: _captureAdapter,
       recordingAdapter: _recordingAdapter,
       performanceAdapter: _performanceAdapter,
-      mockAdapter: _mockAdapter,
+      worldAdapter: _worldAdapter,
       secretResolver: _secretResolver,
       safetyPolicy: _safetyPolicy,
       lowerer: _lowerer,
@@ -307,6 +307,28 @@ final class CockpitCaseRunner {
     for (final node in plan.allNodes) {
       final operation = node.operation;
       if (operation is CockpitTestActionPlanOperation) {
+        if (operation.action.kind == CockpitTestActionKind.assertWorldHits ||
+            (operation.action.kind == CockpitTestActionKind.waitFor &&
+                operation.action.condition?.kind ==
+                    CockpitTestConditionKind.worldRuleHit)) {
+          if (_worldAdapter == null) {
+            return CockpitTestError(
+              code: CockpitTestErrorCode.unsupportedAction,
+              message:
+                  'World assertion is requested but the target has no world '
+                  'adapter.',
+              stepId: node.stepId,
+            );
+          }
+          final safetyError = await authorizeStep(
+            node,
+            action: operation.action,
+            operationName: operation.action.kind.name,
+            isMutation: false,
+          );
+          if (safetyError != null) return safetyError;
+          continue;
+        }
         final plane = cockpitRequestedPlane(node, target.plane);
         final driver = _preflightDriver(
           plane,
@@ -411,22 +433,22 @@ final class CockpitCaseRunner {
           isMutation: isStart,
         );
         if (safetyError != null) return safetyError;
-      } else if (operation is CockpitTestMockPlanOperation ||
-          operation is CockpitTestClearMockPlanOperation) {
-        if (_mockAdapter == null) {
+      } else if (operation is CockpitTestWorldPlanOperation ||
+          operation is CockpitTestClearWorldPlanOperation) {
+        if (_worldAdapter == null) {
           return CockpitTestError(
             code: CockpitTestErrorCode.unsupportedAction,
             message:
-                'HTTP mocking is requested but the target cannot mock HTTP '
-                'traffic.',
+                'Deterministic world control is requested but the target has '
+                'no world adapter.',
             stepId: node.stepId,
           );
         }
         final safetyError = await authorizeStep(
           node,
-          operationName: operation is CockpitTestMockPlanOperation
-              ? 'mock'
-              : 'clearMock',
+          operationName: operation is CockpitTestWorldPlanOperation
+              ? 'world'
+              : 'clearWorld',
           isMutation: true,
         );
         if (safetyError != null) return safetyError;
@@ -442,6 +464,17 @@ final class CockpitCaseRunner {
     CockpitCapabilities capabilities,
     CockpitCapabilities? systemCapabilities,
   ) {
+    if (condition.kind == CockpitTestConditionKind.worldRuleHit) {
+      return _worldAdapter == null
+          ? CockpitTestError(
+              code: CockpitTestErrorCode.unsupportedAction,
+              message:
+                  'worldRuleHit condition is requested but the target has no '
+                  'world adapter.',
+              stepId: node.stepId,
+            )
+          : null;
+    }
     final driver = _preflightDriver(plane, capabilities, systemCapabilities);
     if (driver == null) {
       return CockpitTestError(

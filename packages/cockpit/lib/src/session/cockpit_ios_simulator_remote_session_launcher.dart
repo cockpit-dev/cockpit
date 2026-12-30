@@ -97,6 +97,7 @@ final class CockpitIosSimulatorRemoteSessionLauncher
             flutterVersion: flutterVersion,
             launchId: options.launchId,
             authTokenDartDefineFile: options.authTokenDartDefineFile,
+            awaitBootstrap: options.awaitBootstrap,
             enableInteractionRecorder:
                 options.launchConfiguration.enableInteractionRecorder,
           ),
@@ -149,6 +150,7 @@ final class CockpitIosSimulatorRemoteSessionLauncher
         expectedSessionId: options.launchId,
         expectedPlatform: options.platform,
         authToken: options.authToken,
+        onBootstrapping: options.onBootstrapping,
       );
       return CockpitRemoteSessionHandle.fromRemoteStatus(
         projectDir: options.projectDir,

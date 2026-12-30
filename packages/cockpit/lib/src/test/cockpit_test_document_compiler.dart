@@ -620,8 +620,8 @@ List<CockpitTestDiagnostic> _validate(
             CockpitTestStopRecordingOperationTemplate() ||
             CockpitTestStartPerformanceOperationTemplate() ||
             CockpitTestStopPerformanceOperationTemplate() ||
-            CockpitTestMockOperationTemplate() ||
-            CockpitTestClearMockOperationTemplate():
+            CockpitTestWorldOperationTemplate() ||
+            CockpitTestClearWorldOperationTemplate():
           if (operation case CockpitTestStartPerformanceOperationTemplate(
             :final name,
           )) {
@@ -992,8 +992,8 @@ int _expandedStepCount(
             CockpitTestStopRecordingOperationTemplate() ||
             CockpitTestStartPerformanceOperationTemplate() ||
             CockpitTestStopPerformanceOperationTemplate() ||
-            CockpitTestMockOperationTemplate() ||
-            CockpitTestClearMockOperationTemplate():
+            CockpitTestWorldOperationTemplate() ||
+            CockpitTestClearWorldOperationTemplate():
           break;
       }
     }

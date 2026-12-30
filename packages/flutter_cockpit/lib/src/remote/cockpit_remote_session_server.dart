@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:cockpit_protocol/cockpit_protocol.dart';
+
 import 'cockpit_remote_session_configuration.dart';
 import 'cockpit_remote_session_endpoint_handler.dart';
 
@@ -18,7 +20,7 @@ final class CockpitRemoteSessionServer {
     required CockpitRemoteRecordingStarter startRecording,
     required CockpitRemoteRecordingStopper stopRecording,
     CockpitRemoteInteractionRecorderProvider? recorderProvider,
-    CockpitRemoteMockControllerProvider? mockControllerProvider,
+    CockpitRemoteWorldControllerProvider? worldControllerProvider,
     CockpitRemotePerformanceStarter? startPerformance,
     CockpitRemotePerformanceStopper? stopPerformance,
     CockpitRemoteArtifactTempFileFactory? artifactTempFileFactory,
@@ -37,7 +39,7 @@ final class CockpitRemoteSessionServer {
          startRecording: startRecording,
          stopRecording: stopRecording,
          recorderProvider: recorderProvider,
-         mockControllerProvider: mockControllerProvider,
+         worldControllerProvider: worldControllerProvider,
          startPerformance: startPerformance,
          stopPerformance: stopPerformance,
          artifactTempFileFactory: artifactTempFileFactory,
@@ -196,6 +198,45 @@ final class CockpitRemoteSessionServer {
         );
         return;
       }
+      // Strictly bypass the 1 MiB JSON cap and application/json Content-Type
+      // requirement on raw binary world asset uploads (PUT /world/assets/<sha256>).
+      if (_isWorldAssetUpload(request.method, request.uri.path)) {
+        if (request.contentLength > cockpitWorldAssetMaximumBytes) {
+          await _bestEffortErrorResponse(
+            request.response,
+            HttpStatus.requestEntityTooLarge,
+            const <String, Object?>{
+              'error': 'assetTooLarge',
+              'message':
+                  'Asset exceeds the $cockpitWorldAssetMaximumBytes byte single-asset limit.',
+            },
+            closeConnection: true,
+          );
+          return;
+        }
+        final response = await _endpointHandler.handle(
+          CockpitRemoteSessionEndpointRequest(
+            method: request.method,
+            uri: request.uri,
+            binaryStream: request,
+            contentType: contentTypeHeader.value,
+            contentLength: request.contentLength >= 0
+                ? request.contentLength
+                : null,
+          ),
+        );
+        if (response.statusCode == HttpStatus.requestEntityTooLarge) {
+          await _writeCloseErrorResponse(
+            request.response,
+            response.statusCode,
+            response.jsonBody ?? const <String, Object?>{},
+          );
+          return;
+        }
+        await _writeResponse(request.response, response);
+        return;
+      }
+
       if (request.contentLength > _maxRequestBytes) {
         throw const _CockpitRequestTooLarge();
       }
@@ -329,8 +370,23 @@ final class CockpitRemoteSessionServer {
     headers.set(HttpHeaders.varyHeader, 'Origin');
   }
 
+  bool _isWorldAssetUpload(String method, String path) {
+    if (method != 'PUT') {
+      return false;
+    }
+    final prefix = _configuration.normalizedRoutePrefix;
+    final routePath = prefix.isEmpty
+        ? path
+        : (path.startsWith('$prefix/') ? path.substring(prefix.length) : null);
+    if (routePath == null || !routePath.startsWith('/world/assets/')) {
+      return false;
+    }
+    final remainder = routePath.substring('/world/assets/'.length);
+    return remainder.isNotEmpty && !remainder.contains('/');
+  }
+
   void _applyCorsPreflightHeaders(HttpHeaders headers) {
-    headers.set('access-control-allow-methods', 'GET, POST, OPTIONS');
+    headers.set('access-control-allow-methods', 'GET, POST, PUT, OPTIONS');
     headers.set(
       'access-control-allow-headers',
       'Authorization, Content-Type, X-Cockpit-Token',

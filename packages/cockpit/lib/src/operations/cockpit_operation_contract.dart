@@ -39,14 +39,16 @@ final class CockpitOperationInputPolicy {
   static const CockpitOperationInputPolicy strict =
       CockpitOperationInputPolicy();
 
-  /// Policy for mock/world scenario mutations where top-level control-plane
-  /// fields stay strictly checked while synthetic traffic payload subtrees may
-  /// legitimately contain keys like `token`, `password`, or `authorization`.
+  /// Policy for deterministic world mutations where top-level control-plane
+  /// fields stay strictly checked while synthetic traffic/environment payload
+  /// subtrees may legitimately contain keys like `token`, `password`, or
+  /// `authorization`.
   static const CockpitOperationInputPolicy syntheticPayload =
       CockpitOperationInputPolicy(
         secretCheckScope: CockpitSecretCheckScope.controlPlaneOnly,
         syntheticPayloadKeys: <String>{
-          'scenario',
+          'world',
+          'environment',
           'http',
           'ws',
           'channel',

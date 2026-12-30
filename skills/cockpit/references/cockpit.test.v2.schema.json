@@ -37,6 +37,19 @@
       "required": ["$template"],
       "additionalProperties": false
     },
+    "idTemplate": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "$ref": "#/$defs/variableReference"
+        },
+        {
+          "$ref": "#/$defs/stringInterpolation"
+        }
+      ]
+    },
     "stringTemplate": {
       "oneOf": [
         {
@@ -685,6 +698,9 @@
         },
         {
           "$ref": "#/$defs/idleCondition"
+        },
+        {
+          "$ref": "#/$defs/worldRuleHitCondition"
         }
       ]
     },
@@ -747,6 +763,22 @@
         }
       },
       "required": ["type"],
+      "additionalProperties": false
+    },
+    "worldRuleHitCondition": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "worldRuleHit"
+        },
+        "ruleId": {
+          "$ref": "#/$defs/idTemplate"
+        },
+        "minHits": {
+          "$ref": "#/$defs/positiveIntegerTemplate"
+        }
+      },
+      "required": ["type", "ruleId"],
       "additionalProperties": false
     },
     "positiveNumberTemplate": {
@@ -1185,6 +1217,9 @@
         },
         {
           "$ref": "#/$defs/assertScreenshotAction"
+        },
+        {
+          "$ref": "#/$defs/assertWorldHitsAction"
         },
         {
           "$ref": "#/$defs/travelAction"
@@ -2111,6 +2146,39 @@
       "required": ["type", "action"],
       "additionalProperties": false
     },
+    "assertWorldHitsAction": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "assertWorldHits"
+        },
+        "ruleId": {
+          "$ref": "#/$defs/idTemplate"
+        },
+        "minHits": {
+          "$ref": "#/$defs/nonNegativeIntegerTemplate"
+        },
+        "maxHits": {
+          "$ref": "#/$defs/nonNegativeIntegerTemplate"
+        },
+        "assertNoUnmatched": {
+          "$ref": "#/$defs/booleanTemplate"
+        }
+      },
+      "patternProperties": {
+        "^x-[A-Za-z0-9][A-Za-z0-9._-]*$": true
+      },
+      "required": ["type"],
+      "anyOf": [
+        { "required": ["ruleId"] },
+        { "required": ["assertNoUnmatched"] }
+      ],
+      "dependentRequired": {
+        "minHits": ["ruleId"],
+        "maxHits": ["ruleId"]
+      },
+      "additionalProperties": false
+    },
     "step": {
       "type": "object",
       "properties": {
@@ -2161,11 +2229,11 @@
         "call": {
           "$ref": "#/$defs/callOperation"
         },
-        "mock": {
-          "$ref": "#/$defs/mockOperation"
+        "world": {
+          "$ref": "#/$defs/worldOperation"
         },
-        "clearMock": {
-          "$ref": "#/$defs/clearMockOperation"
+        "clearWorld": {
+          "$ref": "#/$defs/clearWorldOperation"
         }
       },
       "patternProperties": {
@@ -2201,10 +2269,10 @@
           "required": ["call"]
         },
         {
-          "required": ["mock"]
+          "required": ["world"]
         },
         {
-          "required": ["clearMock"]
+          "required": ["clearWorld"]
         }
       ],
       "additionalProperties": false
@@ -2269,22 +2337,54 @@
       },
       "additionalProperties": false
     },
-    "mockOperation": {
+    "worldOperation": {
       "type": "object",
       "properties": {
         "file": {
-          "$ref": "#/$defs/nonEmptyString"
+          "$ref": "#/$defs/stringTemplate"
         },
-        "scenario": {
-          "type": "string",
-          "pattern": "^[^\\s\\u0000-\\u001f\\u007f]{1,64}$"
+        "schemaVersion": {
+          "const": "cockpit.world/v1"
+        },
+        "world": {
+          "$ref": "#/$defs/worldName"
+        },
+        "unmatchedPolicy": {
+          "enum": ["passthrough", "abort", "fail"]
+        },
+        "environment": {
+          "$ref": "#/$defs/worldEnvironment"
         },
         "http": {
           "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/worldHttpRule"
+          }
+        },
+        "ws": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/worldWsRule"
+          }
+        },
+        "channel": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/worldChannelRule"
+          }
+        },
+        "fixtures": {
+          "type": "array",
           "maxItems": 64,
           "items": {
-            "$ref": "#/$defs/mockHttpRule"
+            "$ref": "#/$defs/worldFixture"
           }
+        },
+        "extensions": {
+          "type": "object"
         }
       },
       "oneOf": [
@@ -2292,107 +2392,504 @@
           "required": ["file"],
           "not": {
             "anyOf": [
-              { "required": ["scenario"] },
-              { "required": ["http"] }
+              { "required": ["schemaVersion"] },
+              { "required": ["world"] },
+              { "required": ["unmatchedPolicy"] },
+              { "required": ["environment"] },
+              { "required": ["http"] },
+              { "required": ["ws"] },
+              { "required": ["channel"] },
+              { "required": ["fixtures"] },
+              { "required": ["extensions"] }
             ]
           }
         },
         {
-          "required": ["scenario"],
+          "required": ["world"],
           "not": { "required": ["file"] }
         }
       ],
       "additionalProperties": false
     },
-    "clearMockOperation": {
+    "clearWorldOperation": {
       "type": "object",
       "additionalProperties": false
     },
-    "mockHttpRule": {
+    "worldName": {
+      "type": "string",
+      "pattern": "^[^\\s\\u0000-\\u001f\\u007f]{1,64}$"
+    },
+    "worldPathPattern": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^/(?:\\*\\*?|[^*\\s?\\\\#\\u0000-\\u001f\\u007f])*$",
+      "not": { "pattern": "\\*\\*\\*" }
+    },
+    "worldHttpMethod": {
+      "type": "string",
+      "pattern": "^[A-Za-z!#$%&'*+.^_`|~-]{1,32}$"
+    },
+    "worldHost": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$",
+          "not": { "pattern": "^[^:]{254,}(?::|$)" },
+          "if": { "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+(?::|$)" },
+          "then": {
+            "pattern": "^(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}(?::|$)"
+          }
+        },
+        {
+          "pattern": "^\\[(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,7}:|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:(?:(?::[0-9A-Fa-f]{1,4}){1,6})|:(?:(?::[0-9A-Fa-f]{1,4}){1,7}|:)|(?:[0-9A-Fa-f]{1,4}:){6}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|::(?:[Ff]{4}(?::0{1,4})?:)?(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|(?:[0-9A-Fa-f]{1,4}:){1,4}:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})\\](?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+        }
+      ]
+    },
+    "worldHeaderName": {
+      "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+    },
+    "worldResponseHeaderName": {
+      "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+      "not": {
+        "pattern": "^(?:[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Ll][Ee][Nn][Gg][Tt][Hh]|[Tt][Rr][Aa][Nn][Ss][Ff][Ee][Rr]-[Ee][Nn][Cc][Oo][Dd][Ii][Nn][Gg]|[Hh][Oo][Ss][Tt]|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Oo][Nn]|[Uu][Pp][Gg][Rr][Aa][Dd][Ee])$"
+      }
+    },
+    "worldHeaderValue": {
+      "type": "string",
+      "maxLength": 8192,
+      "pattern": "^[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f\\r\\n]*$"
+    },
+    "worldRelativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^(?!/)(?![A-Za-z]:)(?!.*\\\\)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//).*\\S.*$"
+    },
+    "worldSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "worldJsonPath": {
+      "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[(?:0|[1-9][0-9]*)\\])+$"
+    },
+    "worldDelayMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 60000
+    },
+    "worldBase64": {
+      "type": "string",
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+    },
+    "worldHttpBodyMatch": {
       "type": "object",
       "properties": {
-        "id": {
-          "$ref": "#/$defs/id"
+        "jsonSubset": {
+          "anyOf": [
+            { "type": "object" },
+            { "type": "array" }
+          ]
         },
-        "path": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 2048
-        },
-        "method": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32
-        },
-        "host": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 255
-        },
-        "query": {
+        "contains": { "type": "string", "minLength": 1, "maxLength": 131072 },
+        "formSubset": {
           "type": "object",
-          "additionalProperties": {
+          "minProperties": 1,
+          "propertyNames": { "minLength": 1, "maxLength": 256, "pattern": "\\S" },
+          "additionalProperties": { "type": "string", "maxLength": 4096 }
+        }
+      },
+      "oneOf": [
+        { "required": ["jsonSubset"] },
+        { "required": ["contains"] },
+        { "required": ["formSubset"] }
+      ],
+      "additionalProperties": false
+    },
+    "worldHttpPatch": {
+      "type": "object",
+      "properties": {
+        "set": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/worldJsonPath" }
+        },
+        "remove": {
+          "type": "array",
+          "items": {
             "type": "string",
-            "maxLength": 4096
+            "maxLength": 512,
+            "pattern": "^\\$(?:\\.[A-Za-z_][A-Za-z0-9_-]*|\\[(?:0|[1-9][0-9]*)\\])+$"
           }
         },
-        "status": {
-          "type": "integer",
-          "minimum": 200,
-          "maximum": 599
+        "strict": { "type": "boolean" }
+      },
+      "anyOf": [
+        { "required": ["set"], "properties": { "set": { "minProperties": 1 } } },
+        { "required": ["remove"], "properties": { "remove": { "minItems": 1 } } }
+      ],
+      "additionalProperties": false
+    },
+    "worldSseEvent": {
+      "type": "object",
+      "properties": {
+        "delayMs": { "$ref": "#/$defs/worldDelayMs" },
+        "event": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^(?=.*\\S)[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f\\r\\n]+$"
         },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^(?=.*\\S)[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f\\r\\n]+$"
+        },
+        "data": { "type": "string", "maxLength": 131072 }
+      },
+      "required": ["data"],
+      "additionalProperties": false
+    },
+    "worldHttpRule": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "path": { "$ref": "#/$defs/worldPathPattern" },
+        "method": { "anyOf": [{ "$ref": "#/$defs/worldHttpMethod" }, { "type": "null" }] },
+        "host": { "anyOf": [{ "$ref": "#/$defs/worldHost" }, { "type": "null" }] },
+        "query": {
+          "anyOf": [
+            {
+              "type": "object",
+              "propertyNames": { "minLength": 1, "maxLength": 256, "pattern": "\\S" },
+              "additionalProperties": { "type": "string", "maxLength": 4096 }
+            },
+            { "type": "null" }
+          ]
+        },
+        "matchHeaders": {
+          "anyOf": [
+            {
+              "type": "object",
+              "propertyNames": { "$ref": "#/$defs/worldHeaderName" },
+              "additionalProperties": { "$ref": "#/$defs/worldHeaderValue" }
+            },
+            { "type": "null" }
+          ]
+        },
+        "matchBody": { "anyOf": [{ "$ref": "#/$defs/worldHttpBodyMatch" }, { "type": "null" }] },
+        "mode": { "enum": ["respond", "patch", "sse", "abort"] },
+        "status": { "type": "integer", "minimum": 200, "maximum": 599 },
         "headers": {
           "type": "object",
-          "propertyNames": {
-            "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
-          },
+          "propertyNames": { "$ref": "#/$defs/worldResponseHeaderName" },
           "additionalProperties": {
-            "type": "string",
-            "maxLength": 8192,
-            "pattern": "^[^\\r\\n]*$"
+            "oneOf": [
+              { "$ref": "#/$defs/worldHeaderValue" },
+              { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/worldHeaderValue" } }
+            ]
           }
         },
-        "body": {},
-        "delayMs": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 60000
+        "body": { "type": "string", "maxLength": 131072 },
+        "json": { "not": { "type": "null" } },
+        "bodyFile": { "$ref": "#/$defs/worldRelativePath" },
+        "assetSha256": { "$ref": "#/$defs/worldSha256" },
+        "patch": { "$ref": "#/$defs/worldHttpPatch" },
+        "events": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": { "$ref": "#/$defs/worldSseEvent" }
         },
+        "delayMs": { "$ref": "#/$defs/worldDelayMs" },
         "times": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "abort": {
-          "type": "boolean"
+          "anyOf": [
+            { "type": "integer", "minimum": 1 },
+            { "type": "null" }
+          ]
         }
       },
       "required": ["id", "path"],
       "allOf": [
+        { "not": { "required": ["body", "json"] } },
         {
-          "if": {
-            "properties": { "abort": { "const": true } },
-            "required": ["abort"]
-          },
+          "not": {
+            "allOf": [
+              { "required": ["body"] },
+              { "anyOf": [{ "required": ["bodyFile"] }, { "required": ["assetSha256"] }] }
+            ]
+          }
+        },
+        {
+          "not": {
+            "allOf": [
+              { "required": ["json"] },
+              { "anyOf": [{ "required": ["bodyFile"] }, { "required": ["assetSha256"] }] }
+            ]
+          }
+        },
+        {
+          "if": { "properties": { "mode": { "const": "abort" } }, "required": ["mode"] },
           "then": {
             "not": {
               "anyOf": [
                 { "required": ["status"] },
                 { "required": ["headers"] },
-                { "required": ["body"] }
+                { "required": ["body"] },
+                { "required": ["json"] },
+                { "required": ["bodyFile"] },
+                { "required": ["assetSha256"] },
+                { "required": ["patch"] },
+                { "required": ["events"] }
+              ]
+            }
+          }
+        },
+        {
+          "if": { "properties": { "mode": { "const": "patch" } }, "required": ["mode"] },
+          "then": {
+            "required": ["patch"],
+            "not": {
+              "anyOf": [
+                { "required": ["status"] },
+                { "required": ["headers"] },
+                { "required": ["body"] },
+                { "required": ["json"] },
+                { "required": ["bodyFile"] },
+                { "required": ["assetSha256"] },
+                { "required": ["events"] }
+              ]
+            }
+          }
+        },
+        {
+          "if": { "properties": { "mode": { "const": "sse" } }, "required": ["mode"] },
+          "then": {
+            "required": ["events"],
+            "not": {
+              "anyOf": [
+                { "required": ["body"] },
+                { "required": ["json"] },
+                { "required": ["bodyFile"] },
+                { "required": ["assetSha256"] },
+                { "required": ["patch"] },
+                { "properties": { "status": { "enum": [204, 304] } }, "required": ["status"] }
               ]
             }
           }
         },
         {
           "if": {
-            "properties": { "status": { "enum": [204, 304] } },
-            "required": ["status"]
+            "not": { "properties": { "mode": { "enum": ["abort", "patch", "sse"] } }, "required": ["mode"] }
           },
           "then": {
-            "properties": { "body": { "type": "null" } }
+            "not": { "anyOf": [{ "required": ["patch"] }, { "required": ["events"] }] }
+          }
+        },
+        {
+          "if": { "properties": { "status": { "enum": [204, 304] } }, "required": ["status"] },
+          "then": {
+            "not": {
+              "anyOf": [
+                { "required": ["body"] },
+                { "required": ["json"] },
+                { "required": ["bodyFile"] },
+                { "required": ["assetSha256"] }
+              ]
+            }
           }
         }
       ],
+      "additionalProperties": false
+    },
+    "worldWsFrame": {
+      "type": "object",
+      "properties": {
+        "delayMs": { "$ref": "#/$defs/worldDelayMs" },
+        "text": { "type": "string", "maxLength": 131072 },
+        "bytesBase64": { "$ref": "#/$defs/worldBase64" }
+      },
+      "oneOf": [
+        { "required": ["text"], "not": { "required": ["bytesBase64"] } },
+        { "required": ["bytesBase64"], "not": { "required": ["text"] } }
+      ],
+      "additionalProperties": false
+    },
+    "worldWsRule": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "host": { "anyOf": [{ "$ref": "#/$defs/worldHost" }, { "type": "null" }] },
+        "path": { "$ref": "#/$defs/worldPathPattern" },
+        "mode": { "enum": ["silent", "script", "abort"] },
+        "frames": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": { "$ref": "#/$defs/worldWsFrame" }
+        }
+      },
+      "required": ["id", "path"],
+      "allOf": [
+        {
+          "if": { "properties": { "mode": { "const": "script" } }, "required": ["mode"] },
+          "then": { "required": ["frames"] },
+          "else": { "not": { "required": ["frames"] } }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "worldChannelError": {
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S" },
+        "message": { "type": "string", "maxLength": 4096 },
+        "details": { "not": { "type": "null" } }
+      },
+      "required": ["code"],
+      "additionalProperties": false
+    },
+    "worldChannelEvent": {
+      "type": "object",
+      "properties": {
+        "delayMs": { "$ref": "#/$defs/worldDelayMs" },
+        "value": {},
+        "error": { "$ref": "#/$defs/worldChannelError" }
+      },
+      "oneOf": [
+        { "required": ["value"], "not": { "required": ["error"] } },
+        { "required": ["error"], "not": { "required": ["value"] } }
+      ],
+      "additionalProperties": false
+    },
+    "worldChannelRule": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\s\\u0000-\\u001f\\u007f]+$",
+          "not": {
+            "anyOf": [
+              { "pattern": "^dev\\.cockpit\\." },
+              {
+                "enum": [
+                  "flutter/textinput",
+                  "flutter/keyevent",
+                  "flutter/accessibility",
+                  "flutter/lifecycle",
+                  "flutter/navigation",
+                  "flutter/platform_views"
+                ]
+              }
+            ]
+          }
+        },
+        "codec": { "enum": ["standard", "json", "string"] },
+        "kind": { "enum": ["method", "eventStream"] },
+        "method": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?=.*\\S)[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f\\r\\n]+$"
+        },
+        "argsMatch": {},
+        "result": {},
+        "error": { "$ref": "#/$defs/worldChannelError" },
+        "events": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": { "$ref": "#/$defs/worldChannelEvent" }
+        }
+      },
+      "required": ["id", "name"],
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "eventStream" } }, "required": ["kind"] },
+          "then": {
+            "required": ["events"],
+            "not": {
+              "anyOf": [
+                { "required": ["method"] },
+                { "required": ["argsMatch"] },
+                { "required": ["result"] },
+                { "required": ["error"] }
+              ]
+            }
+          },
+          "else": {
+            "required": ["method"],
+            "not": {
+              "anyOf": [
+                { "required": ["events"] },
+                { "required": ["result", "error"] }
+              ]
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "worldEnvironmentViewport": {
+      "type": "object",
+      "properties": {
+        "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 16384 },
+        "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 16384 },
+        "devicePixelRatio": { "type": "number", "minimum": 0.5, "maximum": 8.0 }
+      },
+      "required": ["width", "height"],
+      "additionalProperties": false
+    },
+    "worldEnvironmentSafeArea": {
+      "type": "object",
+      "properties": {
+        "top": { "type": "number", "minimum": 0, "maximum": 1000 },
+        "bottom": { "type": "number", "minimum": 0, "maximum": 1000 },
+        "left": { "type": "number", "minimum": 0, "maximum": 1000 },
+        "right": { "type": "number", "minimum": 0, "maximum": 1000 }
+      },
+      "additionalProperties": false
+    },
+    "worldEnvironment": {
+      "type": "object",
+      "properties": {
+        "viewport": { "$ref": "#/$defs/worldEnvironmentViewport" },
+        "platform": { "enum": ["android", "fuchsia", "iOS", "linux", "macOS", "windows"] },
+        "brightness": { "enum": ["light", "dark"] },
+        "locale": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[A-Za-z]{2,3}(?:[_-][A-Za-z]{4})?(?:[_-](?:[A-Za-z]{2}|[0-9]{3}))?$"
+        },
+        "textScale": { "type": "number", "minimum": 0.5, "maximum": 4.0 },
+        "safeArea": { "$ref": "#/$defs/worldEnvironmentSafeArea" },
+        "disableAnimations": { "type": "boolean" },
+        "boldText": { "type": "boolean" },
+        "highContrast": { "type": "boolean" },
+        "accessibleNavigation": { "type": "boolean" },
+        "alwaysUse24HourFormat": { "type": "boolean" },
+        "deterministicCursor": { "type": "boolean" },
+        "freezeAnimationsOnCapture": { "type": "boolean" },
+        "clock": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "worldFixture": {
+      "type": "object",
+      "properties": {
+        "name": { "$ref": "#/$defs/id" },
+        "arguments": { "type": "object" }
+      },
+      "required": ["name"],
       "additionalProperties": false
     },
     "ifOperation": {

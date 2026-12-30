@@ -1720,7 +1720,7 @@ void main() {
     );
   });
 
-  test('remote session client applies and clears mock scenarios', () async {
+  test('remote session client applies and clears worlds', () async {
     final seen = <(String, Object?)>[];
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() async => server.close(force: true));
@@ -1733,14 +1733,15 @@ void main() {
       request.response.headers.contentType = ContentType.json;
       request.response.write(
         jsonEncode(switch (request.uri.path) {
-          '/mock/apply' => const <String, Object?>{
+          '/world/apply' => const <String, Object?>{
             'changed': true,
-            'scenario': 'relay-degraded',
-            'http': <Object?>[
-              <String, Object?>{'id': 'health', 'hits': 0},
+            'active': true,
+            'world': 'relay-degraded',
+            'rules': <Object?>[
+              <String, Object?>{'id': 'health', 'transport': 'http', 'hits': 0},
             ],
           },
-          _ => const <String, Object?>{'changed': true, 'http': <Object?>[]},
+          _ => const <String, Object?>{'changed': true, 'active': false},
         }),
       );
       await request.response.close();
@@ -1750,9 +1751,10 @@ void main() {
       baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
     );
 
-    final applied = await client.applyMock(
-      CockpitMockScenario.fromJson(const <String, Object?>{
-        'scenario': 'relay-degraded',
+    final applied = await client.applyWorld(
+      CockpitWorld.fromJson(const <String, Object?>{
+        'schemaVersion': cockpitWorldSchemaVersion,
+        'world': 'relay-degraded',
         'http': <Object?>[
           <String, Object?>{
             'id': 'health',
@@ -1764,24 +1766,26 @@ void main() {
     );
     expect(
       applied,
-      const CockpitMockResult(
+      const CockpitWorldResult(
         changed: true,
-        state: CockpitMockState(
-          scenario: 'relay-degraded',
-          http: <CockpitMockRuleState>[
-            CockpitMockRuleState(id: 'health', hits: 0),
+        state: CockpitWorldState(
+          active: true,
+          world: 'relay-degraded',
+          rules: <CockpitWorldRuleState>[
+            CockpitWorldRuleState(id: 'health', transport: 'http', hits: 0),
           ],
         ),
       ),
     );
-    expect((await client.clearMock()).changed, isTrue);
+    expect((await client.clearWorld()).changed, isTrue);
     expect(seen.map((entry) => entry.$1), <String>[
-      'POST /mock/apply',
-      'POST /mock/clear',
+      'POST /world/apply',
+      'POST /world/clear',
     ]);
     expect(seen.map((entry) => entry.$2), <Object?>[
       const <String, Object?>{
-        'scenario': 'relay-degraded',
+        'schemaVersion': cockpitWorldSchemaVersion,
+        'world': 'relay-degraded',
         'http': <Object?>[
           <String, Object?>{
             'id': 'health',
@@ -1803,10 +1807,7 @@ void main() {
       seen.add('${request.method} ${request.uri}');
       request.response.headers.contentType = ContentType.json;
       request.response.write(
-        jsonEncode(const <String, Object?>{
-          'changed': true,
-          'http': <Object?>[],
-        }),
+        jsonEncode(const <String, Object?>{'changed': true, 'active': false}),
       );
       await request.response.close();
     });
@@ -1814,54 +1815,57 @@ void main() {
     final client = CockpitRemoteSessionClient(
       baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
     );
-    const scenario = CockpitMockScenario(name: 'relay-degraded');
+    final world = CockpitWorld(world: 'relay-degraded');
 
-    await client.applyMock(scenario, persist: false);
-    await client.clearMock(persist: false);
+    await client.applyWorld(world, persist: false);
+    await client.clearWorld(persist: false);
 
     expect(seen, <String>[
-      'POST /mock/apply?persist=false',
-      'POST /mock/clear?persist=false',
+      'POST /world/apply?persist=false',
+      'POST /world/clear?persist=false',
     ]);
   });
 
-  test('remote session client reports a session that cannot mock', () async {
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() async => server.close(force: true));
-    server.listen((request) async {
-      request.response.headers.contentType = ContentType.json;
-      request.response.statusCode = HttpStatus.notImplemented;
-      request.response.write(
-        jsonEncode(const <String, Object?>{
-          'error': 'mockUnavailable',
-          'message': 'This session cannot mock network traffic.',
-        }),
+  test(
+    'remote session client reports a session that cannot apply worlds',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+      server.listen((request) async {
+        request.response.headers.contentType = ContentType.json;
+        request.response.statusCode = HttpStatus.notImplemented;
+        request.response.write(
+          jsonEncode(const <String, Object?>{
+            'error': 'worldUnavailable',
+            'message': 'This session cannot apply worlds.',
+          }),
+        );
+        await request.response.close();
+      });
+
+      final client = CockpitRemoteSessionClient(
+        baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
       );
-      await request.response.close();
-    });
 
-    final client = CockpitRemoteSessionClient(
-      baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
-    );
-
-    await expectLater(
-      client.clearMock(),
-      throwsA(
-        isA<CockpitApplicationServiceException>()
-            .having((error) => error.code, 'code', 'mockUnavailable')
-            .having(
-              (error) => error.message,
-              'message',
-              'This session cannot mock network traffic.',
-            )
-            .having(
-              (error) => error.details['statusCode'],
-              'statusCode',
-              HttpStatus.notImplemented,
-            ),
-      ),
-    );
-  });
+      await expectLater(
+        client.clearWorld(),
+        throwsA(
+          isA<CockpitApplicationServiceException>()
+              .having((error) => error.code, 'code', 'worldUnavailable')
+              .having(
+                (error) => error.message,
+                'message',
+                'This session cannot apply worlds.',
+              )
+              .having(
+                (error) => error.details['statusCode'],
+                'statusCode',
+                HttpStatus.notImplemented,
+              ),
+        ),
+      );
+    },
+  );
 
   test(
     'remote session client keeps remote error details and raw bodies',
@@ -2044,9 +2048,9 @@ void main() {
         request.response.headers.contentType = ContentType.json;
         request.response.write(
           jsonEncode(
-            const CockpitMockResult(
+            const CockpitWorldResult(
               changed: true,
-              state: CockpitMockState.inactive,
+              state: CockpitWorldState.inactive,
             ).toJson(),
           ),
         );
@@ -2056,19 +2060,19 @@ void main() {
       final client = CockpitRemoteSessionClient(
         baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
       );
-      await client.applyMock(
-        CockpitMockScenario.fromJson(const <String, Object?>{
-          'scenario': '日本語-scenario',
-          'http': <Object?>[],
+      await client.applyWorld(
+        CockpitWorld.fromJson(const <String, Object?>{
+          'schemaVersion': cockpitWorldSchemaVersion,
+          'world': '日本語-world',
         }),
       );
-      await client.clearMock();
+      await client.clearWorld();
 
       expect(captured, hasLength(2));
-      expect(captured[0].path, '/mock/apply');
+      expect(captured[0].path, '/world/apply');
       expect(captured[0].contentType, 'application/json; charset=utf-8');
       expect(captured[0].contentLength, utf8.encode(captured[0].body).length);
-      expect(captured[1].path, '/mock/clear');
+      expect(captured[1].path, '/world/clear');
       expect(captured[1].contentType, 'application/json; charset=utf-8');
     },
   );

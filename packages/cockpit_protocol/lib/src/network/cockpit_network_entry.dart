@@ -1,6 +1,6 @@
 import 'package:collection/collection.dart';
 
-import '../mock/cockpit_mock_marker.dart';
+import '../world/cockpit_world_state.dart';
 import 'cockpit_web_socket_activity.dart';
 
 enum CockpitNetworkProtocol { http, webSocket }
@@ -39,7 +39,8 @@ final class CockpitNetworkEntry {
     this.responseBodyTruncated = false,
     this.webSocket,
     this.error,
-    this.mock,
+    this.world,
+    this.unmatchedHints = const <CockpitWorldUnmatchedHint>[],
   });
 
   final String requestId;
@@ -62,8 +63,11 @@ final class CockpitNetworkEntry {
   final CockpitWebSocketActivity? webSocket;
   final String? error;
 
-  /// Set when a mock scenario answered the request instead of the network.
-  final CockpitMockMarker? mock;
+  /// Set when a `CockpitWorld` rule answered the request instead of the network.
+  final CockpitWorldMarker? world;
+
+  /// Near-miss diagnostics explaining why active world rules did not match.
+  final List<CockpitWorldUnmatchedHint> unmatchedHints;
 
   bool get isFailure =>
       state == CockpitNetworkState.failed ||
@@ -84,6 +88,8 @@ final class CockpitNetworkEntry {
 
   static const MapEquality<String, String> _mapEquality =
       MapEquality<String, String>();
+  static const ListEquality<CockpitWorldUnmatchedHint> _hintEquality =
+      ListEquality<CockpitWorldUnmatchedHint>();
 
   /// Encodes this CockpitNetworkEntry as a JSON object.
   Map<String, Object?> toJson() => <String, Object?>{
@@ -106,7 +112,11 @@ final class CockpitNetworkEntry {
     'responseBodyTruncated': responseBodyTruncated,
     if (webSocket != null) 'webSocket': webSocket!.toJson(),
     if (error != null) 'error': error,
-    if (mock != null) 'mock': mock!.toJson(),
+    if (world != null) 'world': world!.toJson(),
+    if (unmatchedHints.isNotEmpty)
+      'unmatchedHints': unmatchedHints
+          .map((hint) => hint.toJson())
+          .toList(growable: false),
   };
 
   /// Decodes a CockpitNetworkEntry from a JSON object.
@@ -149,11 +159,21 @@ final class CockpitNetworkEntry {
               ),
             ),
       error: json['error'] as String?,
-      mock: json['mock'] == null
+      world: json['world'] == null
           ? null
-          : CockpitMockMarker.fromJson(
-              Map<String, Object?>.from(json['mock']! as Map<Object?, Object?>),
+          : CockpitWorldMarker.fromJson(
+              Map<String, Object?>.from(
+                json['world']! as Map<Object?, Object?>,
+              ),
             ),
+      unmatchedHints:
+          (json['unmatchedHints'] as List<Object?>? ?? const <Object?>[])
+              .map(
+                (hint) => CockpitWorldUnmatchedHint.fromJson(
+                  Map<String, Object?>.from(hint! as Map<Object?, Object?>),
+                ),
+              )
+              .toList(growable: false),
     );
   }
 
@@ -180,11 +200,12 @@ final class CockpitNetworkEntry {
             other.responseBodyTruncated == responseBodyTruncated &&
             other.webSocket == webSocket &&
             other.error == error &&
-            other.mock == mock;
+            other.world == world &&
+            _hintEquality.equals(other.unmatchedHints, unmatchedHints);
   }
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll(<Object?>[
     requestId,
     method,
     uri,
@@ -204,6 +225,7 @@ final class CockpitNetworkEntry {
     responseBodyTruncated,
     webSocket,
     error,
-    mock,
-  );
+    world,
+    _hintEquality.hash(unmatchedHints),
+  ]);
 }

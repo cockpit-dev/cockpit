@@ -147,12 +147,13 @@ final class CockpitReadNetworkBodyService {
             'WebSocket frame metadata and text previews are included in the network entry.',
       );
     }
-    if (matches.single.mock != null) {
+    if (matches.single.world != null) {
       throw const CockpitApplicationServiceException(
         code: 'networkBodyUnavailable',
         message:
-            'A mocked request never crosses a socket, so no complete body was '
-            'recorded for it. Its entry names the mock rule that answered it.',
+            'A request answered by a world rule never crosses a socket, so no '
+            'complete body was recorded for it. Its entry names the world rule '
+            'that answered it.',
       );
     }
     final CockpitVmNetworkBodies bodies;

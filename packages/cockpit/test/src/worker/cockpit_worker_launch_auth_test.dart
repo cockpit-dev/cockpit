@@ -13,7 +13,7 @@ import 'package:cockpit/src/foundation/cockpit_permissions.dart';
 import 'package:cockpit/src/targets/cockpit_target_handle.dart';
 import 'package:cockpit/src/test/cockpit_test_safety_policy.dart';
 import 'package:cockpit/src/worker/cockpit_json_rpc_peer.dart';
-import 'package:cockpit/src/worker/cockpit_mock_declaration_store.dart';
+import 'package:cockpit/src/worker/cockpit_world_declaration_store.dart';
 import 'package:cockpit/src/worker/cockpit_worker_application_support.dart';
 import 'package:cockpit/src/worker/cockpit_worker_artifact_retainer.dart';
 import 'package:cockpit/src/worker/cockpit_worker_development_session_runtime.dart';
@@ -86,66 +86,75 @@ void main() {
     expect(harness.capturedLaunch!.authToken, 'wire-dev-auth-token');
   });
 
-  test('a development launch hands the application the scenario declared for '
-      'its target', () async {
-    // The defines each launch gave `flutter run` through its dart define
-    // file, null when it gave none.
-    final defineFiles = <Map<String, Object?>?>[];
-    final harness = await _Harness.create(
-      machineClientStarter:
-          ({
-            required projectDir,
-            required target,
-            required deviceId,
-            flavor,
-            flutterCommand,
-            extraArgs = const <String>[],
-            environment,
-          }) async {
-            final argument = extraArgs.singleWhere(
-              (argument) => argument.startsWith('--dart-define-from-file='),
-              orElse: () => '',
-            );
-            defineFiles.add(
-              argument.isEmpty
-                  ? null
-                  : (jsonDecode(
-                              await File(
-                                argument.substring(
-                                  '--dart-define-from-file='.length,
-                                ),
-                              ).readAsString(),
-                            )
-                            as Map<Object?, Object?>)
-                        .cast<String, Object?>(),
-            );
-            return _exitingMachineClient();
-          },
-    );
-    addTearDown(harness.dispose);
-    const scenario = CockpitMockScenario(name: 'relay-degraded');
-    Future<void> launch() => expectLater(
-      harness.execute('session.development.launch', const <String, Object?>{}),
-      throwsA(
-        isA<CockpitApplicationServiceException>().having(
-          (error) => error.code,
-          'code',
-          'flutterLaunchFailed',
+  test(
+    'development and automation launches honor declared world via awaitBootstrap',
+    () async {
+      final awaitBootstrapFlags = <bool>[];
+      final defineFiles = <Map<String, Object?>?>[];
+      final harness = await _Harness.create(
+        machineClientStarter:
+            ({
+              required projectDir,
+              required target,
+              required deviceId,
+              flavor,
+              flutterCommand,
+              extraArgs = const <String>[],
+              environment,
+            }) async {
+              awaitBootstrapFlags.add(
+                extraArgs.contains(
+                  '--dart-define=$cockpitWorldAwaitBootstrapDartDefineName=true',
+                ),
+              );
+              final argument = extraArgs.singleWhere(
+                (argument) => argument.startsWith('--dart-define-from-file='),
+                orElse: () => '',
+              );
+              defineFiles.add(
+                argument.isEmpty
+                    ? null
+                    : (jsonDecode(
+                                await File(
+                                  argument.substring(
+                                    '--dart-define-from-file='.length,
+                                  ),
+                                ).readAsString(),
+                              )
+                              as Map<Object?, Object?>)
+                          .cast<String, Object?>(),
+              );
+              return _exitingMachineClient();
+            },
+      );
+      addTearDown(harness.dispose);
+      final world = CockpitWorld(world: 'relay-degraded');
+      Future<void> devLaunch() => expectLater(
+        harness.execute(
+          'session.development.launch',
+          const <String, Object?>{},
         ),
-      ),
-    );
+        throwsA(
+          isA<CockpitApplicationServiceException>().having(
+            (error) => error.code,
+            'code',
+            'flutterLaunchFailed',
+          ),
+        ),
+      );
 
-    await launch();
-    await harness.declare(scenario);
-    await launch();
+      await devLaunch();
+      await harness.declare(world);
+      await devLaunch();
+      await harness.execute('target.launch', const <String, Object?>{
+        'mode': 'automation',
+      });
 
-    expect(defineFiles, <Object?>[
-      null,
-      <String, Object?>{
-        cockpitMockScenarioDartDefineName: scenario.toJsonText(),
-      },
-    ]);
-  });
+      expect(awaitBootstrapFlags, <bool>[false, true]);
+      expect(defineFiles, <Object?>[null, null]);
+      expect(harness.capturedLaunch!.world, world);
+    },
+  );
 }
 
 Future<void> _executeLaunch(String kind, Map<String, Object?> auth) async {
@@ -164,7 +173,7 @@ final class _Harness {
     this.operations,
     this.targetId,
     this.deviceResourceId,
-    this._mockDeclarations,
+    this._worldDeclarations,
     this._captureLaunch,
   );
 
@@ -176,20 +185,19 @@ final class _Harness {
   final CockpitWorkerLifecycleOperations operations;
   final String targetId;
   final String deviceResourceId;
-  final CockpitMockDeclarationStore _mockDeclarations;
+  final CockpitWorldDeclarationStore _worldDeclarations;
   final CockpitLaunchTargetRequest? Function() _captureLaunch;
 
   CockpitLaunchTargetRequest? get capturedLaunch => _captureLaunch();
 
-  /// Declares [scenario] as what the next launch of the target starts with.
-  Future<void> declare(CockpitMockScenario scenario) async {
+  Future<void> declare(CockpitWorld world) async {
     final target = await _registry.requireTarget(
       workspaceId: 'workspace-1',
       targetId: targetId,
     );
-    await _mockDeclarations.declare(
-      cockpitMockDeclarationKey(target.registration),
-      scenario,
+    await _worldDeclarations.declare(
+      cockpitWorldDeclarationKey(target.registration),
+      world,
     );
   }
 
@@ -232,7 +240,7 @@ final class _Harness {
       permissionHardener: const _NoopPermissionHardener(),
     );
     CockpitLaunchTargetRequest? capturedLaunch;
-    final mockDeclarations = CockpitMockDeclarationStore.memory();
+    final worldDeclarations = CockpitWorldDeclarationStore.memory();
     final now = DateTime.now().toUtc();
     final operations = CockpitWorkerLifecycleOperations(
       workspaceId: 'workspace-1',
@@ -269,7 +277,7 @@ final class _Harness {
         },
       ),
       sensitiveValueRegistrar: (_) {},
-      mockDeclarations: mockDeclarations,
+      worldDeclarations: worldDeclarations,
     );
     return _Harness._(
       root,
@@ -280,7 +288,7 @@ final class _Harness {
       operations,
       targetId,
       deviceResourceId,
-      mockDeclarations,
+      worldDeclarations,
       () => capturedLaunch,
     );
   }

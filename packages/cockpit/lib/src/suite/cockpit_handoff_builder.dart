@@ -35,7 +35,6 @@ final class CockpitHandoffBuilder {
     required CockpitTestSuiteReport report,
     CockpitWorkerLogRedactor? redactor,
     String? activeWorld,
-    String? activeMock,
     List<String> recentErrors = const <String>[],
     List<CockpitCrashEvidenceSummary> crashSummaries =
         const <CockpitCrashEvidenceSummary>[],
@@ -95,9 +94,7 @@ final class CockpitHandoffBuilder {
           'errorCode': failure.primary.code,
           'message': _truncate(failure.primary.message),
         },
-      if (activeWorld != null && activeWorld.isNotEmpty)
-        'activeWorld': activeWorld,
-      if (activeMock != null && activeMock.isNotEmpty) 'mock': activeMock,
+      if (activeWorld != null && activeWorld.isNotEmpty) 'world': activeWorld,
       if (recentErrors.isNotEmpty)
         'recentErrors': recentErrors
             .take(maxRecentErrors)
@@ -127,7 +124,6 @@ final class CockpitHandoffBuilder {
     required CockpitTestSuiteReport report,
     CockpitWorkerLogRedactor? redactor,
     String? activeWorld,
-    String? activeMock,
     List<String> recentErrors = const <String>[],
     List<CockpitCrashEvidenceSummary> crashSummaries =
         const <CockpitCrashEvidenceSummary>[],
@@ -138,7 +134,6 @@ final class CockpitHandoffBuilder {
       report: report,
       redactor: redactor,
       activeWorld: activeWorld,
-      activeMock: activeMock,
       recentErrors: recentErrors,
       crashSummaries: crashSummaries,
       reproduceCommand: reproduceCommand,

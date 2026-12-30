@@ -114,7 +114,14 @@ void main() {
     }
     expect(iosPodspec, contains("s.dependency 'Flutter'"));
     expect(macosPodspec, contains("s.dependency 'FlutterMacOS'"));
-    expect(macosPlugin, contains('flutterViewController(for: registrar.view)'));
+    expect(macosPlugin, contains('let view = registrar.view'));
+    expect(macosPlugin, contains('flutterViewController(for: view)?.engine'));
+    expect(
+      macosPlugin,
+      contains(
+        'self.engine ?? Self.flutterViewController(for: self.registrarView)?.engine',
+      ),
+    );
     expect(macosPlugin, isNot(contains('registrar.viewController')));
   });
 }

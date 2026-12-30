@@ -14,6 +14,8 @@ final class CockpitRemoteSessionLaunchOptions {
     this.launchId,
     this.authToken = '',
     this.authTokenDartDefineFile,
+    this.awaitBootstrap = false,
+    this.onBootstrapping,
     this.launchConfiguration = CockpitFlutterLaunchConfiguration.empty,
     this.appEnvironment,
   });
@@ -30,6 +32,8 @@ final class CockpitRemoteSessionLaunchOptions {
   final String? launchId;
   final String authToken;
   final String? authTokenDartDefineFile;
+  final bool awaitBootstrap;
+  final Future<void> Function(Uri baseUri, Duration remaining)? onBootstrapping;
   final CockpitFlutterLaunchConfiguration launchConfiguration;
 
   /// Environment applied only to the detached desktop app process.

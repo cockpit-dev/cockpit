@@ -2,7 +2,7 @@ import 'package:collection/collection.dart';
 
 import 'cockpit_network_entry.dart';
 import 'cockpit_network_endpoint_summary.dart';
-import '../mock/cockpit_mock_state.dart';
+import '../world/cockpit_world_state.dart';
 import 'cockpit_network_query.dart';
 
 final class CockpitNetworkSnapshot {
@@ -16,7 +16,7 @@ final class CockpitNetworkSnapshot {
     this.inFlightCount = 0,
     this.query = const CockpitNetworkQuery(),
     this.truncated = false,
-    this.mock,
+    this.world,
   });
 
   final int totalEntryCount;
@@ -28,10 +28,10 @@ final class CockpitNetworkSnapshot {
   final CockpitNetworkQuery query;
   final bool truncated;
 
-  /// The mock state the entries were captured under.
+  /// The world state the entries were captured under.
   ///
-  /// Null when the runtime cannot mock network traffic at all, as on the web.
-  final CockpitMockState? mock;
+  /// Null when the runtime has no world controller attached.
+  final CockpitWorldState? world;
 
   static const ListEquality<CockpitNetworkEntry> _entryEquality =
       ListEquality<CockpitNetworkEntry>();
@@ -50,13 +50,13 @@ final class CockpitNetworkSnapshot {
     'inFlightCount': inFlightCount,
     'query': query.toJson(),
     'truncated': truncated,
-    if (mock != null) 'mock': mock!.toJson(),
+    if (world != null) 'world': world!.toJson(),
   };
 
   /// Decodes a CockpitNetworkSnapshot from a JSON object.
   factory CockpitNetworkSnapshot.fromJson(Map<String, Object?> json) {
     final queryJson = json['query'] as Map<Object?, Object?>?;
-    final mockJson = json['mock'] as Map<Object?, Object?>?;
+    final worldJson = json['world'] as Map<Object?, Object?>?;
     return CockpitNetworkSnapshot(
       totalEntryCount: json['totalEntryCount'] as int? ?? 0,
       failureCount: json['failureCount'] as int? ?? 0,
@@ -81,9 +81,9 @@ final class CockpitNetworkSnapshot {
           ? const CockpitNetworkQuery()
           : CockpitNetworkQuery.fromJson(Map<String, Object?>.from(queryJson)),
       truncated: json['truncated'] as bool? ?? false,
-      mock: mockJson == null
+      world: worldJson == null
           ? null
-          : CockpitMockState.fromJson(Map<String, Object?>.from(mockJson)),
+          : CockpitWorldState.fromJson(Map<String, Object?>.from(worldJson)),
     );
   }
 
@@ -102,7 +102,7 @@ final class CockpitNetworkSnapshot {
             other.inFlightCount == inFlightCount &&
             other.query == query &&
             other.truncated == truncated &&
-            other.mock == mock;
+            other.world == world;
   }
 
   @override
@@ -115,6 +115,6 @@ final class CockpitNetworkSnapshot {
     inFlightCount,
     query,
     truncated,
-    mock,
+    world,
   );
 }

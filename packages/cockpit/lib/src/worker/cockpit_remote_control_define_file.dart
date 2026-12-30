@@ -5,13 +5,9 @@ import 'package:path/path.dart' as p;
 import '../application/cockpit_app_temp_store.dart';
 import '../session/cockpit_remote_auth_dart_define_file.dart';
 
-/// The file a launch hands the application the dart defines that must not
-/// travel on a command line: the auth token, and the mock scenario declared
-/// for the target the application starts for.
-///
-/// The file lives in the launch's private temp directory, so it is gone with
-/// the launch. Reading it back is what lets a recompile of the same launch
-/// keep its defines.
+/// Holds the launch dart-defines that must not appear on process argv (the
+/// remote session auth token). World declarations are pushed over HTTP during
+/// bootstrap rather than embedded in `--dart-define-from-file`.
 final class CockpitRemoteControlDefineFile {
   const CockpitRemoteControlDefineFile(this._appTempStore);
 
@@ -33,12 +29,8 @@ final class CockpitRemoteControlDefineFile {
           value: defines,
         );
 
-  /// The file the launch of [developmentSessionId] was given.
-  ///
-  /// A recovered session reads it again. When the file is gone it is written
-  /// with [authToken] alone: the application keeps the scenario it started
-  /// with for its next isolates itself, so a recovered launch does not need
-  /// it here.
+  /// Returns the define file for [developmentSessionId], recreating it with
+  /// [authToken] alone when it is missing.
   Future<String?> ofLaunch(
     String developmentSessionId, {
     required String authToken,

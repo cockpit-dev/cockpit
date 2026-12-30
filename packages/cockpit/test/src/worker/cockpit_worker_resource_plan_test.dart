@@ -145,8 +145,8 @@ void main() {
         kind: 'viewport.set',
         input: <String, Object?>{'sessionId': firstSessionId},
       );
-      final mockPlans = <CockpitWorkerApplicationResourcePlan>[
-        for (final kind in const <String>['mock.apply', 'mock.clear'])
+      final worldPlans = <CockpitWorkerApplicationResourcePlan>[
+        for (final kind in const <String>['world.apply', 'world.clear'])
           await registry.resolveApplicationResourcePlan(
             kind: kind,
             input: <String, Object?>{'sessionId': firstSessionId},
@@ -194,7 +194,7 @@ void main() {
       expect(probePlan.deviceResourceId, firstPlan.deviceResourceId);
       expect(viewportPlan.primaryResourceId, firstPlan.primaryResourceId);
       expect(viewportPlan.deviceResourceId, firstPlan.deviceResourceId);
-      for (final plan in mockPlans) {
+      for (final plan in worldPlans) {
         expect(plan.primaryResourceId, firstPlan.primaryResourceId);
         expect(plan.deviceResourceId, firstPlan.deviceResourceId);
       }

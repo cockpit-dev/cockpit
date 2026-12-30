@@ -14,11 +14,11 @@ import '../foundation/cockpit_locked_json_store.dart';
 import '../foundation/cockpit_permissions.dart';
 import '../test/cockpit_test_safety_policy.dart';
 import 'cockpit_case_run_adapter.dart';
-import 'cockpit_case_scenario_files.dart';
+import 'cockpit_case_world_files.dart';
 import 'cockpit_suite_run_adapter.dart';
 import 'cockpit_worker_case_completion.dart';
 import 'cockpit_worker_case_run_store.dart';
-import 'cockpit_mock_declaration_store.dart';
+import 'cockpit_world_declaration_store.dart';
 import 'cockpit_json_rpc_peer.dart';
 import 'cockpit_retained_workspace_application_backend.dart';
 import 'cockpit_rpc_forwarded_port_handoff.dart';
@@ -243,8 +243,8 @@ final class CockpitWorkerRuntime {
         },
       ),
     );
-    final mockDeclarations = CockpitMockDeclarationStore.file(
-      path: p.join(roots.stateRoot, 'mock-declarations.json'),
+    final worldDeclarations = CockpitWorldDeclarationStore.file(
+      path: p.join(roots.stateRoot, 'world-declarations.json'),
       permissionHardener: _permissionHardener,
       directorySyncer: _directorySyncer,
     );
@@ -258,7 +258,7 @@ final class CockpitWorkerRuntime {
         directorySyncer: _directorySyncer,
       ),
       runOwnershipAuthority: caseRunStore,
-      mockDeclarations: mockDeclarations,
+      worldDeclarations: worldDeclarations,
       developmentSessionAborter: developmentRuntime.forceStop,
       developmentSessionRestarter: (handle) async =>
           (await developmentRuntime.reload(
@@ -367,10 +367,10 @@ final class CockpitWorkerRuntime {
           'detail': message,
         },
       ),
-      mockDeclarations: mockDeclarations,
+      worldDeclarations: worldDeclarations,
     );
     final secretResolver = _secretResolver(_logger.redactor);
-    final scenarioFileReader = cockpitWorkspaceScenarioFileReader(
+    final worldFileReader = cockpitWorkspaceWorldFileReader(
       roots.workspaceRoot,
     );
     final caseAdapters = CockpitCaseRunAdapterFactory(
@@ -398,7 +398,8 @@ final class CockpitWorkerRuntime {
                 runId: runId,
                 committedBundleRoot: committedBundleRoot,
               ),
-      scenarioFileReader: scenarioFileReader,
+      worldFileReader: worldFileReader,
+      workspaceRoot: roots.workspaceRoot,
     );
     final suiteAdapters = CockpitSuiteRunAdapterFactory(
       workspaceId: configuration.workspaceId,
@@ -425,7 +426,8 @@ final class CockpitWorkerRuntime {
         directorySyncer: _directorySyncer,
       ),
       artifactPublisher: artifactPublisher,
-      scenarioFileReader: scenarioFileReader,
+      worldFileReader: worldFileReader,
+      workspaceRoot: roots.workspaceRoot,
     );
     final targetRegistration = CockpitWorkerTargetRegistrationDispatcher(
       workspaceId: configuration.workspaceId,

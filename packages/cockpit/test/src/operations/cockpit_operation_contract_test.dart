@@ -217,10 +217,10 @@ void main() {
       redactor: CockpitWorkerLogRedactor(),
     );
 
-    CockpitWorkspaceOperationAdapter mockApplyAdapter({
+    CockpitWorkspaceOperationAdapter worldApplyAdapter({
       Map<String, Object?> output = const <String, Object?>{'applied': true},
     }) => CockpitWorkspaceOperationAdapter(
-      kind: 'mock.apply',
+      kind: 'world.apply',
       mutationClass: CockpitMutationClass.mutating,
       resourceKinds: const <String>['workspace.sessions'],
       prepare: (context, _) => CockpitPreparedWorkspaceOperation(
@@ -260,25 +260,25 @@ void main() {
     );
 
     test(
-      'allows synthetic secret-like keys inside mock.apply payload subtrees',
+      'allows synthetic secret-like keys inside world.apply payload subtrees',
       () async {
         final registry = registryFor(<CockpitWorkspaceOperationAdapter>[
-          mockApplyAdapter(),
+          worldApplyAdapter(),
         ]);
         final result = await registry.execute(
           invocation(
-            kind: 'mock.apply',
+            kind: 'world.apply',
             mutating: true,
             input: <String, Object?>{
               'sessionId': 'session-1',
-              'scenario': 'auth-stub',
+              'world': 'auth-stub',
               'http': <Object?>[
                 <String, Object?>{
                   'id': 'login',
                   'path': '/auth/login',
                   'status': 200,
                   'headers': <String, Object?>{'authorization': 'Bearer stub'},
-                  'body': <String, Object?>{
+                  'json': <String, Object?>{
                     'token': 'fake-jwt',
                     'password': 'test',
                   },
@@ -296,10 +296,10 @@ void main() {
     );
 
     test(
-      'rejects control-plane plaintext secrets on mock.apply including top-level headers/body',
+      'rejects control-plane plaintext secrets on world.apply including top-level headers/body',
       () async {
         final registry = registryFor(<CockpitWorkspaceOperationAdapter>[
-          mockApplyAdapter(),
+          worldApplyAdapter(),
         ]);
         final cases = <Map<String, Object?>>[
           const <String, Object?>{'token': 'real-token'},
@@ -316,12 +316,12 @@ void main() {
           final extra = cases[index];
           final result = await registry.execute(
             invocation(
-              kind: 'mock.apply',
+              kind: 'world.apply',
               mutating: true,
               idempotencyKey: 'idem-$index',
               input: <String, Object?>{
                 'sessionId': 'session-1',
-                'scenario': 'auth-stub',
+                'world': 'auth-stub',
                 ...extra,
               },
             ),

@@ -621,6 +621,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
     unawaited(_remoteSessionServer?.close());
     unawaited(_remoteSessionBridgeClient?.close());
     unawaited(_remoteSessionEndpointHandler?.close());
+    FlutterCockpit.binding.setRemoteSessionPort(null);
     _remoteSessionServer = null;
     _remoteSessionBridgeClient = null;
     _remoteSessionEndpointHandler = null;
@@ -1137,7 +1138,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
         startRecording: startRecording,
         stopRecording: stopRecording,
         recorderProvider: () => _interactionRecorder,
-        mockControllerProvider: () => FlutterCockpit.binding.mockController,
+        worldControllerProvider: () => FlutterCockpit.binding.worldController,
         startPerformance: startPerformance,
         stopPerformance: stopPerformance,
         onCommandTimeout: cancelActiveRemoteCommand,
@@ -1177,7 +1178,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       startRecording: startRecording,
       stopRecording: stopRecording,
       recorderProvider: () => _interactionRecorder,
-      mockControllerProvider: () => FlutterCockpit.binding.mockController,
+      worldControllerProvider: () => FlutterCockpit.binding.worldController,
       startPerformance: startPerformance,
       stopPerformance: stopPerformance,
       onCommandTimeout: cancelActiveRemoteCommand,
@@ -1188,6 +1189,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       return;
     }
     _remoteSessionServer = server;
+    FlutterCockpit.binding.setRemoteSessionPort(server.baseUri?.port);
   }
 
   Map<String, Object?> _buildRemoteSessionReady() {
@@ -1337,7 +1339,11 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       recordingCapabilities:
           await _recordingCapabilitiesForRemoteSessionHealth(),
       performanceCapture: true,
-      httpMock: FlutterCockpit.binding.mockController != null,
+      world: FlutterCockpit.binding.worldController?.state,
+      worldTransports:
+          FlutterCockpit.binding.worldController?.supportedTransports ??
+          const <String>{},
+      phase: _surfaceStateOrNull != null ? 'ready' : 'bootstrapping',
       buildMode: FlutterCockpit.binding.performanceCollector.buildMode,
       snapshot: _snapshotForRemoteSessionHealth(currentRouteName),
       environment: _runtimeEnvironmentForRemoteSessionHealth(),

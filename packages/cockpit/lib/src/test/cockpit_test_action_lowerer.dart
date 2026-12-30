@@ -99,6 +99,12 @@ final class CockpitTestActionLowerer {
         );
       }
     }
+    if (action.kind == CockpitTestActionKind.assertWorldHits) {
+      return _failure(
+        CockpitTestErrorCode.unsupportedAction,
+        'assertWorldHits requires a world adapter.',
+      );
+    }
     if (action.kind == CockpitTestActionKind.waitFor) {
       return lowerCondition(
         condition: action.condition!,
@@ -174,6 +180,12 @@ final class CockpitTestActionLowerer {
         'The Flutter backend currently supports exact text conditions.',
       );
     }
+    if (condition.kind == CockpitTestConditionKind.worldRuleHit) {
+      return _failure(
+        CockpitTestErrorCode.unsupportedAction,
+        'worldRuleHit conditions require a world adapter.',
+      );
+    }
     final commandType = switch (condition.kind) {
       CockpitTestConditionKind.visible ||
       CockpitTestConditionKind.route => CockpitCommandType.waitFor,
@@ -181,6 +193,9 @@ final class CockpitTestActionLowerer {
       CockpitTestConditionKind.uiIdle => CockpitCommandType.waitForUiIdle,
       CockpitTestConditionKind.networkIdle =>
         CockpitCommandType.waitForNetworkIdle,
+      CockpitTestConditionKind.worldRuleHit => throw StateError(
+        'worldRuleHit conditions are evaluated by the case runner.',
+      ),
     };
     if (!capabilities.supportedCommands.contains(commandType)) {
       return _failure(
@@ -397,6 +412,9 @@ CockpitCommandType _commandType(
         : CockpitCommandType.assertVisible,
   CockpitTestActionKind.assertText => CockpitCommandType.assertText,
   CockpitTestActionKind.assertScreenshot => CockpitCommandType.assertScreenshot,
+  CockpitTestActionKind.assertWorldHits => throw StateError(
+    'assertWorldHits actions are evaluated by the case runner.',
+  ),
   CockpitTestActionKind.travel => CockpitCommandType.travel,
   CockpitTestActionKind.system => CockpitCommandType.system,
   CockpitTestActionKind.captureScreenshot =>
@@ -487,6 +505,9 @@ Map<String, Object?> _conditionParameters(CockpitTestCondition condition) =>
       CockpitTestConditionKind.networkIdle => <String, Object?>{
         if (condition.quietMs != null) 'quietMs': condition.quietMs,
       },
+      CockpitTestConditionKind.worldRuleHit => throw StateError(
+        'worldRuleHit conditions are evaluated by the case runner.',
+      ),
     };
 
 CockpitSnapshotOptions? _snapshotOptions(CockpitTestAction action) {

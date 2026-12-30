@@ -455,7 +455,11 @@ void main() {
         uri: 'https://example.test/data',
         startedAt: DateTime.utc(2026, 8, 6, 10),
         durationMs: 10,
-        mock: const CockpitMockMarker(scenario: 'relay-degraded', rule: 'data'),
+        world: const CockpitWorldMarker(
+          world: 'relay-degraded',
+          ruleId: 'data',
+          mode: 'respond',
+        ),
       );
       final service = CockpitReadNetworkBodyService(
         readBodies:
@@ -489,7 +493,7 @@ void main() {
               .having(
                 (error) => error.message,
                 'message',
-                contains('mocked request'),
+                contains('world rule'),
               ),
         ),
       );
