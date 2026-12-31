@@ -11,6 +11,9 @@ const Duration _defaultStallTimeout = Duration(milliseconds: 50);
 Future<bool>? _visualFrameFlight;
 bool _visualFrameFlightMayAnimate = false;
 bool _visualFrameFlightForced = false;
+final Expando<Duration> _lastSyntheticTimeStamp = Expando<Duration>(
+  'cockpitLastSyntheticTimeStamp',
+);
 
 bool cockpitSupportsSyntheticVisualFrames(String platform) {
   return switch (platform.trim().toLowerCase()) {
@@ -120,12 +123,18 @@ Future<bool> _driveSyntheticFrames(
   required Duration budget,
 }) async {
   final offsets = _frameOffsets(mayAnimate: mayAnimate, budget: budget);
-  final timeOrigin = binding.currentSystemFrameTimeStamp;
+  final currentOrigin = binding.currentSystemFrameTimeStamp;
+  final lastSynthetic = _lastSyntheticTimeStamp[binding];
+  final timeOrigin = lastSynthetic != null && lastSynthetic > currentOrigin
+      ? lastSynthetic
+      : currentOrigin;
   var driven = 0;
 
   for (final offset in offsets) {
     if (binding.schedulerPhase != SchedulerPhase.idle) break;
-    binding.handleBeginFrame(timeOrigin + offset);
+    final nextTimeStamp = timeOrigin + offset;
+    _lastSyntheticTimeStamp[binding] = nextTimeStamp;
+    binding.handleBeginFrame(nextTimeStamp);
     await Future<void>.microtask(() {});
     binding.handleDrawFrame();
     await Future<void>.microtask(() {});

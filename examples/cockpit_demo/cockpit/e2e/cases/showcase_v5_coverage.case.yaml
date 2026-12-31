@@ -22,6 +22,11 @@ steps:
       condition: {type: route, route: /inbox}
   - stepId: applyShowcaseWorld
     world: {file: worlds/showcase-full.world.yaml}
+  - stepId: verifyDemoDbSeedHit
+    action:
+      type: assertWorldHits
+      ruleId: demoDb.seed
+      minHits: 1
   - stepId: verifySeededWorldTask
     action:
       type: waitFor
@@ -69,6 +74,32 @@ steps:
       type: openDeepLink
       url: cockpitdemo://app/inbox
   - stepId: waitForInboxDeepLink
+    action:
+      type: waitFor
+      condition: {type: route, route: /inbox}
+  - stepId: openEditorForClipboardCheck
+    action:
+      type: tap
+      locator: {testId: open-task-editor-action}
+  - stepId: waitForEditorForClipboardCheck
+    action:
+      type: waitFor
+      condition: {type: route, route: /editor}
+  - stepId: pasteClipboardIntoTitle
+    action:
+      type: pasteText
+      locator: {role: input, text: Task title, matchMode: contains}
+  - stepId: verifyClipboardTokenPasted
+    action:
+      type: assertVisible
+      locator: {text: cockpit-demo-showcase-token, matchMode: contains}
+  - stepId: clearClipboardCheckInput
+    action:
+      type: eraseText
+      locator: {role: input, text: Task title, matchMode: contains}
+  - stepId: closeEditorAfterClipboardCheck
+    action: {type: back}
+  - stepId: waitForInboxAfterClipboardCheck
     action:
       type: waitFor
       condition: {type: route, route: /inbox}

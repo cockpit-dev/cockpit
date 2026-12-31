@@ -287,4 +287,60 @@ void main() {
       );
     },
   );
+
+  test(
+    'omits ephemeral ports on loopback hosts while keeping fixed local and remote ports',
+    () {
+      final result = cockpitBuildCapturedWorld(
+        worldName: 'loopback-ports',
+        exchanges: <CockpitCapturedHttpExchange>[
+          CockpitCapturedHttpExchange(
+            method: 'GET',
+            uri: Uri.parse('http://127.0.0.1:62796/sync/health'),
+            statusCode: 200,
+            responseBody: '{"ok":true}',
+          ),
+          CockpitCapturedHttpExchange(
+            method: 'GET',
+            uri: Uri.parse('http://localhost:32768/local/state'),
+            statusCode: 200,
+            responseBody: '{"ok":true}',
+          ),
+          CockpitCapturedHttpExchange(
+            method: 'GET',
+            uri: Uri.parse('http://[::1]:49152/v6/state'),
+            statusCode: 200,
+            responseBody: '{"ok":true}',
+          ),
+          CockpitCapturedHttpExchange(
+            method: 'GET',
+            uri: Uri.parse('http://127.0.0.1:8080/api/health-check'),
+            statusCode: 204,
+          ),
+          CockpitCapturedHttpExchange(
+            method: 'GET',
+            uri: Uri.parse('https://api.example.com:49152/sync/health'),
+            statusCode: 200,
+            responseBody: '{"ok":true}',
+          ),
+        ],
+      );
+
+      expect(result.world.http, hasLength(5));
+      expect(result.world.http[0].host, '127.0.0.1');
+      expect(result.world.http[0].port, isNull);
+      expect(result.world.http[1].host, 'localhost');
+      expect(result.world.http[1].port, isNull);
+      expect(result.world.http[2].host, '[::1]');
+      expect(result.world.http[2].port, isNull);
+      expect(result.world.http[3].host, '127.0.0.1');
+      expect(result.world.http[3].port, 8080);
+      expect(result.world.http[4].host, 'api.example.com');
+      expect(result.world.http[4].port, 49152);
+      expect(
+        cockpitDecodeWorld(result.yaml, path: 'loopback-ports.yaml'),
+        equals(result.world),
+      );
+    },
+  );
 }

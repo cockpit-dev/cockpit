@@ -351,6 +351,9 @@ void main() {
       expect(capturedStarts, hasLength(1));
       expect(capturedStarts.single['extraArgs'], <String>[
         '--no-dds',
+        '--web-browser-flag=--disable-background-timer-throttling',
+        '--web-browser-flag=--disable-renderer-backgrounding',
+        '--web-browser-flag=--disable-backgrounding-occluded-windows',
         '--dart-define=FLUTTER_COCKPIT_REMOTE_ENABLED=true',
         '--dart-define=FLUTTER_COCKPIT_REMOTE_HOST=127.0.0.1',
         '--dart-define=FLUTTER_COCKPIT_REMOTE_PORT=59331',
@@ -364,6 +367,115 @@ void main() {
       await stderrController.close();
       exitCode.complete(0);
       await result.machineClient.dispose();
+    },
+  );
+
+  test(
+    'web chromium anti-throttling flags apply to edge and chromium, skip web-server, and avoid duplicates',
+    () async {
+      Future<List<String>> launchExtraArgs({
+        required String deviceId,
+        List<String> flutterArgs = const <String>[],
+      }) async {
+        final stdoutController = StreamController<String>();
+        final stderrController = StreamController<String>();
+        final exitCode = Completer<int>();
+        late List<String> captured;
+        final launcher = CockpitDevelopmentSessionMachineLauncher(
+          machineClientStarter:
+              ({
+                required projectDir,
+                required target,
+                required deviceId,
+                flavor,
+                flutterCommand,
+                extraArgs = const <String>[],
+                environment,
+              }) async {
+                captured = extraArgs;
+                final client = CockpitFlutterRunMachineClient(
+                  stdoutLines: stdoutController.stream,
+                  stderrLines: stderrController.stream,
+                  exitCode: exitCode.future,
+                  requestWriter: (_) async {},
+                );
+                stdoutController.add(
+                  '[{"event":"app.start","params":{"appId":"machine-web-app"}}]',
+                );
+                return client;
+              },
+          statusReader: (_, {String authToken = ''}) async =>
+              _readyStatus('web'),
+          now: () => DateTime.utc(2026, 4, 4, 17),
+        );
+        final result = await launcher.launch(
+          CockpitLaunchDevelopmentMachineSessionRequest(
+            projectDir: '/workspace/examples/cockpit_demo',
+            target: 'cockpit/main.dart',
+            platform: 'web',
+            deviceId: deviceId,
+            sessionPort: 59331,
+            hostPort: 59331,
+            launchTimeout: const Duration(seconds: 10),
+            flutterVersion: '3.39.0',
+            flutterCommand: const <String>['/opt/flutter/bin/flutter'],
+            launchConfiguration: CockpitFlutterLaunchConfiguration(
+              flutterArgs: flutterArgs,
+            ),
+          ),
+        );
+        await stdoutController.close();
+        await stderrController.close();
+        exitCode.complete(0);
+        await result.machineClient.dispose();
+        return captured;
+      }
+
+      for (final device in const <String>['edge', 'chromium']) {
+        final args = await launchExtraArgs(deviceId: device);
+        expect(
+          args,
+          containsAll(<String>[
+            '--web-browser-flag=--disable-background-timer-throttling',
+            '--web-browser-flag=--disable-renderer-backgrounding',
+            '--web-browser-flag=--disable-backgrounding-occluded-windows',
+          ]),
+        );
+      }
+
+      final webServerArgs = await launchExtraArgs(deviceId: 'web-server');
+      expect(
+        webServerArgs.where((arg) => arg.startsWith('--web-browser-flag')),
+        isEmpty,
+      );
+
+      final dedupedArgs = await launchExtraArgs(
+        deviceId: 'chrome',
+        flutterArgs: const <String>[
+          '--web-browser-flag=--disable-background-timer-throttling',
+          '--web-browser-flag',
+          '--disable-renderer-backgrounding',
+        ],
+      );
+      expect(
+        dedupedArgs.where(
+          (arg) =>
+              arg == '--web-browser-flag=--disable-background-timer-throttling',
+        ),
+        hasLength(1),
+      );
+      expect(
+        dedupedArgs.where((arg) => arg == '--disable-renderer-backgrounding'),
+        hasLength(1),
+      );
+      expect(
+        dedupedArgs.where(
+          (arg) =>
+              arg ==
+              '--web-browser-flag=--disable-backgrounding-occluded-windows',
+        ),
+        hasLength(1),
+      );
     },
   );
 

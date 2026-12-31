@@ -2,7 +2,9 @@ import 'dart:io';
 
 import 'package:cockpit/src/foundation/cockpit_workspace_file_sandbox.dart';
 import 'package:cockpit/src/test/cockpit_test_document_compiler.dart';
+import 'package:cockpit/src/test/cockpit_test_execution_plan.dart';
 import 'package:cockpit/src/test/cockpit_test_variable_binder.dart';
+import 'package:cockpit/src/test/cockpit_test_world_file.dart';
 import 'package:cockpit/src/worker/cockpit_case_world_files.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -59,6 +61,171 @@ steps:
       expect(
         (summary['worlds']! as List<Map<String, Object?>>).single['file'],
         'worlds/media.yaml',
+      );
+    },
+  );
+
+  test(
+    'reads sibling world file and bodyFile asset outside workspaceRoot while still rejecting traversal and symlink escapes',
+    () async {
+      final workspaceRoot = await Directory.systemTemp.createTemp(
+        'cockpit-world-ws-',
+      );
+      final exportDir = await Directory.systemTemp.createTemp(
+        'cockpit-world-export-',
+      );
+      addTearDown(() => workspaceRoot.delete(recursive: true));
+      addTearDown(() => exportDir.delete(recursive: true));
+
+      final casePath = p.join(exportDir.path, 'exported_replay.case.yaml');
+      final worldFile = File(
+        p.join(exportDir.path, 'exported_replay.world.yaml'),
+      );
+      await worldFile.writeAsString('''
+schemaVersion: cockpit.world/v1
+world: exported-world
+http:
+  - id: payload
+    path: /payload.bin
+    bodyFile: assets/payload.bin
+''');
+      final assetBytes = <int>[9, 8, 7, 6];
+      final assetDigest = sha256.convert(assetBytes).toString();
+      final assetFile = File(p.join(exportDir.path, 'assets', 'payload.bin'));
+      await assetFile.parent.create(recursive: true);
+      await assetFile.writeAsBytes(assetBytes);
+
+      final compiled = const CockpitTestDocumentCompiler().compile('''
+schemaVersion: cockpit.test/v2
+kind: case
+id: exportedCase
+target: {platform: android, targetKind: flutterApp, plane: semantic}
+steps:
+  - stepId: loadWorld
+    world: {file: exported_replay.world.yaml}
+''').requireCase();
+
+      final reader = cockpitCaseWorldFileReader(
+        workspaceRoot.path,
+        caseFilePath: casePath,
+      );
+      final bound = CockpitTestVariableBinder(
+        worldFileReader: reader,
+      ).bind(compiled);
+      final resolved = await cockpitResolvePlanWorldAssets(
+        bound,
+        sandbox: CockpitWorkspaceFileSandbox(workspaceRoot.path),
+        fallbackSandbox: CockpitWorkspaceFileSandbox(exportDir.path),
+      );
+      final summary = cockpitWorldSummaryOfPlan(resolved);
+      expect(summary!['assets'], <String, String>{
+        'assets/payload.bin': assetDigest,
+      });
+
+      // Traversal paths must fail immediately without falling back.
+      final parentEscapeWorld = File(
+        p.join(p.dirname(exportDir.path), 'escape.world.yaml'),
+      );
+      await parentEscapeWorld.writeAsString(
+        'schemaVersion: cockpit.world/v1\nworld: escaped\n',
+      );
+      addTearDown(() async {
+        if (await parentEscapeWorld.exists()) await parentEscapeWorld.delete();
+      });
+      expect(
+        () => reader('../escape.world.yaml'),
+        throwsA(
+          isA<CockpitTestWorldFileException>().having(
+            (e) => e.message,
+            'message',
+            contains('rejected'),
+          ),
+        ),
+      );
+
+      // Symlink escaping exportDir must also be rejected.
+      final symlinkWorld = Link(p.join(exportDir.path, 'linked.world.yaml'));
+      await symlinkWorld.create(parentEscapeWorld.path);
+      expect(
+        () => reader('linked.world.yaml'),
+        throwsA(
+          isA<CockpitTestWorldFileException>().having(
+            (e) => e.message,
+            'message',
+            contains('rejected'),
+          ),
+        ),
+      );
+
+      // Traversal in bodyFile is rejected during world validation before
+      // asset resolution.
+      final badAssetWorld = File(
+        p.join(exportDir.path, 'bad_asset.world.yaml'),
+      );
+      await badAssetWorld.writeAsString('''
+schemaVersion: cockpit.world/v1
+world: bad-asset
+http:
+  - id: escape
+    path: /escape
+    bodyFile: ../escape.world.yaml
+''');
+      final traversalAssetCase = const CockpitTestDocumentCompiler().compile('''
+schemaVersion: cockpit.test/v2
+kind: case
+id: badAssetCase
+target: {platform: android, targetKind: flutterApp, plane: semantic}
+steps:
+  - stepId: loadWorld
+    world: {file: bad_asset.world.yaml}
+''').requireCase();
+      expect(
+        () => CockpitTestVariableBinder(
+          worldFileReader: reader,
+        ).bind(traversalAssetCase),
+        throwsA(
+          isA<CockpitTestBindingException>().having(
+            (e) => e.error.message,
+            'message',
+            contains('Expected a confined relative path'),
+          ),
+        ),
+      );
+
+      // Symlinked bodyFile escaping exportDir must be rejected during asset
+      // resolution without falling back.
+      final symlinkAsset = Link(p.join(exportDir.path, 'linked_asset.bin'));
+      await symlinkAsset.create(parentEscapeWorld.path);
+      final symlinkAssetWorld = File(
+        p.join(exportDir.path, 'symlink_asset.world.yaml'),
+      );
+      await symlinkAssetWorld.writeAsString('''
+schemaVersion: cockpit.world/v1
+world: symlink-asset
+http:
+  - id: escape
+    path: /escape
+    bodyFile: linked_asset.bin
+''');
+      final symlinkAssetCase = const CockpitTestDocumentCompiler().compile('''
+schemaVersion: cockpit.test/v2
+kind: case
+id: symlinkAssetCase
+target: {platform: android, targetKind: flutterApp, plane: semantic}
+steps:
+  - stepId: loadWorld
+    world: {file: symlink_asset.world.yaml}
+''').requireCase();
+      final symlinkBound = CockpitTestVariableBinder(
+        worldFileReader: reader,
+      ).bind(symlinkAssetCase);
+      await expectLater(
+        cockpitResolvePlanWorldAssets(
+          symlinkBound,
+          sandbox: CockpitWorkspaceFileSandbox(workspaceRoot.path),
+          fallbackSandbox: CockpitWorkspaceFileSandbox(exportDir.path),
+        ),
+        throwsA(isA<FormatException>()),
       );
     },
   );

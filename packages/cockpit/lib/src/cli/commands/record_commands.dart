@@ -305,15 +305,12 @@ CockpitLeafCommand _export(
         : resolvedOut != null
         ? _defaultWorldOutputPath(resolvedOut)
         : null;
-    final relativeWorldPath = resolvedOut != null && candidateWorldOut != null
-        ? p.posix.normalize(
-            p
-                .relative(candidateWorldOut, from: p.dirname(resolvedOut))
-                .replaceAll('\\', '/'),
-          )
-        : worldOut != null
-        ? p.posix.normalize(worldOut.replaceAll('\\', '/'))
-        : null;
+    final relativeWorldPath = _relativeWorldOutputPath(
+      resolvedOut: resolvedOut,
+      candidateWorldOut: candidateWorldOut,
+      worldOut: worldOut,
+      workingDirectory: runtime.workingDirectory,
+    );
 
     final exported = await service.exportFlow(
       captureWorld: captureWorldFlag,
@@ -396,6 +393,36 @@ String _defaultWorldOutputPath(String caseOutputPath) {
   }
   final stem = p.basenameWithoutExtension(caseOutputPath);
   return p.join(dir, '$stem.world.yaml');
+}
+
+String? _relativeWorldOutputPath({
+  required String? resolvedOut,
+  required String? candidateWorldOut,
+  required String? worldOut,
+  required String workingDirectory,
+}) {
+  if (resolvedOut == null || candidateWorldOut == null) {
+    return worldOut == null
+        ? null
+        : p.posix.normalize(worldOut.replaceAll('\\', '/'));
+  }
+  final caseRelative = p.posix.normalize(
+    p
+        .relative(candidateWorldOut, from: p.dirname(resolvedOut))
+        .replaceAll('\\', '/'),
+  );
+  final escapesCaseDir =
+      caseRelative == '..' ||
+      caseRelative.startsWith('../') ||
+      p.isAbsolute(caseRelative);
+  if (escapesCaseDir && p.isWithin(workingDirectory, candidateWorldOut)) {
+    return p.posix.normalize(
+      p
+          .relative(candidateWorldOut, from: workingDirectory)
+          .replaceAll('\\', '/'),
+    );
+  }
+  return caseRelative;
 }
 
 Future<int> _verifyExportedDocuments(

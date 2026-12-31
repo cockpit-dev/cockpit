@@ -54,6 +54,7 @@ import 'cockpit_runtime_observer.dart';
 import 'cockpit_runtime_observer_configuration.dart';
 import 'cockpit_runtime_step_buffer.dart';
 import 'cockpit_target_registry.dart';
+import 'cockpit_visual_frame_driver.dart';
 import '../performance/cockpit_performance_collector.dart';
 import '../performance/cockpit_performance_plugin.dart';
 
@@ -555,6 +556,15 @@ final class FlutterCockpitBinding {
     environmentWorldTransport = CockpitEnvironmentWorldTransport(
       onViewportChange: _handleEnvironmentViewportChange,
       onFallbackAction: _invokeEnvironmentFallbackAction,
+      onEnvironmentApplied: () async {
+        await ensureCockpitVisualFrame(
+          platform: resolveCockpitRemoteSessionPlatform(
+            isWeb: kIsWeb,
+            targetPlatform: defaultTargetPlatform,
+          ),
+          mayAnimate: true,
+        ).timeout(const Duration(milliseconds: 750), onTimeout: () => false);
+      },
     );
     _fixturesWorldTransport = CockpitFixturesWorldTransport(
       fixtures: configuration.worldFixtures,
@@ -1685,7 +1695,7 @@ final class FlutterCockpitBinding {
 
   /// Synchronizes a route discovered from the current widget tree.
   void setDiscoveredRouteName(String? routeName) {
-    if (_isDisposed) {
+    if (_isDisposed || _isRouteTransitioning) {
       return;
     }
     final normalizedRouteName = _normalizeObservedRouteName(routeName);

@@ -848,6 +848,24 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
     _interactionRecorder = null;
   }
 
+  void _recordBackStep(String previousRouteName) {
+    final recorder = _interactionRecorder;
+    if (recorder == null ||
+        recorder.phase != CockpitRecorderPhase.recording ||
+        recorder.isReplaying) {
+      return;
+    }
+    recorder.recordInteractionStep(
+      CockpitInteractionStep(
+        stepId: 'pending',
+        kind: CockpitInteractionStepKind.back,
+        routeName: previousRouteName,
+        phase: CockpitRecorderPhase.recording,
+        recordedAt: DateTime.now(),
+      ),
+    );
+  }
+
   void _syncTapFeedbackController() {
     final shouldEnable =
         kDebugMode &&
@@ -1021,15 +1039,21 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       interactionRecorderActive: () =>
           _interactionRecorder?.phase == CockpitRecorderPhase.recording,
       backNavigationHandler: () async {
+        final previousRouteName = FlutterCockpit.binding.currentRouteName.value;
+        var didHandle = false;
         if (mounted &&
             await cockpitMaybePopCurrentNavigator(context as Element)) {
-          return true;
+          didHandle = true;
+        } else {
+          final navigator = FlutterCockpit.binding.navigatorObserver.navigator;
+          if (navigator != null && navigator.mounted) {
+            didHandle = await navigator.maybePop();
+          }
         }
-        final navigator = FlutterCockpit.binding.navigatorObserver.navigator;
-        if (navigator != null && navigator.mounted) {
-          return navigator.maybePop();
+        if (didHandle) {
+          _recordBackStep(previousRouteName);
         }
-        return false;
+        return didHandle;
       },
       dismissActionResolver: () => _surfaceStateOrNull?.resolveDismissAction(),
       appStateProvider: _rootAppStateProvider,

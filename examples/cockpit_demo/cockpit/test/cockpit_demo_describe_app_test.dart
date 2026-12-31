@@ -279,6 +279,44 @@ void main() {
   );
 
   testWidgets(
+    'CockpitDemoApp observes app lifecycle transitions and surfaces lastLifecycleState',
+    (tester) async {
+      final database = CockpitDemoDatabase.inMemory();
+      addCockpitDemoDatabaseTearDown(tester, database);
+      final observed = <AppLifecycleState>[];
+
+      await tester.pumpWidget(
+        CockpitDemoApp(
+          database: database,
+          onLifecycleStateChanged: observed.add,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      expect(observed, <AppLifecycleState>[
+        AppLifecycleState.paused,
+        AppLifecycleState.resumed,
+      ]);
+
+      final snapshot = cockpitDemoAppState(
+        service: null,
+        acceptance: false,
+        acceptancePlatform: 'macos',
+        defineFile: '',
+        httpNetworkObserverEnabled: false,
+        runtimeObserverEnabled: false,
+        interactionRecorderEnabled: false,
+        bindingRecorderEnabled: false,
+        lastLifecycleState: observed.last.name,
+      );
+      expect(snapshot['lastLifecycleState'], 'resumed');
+    },
+  );
+
+  testWidgets(
     'task-detail-readonly-badge matches showcase_v5_coverage style assertion under dark theme',
     (tester) async {
       final database = CockpitDemoDatabase.inMemory();

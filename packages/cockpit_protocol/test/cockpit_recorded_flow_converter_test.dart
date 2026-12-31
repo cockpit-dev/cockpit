@@ -182,11 +182,105 @@ void main() {
 
       final locator = _action(testCase.steps.first).locator!;
       expect(locator.testId!.value, 'save');
-      expect(locator.fallbacks, hasLength(3));
+      expect(locator.fallbacks, hasLength(2));
       expect(locator.fallbacks[0].text!.value, 'Save');
       expect(locator.fallbacks[1].label!.value, 'Saves');
-      expect(locator.fallbacks[2].type!.value, 'CustomZone');
     });
+
+    test(
+      'never emits bare generic primitive types as fallback or sole locator',
+      () {
+        final withStrong = convert(<CockpitInteractionStep>[
+          _step(
+            's1',
+            CockpitInteractionStepKind.tap,
+            candidates: <CockpitLocatorCandidate>[
+              _candidate('text', const CockpitLocator(text: 'Today'), 3),
+              _candidate('type', const CockpitLocator(type: 'RichText'), 0),
+              _candidate('type', const CockpitLocator(type: 'IconButton'), 0),
+            ],
+          ),
+        ]);
+        final strongLocator = _action(withStrong.steps.first).locator!;
+        expect(strongLocator.text!.value, 'Today');
+        expect(strongLocator.fallbacks, isEmpty);
+
+        final genericOnly = convert(<CockpitInteractionStep>[
+          _step(
+            's1',
+            CockpitInteractionStepKind.tap,
+            candidates: <CockpitLocatorCandidate>[
+              _candidate('type', const CockpitLocator(type: 'RichText'), 0),
+              _candidate('type', const CockpitLocator(type: 'Container'), 0),
+            ],
+          ),
+          _step(
+            's2',
+            CockpitInteractionStepKind.tap,
+            candidates: <CockpitLocatorCandidate>[
+              _candidate('key', const CockpitLocator(key: 'fallback-ok'), 4),
+            ],
+          ),
+        ]);
+        expect(
+          _action(genericOnly.steps.first).locator!.testId!.value,
+          'fallback-ok',
+        );
+
+        final qualifiedGeneric = convert(<CockpitInteractionStep>[
+          _step(
+            's1',
+            CockpitInteractionStepKind.tap,
+            candidates: <CockpitLocatorCandidate>[
+              _candidate(
+                'type',
+                const CockpitLocator(
+                  type: 'RichText',
+                  ancestor: CockpitLocator(key: 'summary-card'),
+                ),
+                1,
+              ),
+            ],
+          ),
+        ]);
+        final qualifiedLocator = _action(qualifiedGeneric.steps.first).locator!;
+        expect(qualifiedLocator.type!.value, 'RichText');
+        expect(qualifiedLocator.ancestor!.testId!.value, 'summary-card');
+      },
+    );
+
+    test(
+      'prefers stronger candidates over bare non-generic types and keeps non-generic type when sole',
+      () {
+        final reordered = convert(<CockpitInteractionStep>[
+          _step(
+            's1',
+            CockpitInteractionStepKind.tap,
+            candidates: <CockpitLocatorCandidate>[
+              _candidate('type', const CockpitLocator(type: 'CustomZone'), 1),
+              _candidate('key', const CockpitLocator(key: 'zone-btn'), 4),
+            ],
+          ),
+        ]);
+        final strongLocator = _action(reordered.steps.first).locator!;
+        expect(strongLocator.testId!.value, 'zone-btn');
+        expect(strongLocator.fallbacks, isEmpty);
+
+        final soleCustom = convert(<CockpitInteractionStep>[
+          _step(
+            's1',
+            CockpitInteractionStepKind.tap,
+            candidates: <CockpitLocatorCandidate>[
+              _candidate('type', const CockpitLocator(type: 'RichText'), 0),
+              _candidate('type', const CockpitLocator(type: 'CustomZone'), 0),
+            ],
+          ),
+        ]);
+        final customLocator = _action(soleCustom.steps.first).locator!;
+        expect(customLocator.type!.value, 'CustomZone');
+        expect(customLocator.fallbacks, isEmpty);
+      },
+    );
 
     test('preserves nested ancestor and index across primary candidates', () {
       final testCase = convert(<CockpitInteractionStep>[
@@ -897,9 +991,8 @@ void main() {
       ]);
       final locator = _action(testCase.steps.first).locator!;
       expect(locator.testId!.value, 'first-real');
-      expect(locator.fallbacks, hasLength(2));
+      expect(locator.fallbacks, hasLength(1));
       expect(locator.fallbacks[0].text!.value, 'Second');
-      expect(locator.fallbacks[1].type!.value, 'CustomZone');
     });
 
     test('route-only selectors never contribute a locator slot', () {

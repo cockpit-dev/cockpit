@@ -57,6 +57,7 @@ import '../../test/cockpit_test_execution_plan.dart';
 import '../../test/cockpit_test_safety_policy.dart';
 import '../../test/cockpit_test_secret_resolver.dart';
 import '../../test/cockpit_test_variable_binder.dart';
+import '../../test/cockpit_test_world_file.dart';
 import '../../worker/cockpit_case_run_adapter.dart';
 import '../../worker/cockpit_case_world_files.dart';
 import '../../worker/cockpit_worker_logger.dart';
@@ -651,6 +652,7 @@ final class _CompiledVerifySelection {
     required this.diagnostics,
     required this.compiledSuites,
     required this.plans,
+    required this.caseFilePathsByPlan,
     required this.standaloneCases,
     required this.selectedSuitePaths,
     required this.selectedCaseLabels,
@@ -661,6 +663,7 @@ final class _CompiledVerifySelection {
   final List<Map<String, Object?>> diagnostics;
   final List<CockpitCompiledTestSuite> compiledSuites;
   final List<CockpitSuiteExecutionPlan> plans;
+  final Map<CockpitSuiteExecutionPlan, Map<String, String>> caseFilePathsByPlan;
   final List<CockpitCompiledTestCase> standaloneCases;
   final List<String> selectedSuitePaths;
   final List<String> selectedCaseLabels;
@@ -692,6 +695,8 @@ Future<_CompiledVerifySelection> _compileVerifySelection(
   final diagnostics = <Map<String, Object?>>[];
   final compiledSuites = <CockpitCompiledTestSuite>[];
   final plans = <CockpitSuiteExecutionPlan>[];
+  final caseFilePathsByPlan =
+      <CockpitSuiteExecutionPlan, Map<String, String>>{};
   final selectedSuitePaths = <String>[];
   final selectedCaseLabels = <String>[];
   final standaloneCompiled = <CockpitCompiledTestCase>[];
@@ -736,6 +741,19 @@ Future<_CompiledVerifySelection> _compileVerifySelection(
         );
       if (caseNodes.isEmpty) continue;
       plans.add(plan);
+      caseFilePathsByPlan[plan] = <String, String>{
+        for (final entry in filteredSuite.cases)
+          entry.id: switch (entry.source) {
+            CockpitTestSuiteFileCaseSource(:final relativePath) =>
+              fileSystem.pathContext.normalize(
+                fileSystem.pathContext.joinAll(<String>[
+                  request.layout.workspaceRoot,
+                  ...relativePath.split(RegExp(r'[\\/]')),
+                ]),
+              ),
+            CockpitTestSuiteInlineCaseSource() => suitePath,
+          },
+      };
       selectedSuitePaths.add(suitePath);
       final seenEntryLabels = <String>{};
       for (final node in caseNodes) {
@@ -842,6 +860,10 @@ Future<_CompiledVerifySelection> _compileVerifySelection(
       );
       if (plan.caseNodes.isNotEmpty) {
         plans.add(plan);
+        caseFilePathsByPlan[plan] = <String, String>{
+          for (final item in selectedStandalone)
+            item.compiled.testCase.id: item.path,
+        };
       }
     }
   }
@@ -850,6 +872,7 @@ Future<_CompiledVerifySelection> _compileVerifySelection(
     diagnostics: diagnostics,
     compiledSuites: compiledSuites,
     plans: plans,
+    caseFilePathsByPlan: caseFilePathsByPlan,
     standaloneCases: standaloneCompiled,
     selectedSuitePaths: selectedSuitePaths,
     selectedCaseLabels: selectedCaseLabels,
@@ -1367,6 +1390,8 @@ Future<CockpitVerifyResult> _executeStatelessRun(
         projectId: projectId,
         workspaceId: workspaceId,
         workspaceRoot: request.layout.workspaceRoot,
+        caseFilePathsByEntryId:
+            selection.caseFilePathsByPlan[plan] ?? const <String, String>{},
         sourceRunRoot: sourceRunRoot.path,
         redactor: redactor,
         currentSession: () => activeSession!,
@@ -1954,15 +1979,14 @@ Future<List<Map<String, Object?>>> _validatePreflightWorlds(
     }
   }
 
-  final worldReader = cockpitWorkspaceWorldFileReader(
-    request.layout.workspaceRoot,
-  );
   final checkedFiles = <String>{};
 
   void validateSteps(
     List<CockpitTestStepTemplate> steps, {
     required Map<String, Object?> inputs,
     required String caseId,
+    required String? caseFilePath,
+    required CockpitTestWorldFileReader worldReader,
   }) {
     for (final step in steps) {
       final operation = step.operation;
@@ -1976,7 +2000,11 @@ Future<List<Map<String, Object?>>> _validatePreflightWorlds(
               inputs[file.variable]! as String,
             _ => null,
           };
-          if (resolvedFile == null || !checkedFiles.add(resolvedFile)) {
+          if (resolvedFile == null) {
+            continue;
+          }
+          final checkKey = '${caseFilePath ?? ''}\u0000$resolvedFile';
+          if (!checkedFiles.add(checkKey)) {
             continue;
           }
           try {
@@ -1997,12 +2025,36 @@ Future<List<Map<String, Object?>>> _validatePreflightWorlds(
             });
           }
         case CockpitTestIfOperationTemplate(:final thenSteps, :final elseSteps):
-          validateSteps(thenSteps, inputs: inputs, caseId: caseId);
-          validateSteps(elseSteps, inputs: inputs, caseId: caseId);
+          validateSteps(
+            thenSteps,
+            inputs: inputs,
+            caseId: caseId,
+            caseFilePath: caseFilePath,
+            worldReader: worldReader,
+          );
+          validateSteps(
+            elseSteps,
+            inputs: inputs,
+            caseId: caseId,
+            caseFilePath: caseFilePath,
+            worldReader: worldReader,
+          );
         case CockpitTestRetryOperationTemplate(:final steps):
-          validateSteps(steps, inputs: inputs, caseId: caseId);
+          validateSteps(
+            steps,
+            inputs: inputs,
+            caseId: caseId,
+            caseFilePath: caseFilePath,
+            worldReader: worldReader,
+          );
         case CockpitTestLoopOperationTemplate(:final steps):
-          validateSteps(steps, inputs: inputs, caseId: caseId);
+          validateSteps(
+            steps,
+            inputs: inputs,
+            caseId: caseId,
+            caseFilePath: caseFilePath,
+            worldReader: worldReader,
+          );
         default:
           break;
       }
@@ -2010,14 +2062,35 @@ Future<List<Map<String, Object?>>> _validatePreflightWorlds(
   }
 
   for (final plan in selection.plans) {
+    final caseFilePaths =
+        selection.caseFilePathsByPlan[plan] ?? const <String, String>{};
     for (final node in plan.caseNodes.where((item) => item.selected)) {
       final testCase = node.compiledCase.testCase;
-      validateSteps(testCase.setup, inputs: node.inputs, caseId: testCase.id);
-      validateSteps(testCase.steps, inputs: node.inputs, caseId: testCase.id);
+      final caseFilePath = caseFilePaths[node.entryId];
+      final worldReader = cockpitCaseWorldFileReader(
+        request.layout.workspaceRoot,
+        caseFilePath: caseFilePath,
+      );
+      validateSteps(
+        testCase.setup,
+        inputs: node.inputs,
+        caseId: testCase.id,
+        caseFilePath: caseFilePath,
+        worldReader: worldReader,
+      );
+      validateSteps(
+        testCase.steps,
+        inputs: node.inputs,
+        caseId: testCase.id,
+        caseFilePath: caseFilePath,
+        worldReader: worldReader,
+      );
       validateSteps(
         testCase.finallySteps,
         inputs: node.inputs,
         caseId: testCase.id,
+        caseFilePath: caseFilePath,
+        worldReader: worldReader,
       );
     }
   }
@@ -2698,6 +2771,7 @@ final class _VerifySuiteAttemptExecutor implements CockpitSuiteAttemptExecutor {
     required this.projectId,
     required this.workspaceId,
     required this.workspaceRoot,
+    this.caseFilePathsByEntryId = const <String, String>{},
     required this.sourceRunRoot,
     required this.redactor,
     required this.currentSession,
@@ -2711,6 +2785,7 @@ final class _VerifySuiteAttemptExecutor implements CockpitSuiteAttemptExecutor {
   final String projectId;
   final String workspaceId;
   final String workspaceRoot;
+  final Map<String, String> caseFilePathsByEntryId;
   final String sourceRunRoot;
   final CockpitWorkerLogRedactor redactor;
   final CockpitVerifyLaunchedSession Function() currentSession;
@@ -2765,14 +2840,21 @@ final class _VerifySuiteAttemptExecutor implements CockpitSuiteAttemptExecutor {
     }
 
     final compiled = node.compiledCase;
+    final caseFilePath = caseFilePathsByEntryId[node.entryId];
     late final CockpitTestExecutionPlan plan;
     try {
       final bound = CockpitTestVariableBinder(
-        worldFileReader: cockpitWorkspaceWorldFileReader(workspaceRoot),
+        worldFileReader: cockpitCaseWorldFileReader(
+          workspaceRoot,
+          caseFilePath: caseFilePath,
+        ),
       ).bind(compiled, inputs: node.inputs);
       plan = await cockpitResolvePlanWorldAssets(
         bound,
         sandbox: CockpitWorkspaceFileSandbox(workspaceRoot),
+        fallbackSandbox: caseFilePath == null
+            ? null
+            : CockpitWorkspaceFileSandbox(p.dirname(caseFilePath)),
       );
     } on Object catch (error) {
       return _attemptErrorReport(

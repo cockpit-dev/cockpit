@@ -297,7 +297,7 @@ CockpitCapturedWorldResult cockpitBuildCapturedWorld({
     }
 
     final normalizedHost = _normalizeHostForRule(uri);
-    final port = _nonDefaultPort(uri);
+    final port = _nonDefaultPort(uri, normalizedHost: normalizedHost);
     final query = _extractQuery(uri);
 
     // Omit content-type when it equals the rule's implicit default.
@@ -607,10 +607,15 @@ bool _matchesExcludedHost(Uri uri, List<_HostFilter> excluded) {
   return excluded.any((filter) => filter.matches(host, uri.port));
 }
 
+const Set<String> _loopbackHosts = <String>{'127.0.0.1', 'localhost', '[::1]'};
+
+// Covers both Linux (32768..60999) and IANA/macOS/Windows (49152..65535)
+// OS-assigned ephemeral port ranges.
+const int _ephemeralPortStart = 32768;
+
 bool _isLoopbackNoise(Uri uri, Set<int> excludedPorts) {
   final host = _normalizeHostForRule(uri);
-  const loopbackHosts = <String>{'127.0.0.1', 'localhost', '[::1]'};
-  if (!loopbackHosts.contains(host)) {
+  if (!_loopbackHosts.contains(host)) {
     return false;
   }
   if (excludedPorts.contains(uri.port)) {
@@ -639,12 +644,16 @@ String _normalizeHostForRule(Uri uri) {
   return lower.contains(':') && !lower.startsWith('[') ? '[$lower]' : lower;
 }
 
-int? _nonDefaultPort(Uri uri) {
+int? _nonDefaultPort(Uri uri, {required String normalizedHost}) {
   if (!uri.hasPort) {
     return null;
   }
   if ((uri.isScheme('http') && uri.port == 80) ||
       (uri.isScheme('https') && uri.port == 443)) {
+    return null;
+  }
+  if (_loopbackHosts.contains(normalizedHost) &&
+      uri.port >= _ephemeralPortStart) {
     return null;
   }
   return uri.port;

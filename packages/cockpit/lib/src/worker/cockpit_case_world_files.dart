@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
 
 import '../foundation/cockpit_world_document.dart';
 import '../foundation/cockpit_workspace_file_sandbox.dart';
@@ -13,16 +14,48 @@ import '../test/cockpit_test_world_file.dart';
 CockpitTestWorldFileReader cockpitWorkspaceWorldFileReader(
   String workspaceRoot, {
   int maxBytes = defaultCockpitWorkspaceFileMaxBytes,
+}) => cockpitCaseWorldFileReader(workspaceRoot, maxBytes: maxBytes);
+
+/// Reads the world files of case `world` steps from [workspaceRoot], falling
+/// back to the directory containing [caseFilePath] only when the file does not
+/// exist in [workspaceRoot]. Both roots enforce [CockpitWorkspaceFileSandbox].
+CockpitTestWorldFileReader cockpitCaseWorldFileReader(
+  String workspaceRoot, {
+  String? caseFilePath,
+  int maxBytes = defaultCockpitWorkspaceFileMaxBytes,
 }) {
-  final sandbox = CockpitWorkspaceFileSandbox(
+  final primarySandbox = CockpitWorkspaceFileSandbox(
     workspaceRoot,
     defaultMaxBytes: maxBytes,
   );
+  final fallbackSandbox = caseFilePath == null
+      ? null
+      : CockpitWorkspaceFileSandbox(
+          p.dirname(caseFilePath),
+          defaultMaxBytes: maxBytes,
+        );
+  String readFrom(CockpitWorkspaceFileSandbox sandbox, String file) =>
+      sandbox.readString(file);
   return (file) {
     try {
-      return sandbox.readString(file);
+      return readFrom(primarySandbox, file);
     } on FileSystemException {
-      throw CockpitTestWorldFileException('World file $file is not readable.');
+      if (fallbackSandbox == null) {
+        throw CockpitTestWorldFileException(
+          'World file $file is not readable.',
+        );
+      }
+      try {
+        return readFrom(fallbackSandbox, file);
+      } on FileSystemException {
+        throw CockpitTestWorldFileException(
+          'World file $file is not readable.',
+        );
+      } on FormatException catch (error) {
+        throw CockpitTestWorldFileException(
+          'World file $file is rejected: ${error.message}',
+        );
+      }
     } on FormatException catch (error) {
       throw CockpitTestWorldFileException(
         'World file $file is rejected: ${error.message}',
@@ -32,11 +65,13 @@ CockpitTestWorldFileReader cockpitWorkspaceWorldFileReader(
 }
 
 /// Resolves `http[*].bodyFile` assets on every `world` step inside [plan]
-/// through [sandbox], returning a plan whose world operations carry normalized
-/// `assetSha256` digests and deduplicated upload handles.
+/// through [sandbox] (falling back to [fallbackSandbox] only when an asset is
+/// missing from [sandbox]), returning a plan whose world operations carry
+/// normalized `assetSha256` digests and deduplicated upload handles.
 Future<CockpitTestExecutionPlan> cockpitResolvePlanWorldAssets(
   CockpitTestExecutionPlan plan, {
   required CockpitWorkspaceFileSandbox sandbox,
+  CockpitWorkspaceFileSandbox? fallbackSandbox,
 }) async {
   Future<List<CockpitTestExecutionNode>> resolveNodes(
     List<CockpitTestExecutionNode> nodes,
@@ -50,6 +85,7 @@ Future<CockpitTestExecutionPlan> cockpitResolvePlanWorldAssets(
         final resolved = await cockpitResolveWorldAssets(
           operation.world,
           sandbox: sandbox,
+          fallbackSandbox: fallbackSandbox,
         );
         changed = true;
         next.add(

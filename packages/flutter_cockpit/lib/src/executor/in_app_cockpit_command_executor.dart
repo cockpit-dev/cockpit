@@ -4679,11 +4679,23 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
   }
 
   Future<bool> _settleWithinCommandBudget(Duration budget) async {
-    if (budget <= Duration.zero) {
+    if (budget <= Duration.zero ||
+        _context.cancellationToken?.isCancelled == true) {
       return false;
     }
+    final watch = Stopwatch()..start();
     try {
-      await _postActionSettler().timeout(budget);
+      await _settleCoordinator
+          .ensureVisualFrame(mayAnimate: true)
+          .timeout(budget);
+      if (_context.cancellationToken?.isCancelled == true) {
+        return false;
+      }
+      final remaining = budget - watch.elapsed;
+      if (remaining <= Duration.zero) {
+        return false;
+      }
+      await _postActionSettler().timeout(remaining);
       return true;
     } on TimeoutException {
       return false;
@@ -6226,6 +6238,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       );
     }
 
+    final previousRouteName = _currentRouteName();
     final registry = _extensionRegistry;
     if (registry?.navigationAdapter != null) {
       final result = await registry!.navigate(
@@ -6247,7 +6260,10 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
         );
       }
       try {
-        await _context.postActionSettler();
+        await _stabilizeAfterAction(
+          previousRouteName,
+          commandType: CockpitCommandType.navigate,
+        );
       } on Object {
         // Best-effort settling after navigation completed.
       }
@@ -6305,7 +6321,10 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       );
     }
     try {
-      await _context.postActionSettler();
+      await _stabilizeAfterAction(
+        previousRouteName,
+        commandType: CockpitCommandType.navigate,
+      );
     } on Object {
       // Best-effort settling after pushing route.
     }
@@ -6380,6 +6399,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
         ),
       );
     }
+    final previousRouteName = _currentRouteName();
     final completer = Completer<bool>();
     var awaitingReply = true;
     const codec = JSONMethodCodec();
@@ -6432,7 +6452,14 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       awaitingReply = false;
     }
     try {
-      await _context.postActionSettler();
+      if (handled) {
+        await _stabilizeAfterAction(
+          previousRouteName,
+          commandType: CockpitCommandType.openDeepLink,
+        );
+      } else {
+        await _context.postActionSettler();
+      }
     } on Object {
       // Best-effort settling after dispatching deep link.
     }
@@ -6869,7 +6896,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
           );
         }
         try {
-          ignorePatterns.add(RegExp(item));
+          ignorePatterns.add(RegExp(item, dotAll: true));
         } on FormatException catch (error) {
           return _failureExecution(
             command: command,

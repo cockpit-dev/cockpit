@@ -32,12 +32,18 @@ setup:
       allowFallback: true
       attachToStep: true
 steps:
-  - stepId: verifyInboxDuringRecording
-    description: Assert live state while recording
+  - stepId: openTodayDuringRecording
+    description: Navigate to Today so frame-delta recorders capture motion
     timeoutMs: 12000
     action:
-      type: assertVisible
-      locator: {text: New task}
+      type: tap
+      locator: {text: Today}
+  - stepId: waitForTodayDuringRecording
+    description: Confirm the Today route is active during recording
+    timeoutMs: 12000
+    action:
+      type: waitFor
+      condition: {type: route, route: /today}
   - stepId: captureFrameDuringRecording
     description: Capture a correlated screenshot during recording
     timeoutMs: 20000
@@ -50,6 +56,18 @@ steps:
         attachToStep: true
         profile: acceptance
         allowFallback: true
+  - stepId: returnToInboxDuringRecording
+    description: Navigate back to Inbox to record a second route transition
+    timeoutMs: 12000
+    action:
+      type: tap
+      locator: {text: Inbox}
+  - stepId: waitForInboxDuringRecording
+    description: Confirm the Inbox route is restored during recording
+    timeoutMs: 12000
+    action:
+      type: waitFor
+      condition: {type: route, route: /inbox}
   - stepId: holdStableRecordingWindow
     description: Keep a bounded stable window in the recorded evidence
     timeoutMs: 12000
@@ -60,3 +78,23 @@ finally:
     timeoutMs: 120000
     stopRecording:
       settleMs: 500
+  - stepId: restoreInboxIfNeeded
+    description: Return to Inbox if the case exited while on Today
+    timeoutMs: 12000
+    if:
+      condition: {type: route, route: /today}
+      then:
+        - stepId: tapInboxDuringCleanup
+          timeoutMs: 12000
+          action:
+            type: tap
+            locator: {text: Inbox}
+      else:
+        - stepId: retainCurrentRouteDuringCleanup
+          action: {type: waitForUiIdle, quietMs: 100}
+  - stepId: verifyInboxRestored
+    description: Ensure Inbox is active before subsequent cases run
+    timeoutMs: 12000
+    action:
+      type: waitFor
+      condition: {type: route, route: /inbox}

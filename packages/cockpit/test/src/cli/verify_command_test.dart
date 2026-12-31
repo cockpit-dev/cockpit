@@ -1651,6 +1651,88 @@ profiles:
       expect(caseCode, cockpitVerifyBlockedExitCode);
       expect(caseOut.toString(), contains('broken.world.yaml'));
 
+      final outsideDir = await Directory.systemTemp.createTemp(
+        'cockpit-verify-export-',
+      );
+      addTearDown(() => outsideDir.delete(recursive: true));
+      final outsideCase =
+          File(p.join(outsideDir.path, 'exported_replay.case.yaml'))
+            ..writeAsStringSync('''
+schemaVersion: cockpit.test/v2
+kind: case
+id: exportedReplayCase
+target:
+  platform: macos
+  targetKind: flutterApp
+  plane: semantic
+steps:
+  - stepId: loadWorld
+    world:
+      file: exported_replay.world.yaml
+''');
+      File(
+        p.join(outsideDir.path, 'exported_replay.world.yaml'),
+      ).writeAsStringSync('''
+schemaVersion: cockpit.world/v1
+world: exported-replay
+http:
+  - id: ok
+    path: /ok
+    status: 200
+''');
+      final outsideOut = StringBuffer();
+      final outsideCode = await runVerify(
+        <String>[
+          'verify',
+          '--case',
+          outsideCase.path,
+          '--preflight',
+          '--format',
+          'json',
+          '--view',
+          'full',
+        ],
+        stdout: outsideOut,
+        stderr: StringBuffer(),
+      );
+      expect(outsideCode, cockpitVerifyPassedExitCode, reason: '$outsideOut');
+
+      final traversalCase = File(p.join(outsideDir.path, 'escape.case.yaml'))
+        ..writeAsStringSync('''
+schemaVersion: cockpit.test/v2
+kind: case
+id: escapeCase
+target:
+  platform: macos
+  targetKind: flutterApp
+  plane: semantic
+steps:
+  - stepId: loadWorld
+    world:
+      file: ../escape.world.yaml
+''');
+      final traversalOut = StringBuffer();
+      final traversalCode = await runVerify(
+        <String>[
+          'verify',
+          '--case',
+          traversalCase.path,
+          '--preflight',
+          '--format',
+          'json',
+          '--view',
+          'full',
+        ],
+        stdout: traversalOut,
+        stderr: StringBuffer(),
+      );
+      expect(traversalCode, cockpitVerifyBlockedExitCode);
+      expect(traversalOut.toString(), contains('validationFailed'));
+      expect(
+        traversalOut.toString(),
+        contains('Expected a confined relative path'),
+      );
+
       writeCase('plain.case.yaml', 'plainCase', tags: const <String>['smoke']);
       final emptyUnshardedOut = StringBuffer();
       final emptyUnshardedCode = await runVerify(

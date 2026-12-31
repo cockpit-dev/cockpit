@@ -73,11 +73,13 @@ Future<CockpitDecodedWorldDocument> cockpitDecodeWorldWithAssets(
 }
 
 /// Resolves `http[*].bodyFile` assets on an already-decoded [world] through
-/// [sandbox], verifies per-asset and total byte limits, computes SHA-256
+/// [sandbox] (falling back to [fallbackSandbox] only when an asset is missing
+/// from [sandbox]), verifies per-asset and total byte limits, computes SHA-256
 /// digests, and returns the normalized world alongside deduplicated uploads.
 Future<CockpitDecodedWorldDocument> cockpitResolveWorldAssets(
   CockpitWorld world, {
   required CockpitWorkspaceFileSandbox sandbox,
+  CockpitWorkspaceFileSandbox? fallbackSandbox,
   String path = r'$',
 }) async {
   final hasBodyFile = world.http.any((rule) => rule.bodyFile != null);
@@ -97,9 +99,10 @@ Future<CockpitDecodedWorldDocument> cockpitResolveWorldAssets(
       continue;
     }
 
-    final file = sandbox.resolveFile(
+    final file = _resolveAssetFile(
       bodyFile,
-      maxBytes: cockpitWorldAssetMaximumBytes,
+      sandbox: sandbox,
+      fallbackSandbox: fallbackSandbox,
     );
     final measured = await _hashBoundedFile(
       file,
@@ -151,6 +154,25 @@ Future<CockpitDecodedWorldDocument> cockpitResolveWorldAssets(
     world: normalized,
     assets: uploadsByDigest.values.toList(growable: false),
   );
+}
+
+File _resolveAssetFile(
+  String bodyFile, {
+  required CockpitWorkspaceFileSandbox sandbox,
+  required CockpitWorkspaceFileSandbox? fallbackSandbox,
+}) {
+  try {
+    return sandbox.resolveFile(
+      bodyFile,
+      maxBytes: cockpitWorldAssetMaximumBytes,
+    );
+  } on FileSystemException {
+    if (fallbackSandbox == null) rethrow;
+    return fallbackSandbox.resolveFile(
+      bodyFile,
+      maxBytes: cockpitWorldAssetMaximumBytes,
+    );
+  }
 }
 
 Future<({String sha256, int byteLength})> _hashBoundedFile(

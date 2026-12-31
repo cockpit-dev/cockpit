@@ -376,6 +376,18 @@ final class CockpitDevelopmentSessionMachineLauncher {
     );
   }
 
+  static const Set<String> _chromiumWebDevices = <String>{
+    'chrome',
+    'edge',
+    'chromium',
+  };
+
+  static const List<String> _chromiumAntiThrottlingFlags = <String>[
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
+  ];
+
   List<String> _buildRemoteSessionExtraArgs(
     CockpitLaunchDevelopmentMachineSessionRequest request, {
     required CockpitResolvedRemoteSessionEndpoint endpoint,
@@ -396,8 +408,36 @@ final class CockpitDevelopmentSessionMachineLauncher {
     );
     return cockpitBuildFlutterLaunchArguments(
       userConfiguration: request.launchConfiguration,
-      internalArguments: <String>['--no-dds', ...internalArgs],
+      internalArguments: <String>[
+        '--no-dds',
+        ..._chromiumWebBrowserArgs(request),
+        ...internalArgs,
+      ],
     );
+  }
+
+  List<String> _chromiumWebBrowserArgs(
+    CockpitLaunchDevelopmentMachineSessionRequest request,
+  ) {
+    if (request.platform.trim().toLowerCase() != 'web' ||
+        !_chromiumWebDevices.contains(request.deviceId.trim().toLowerCase())) {
+      return const <String>[];
+    }
+    final userArgs = request.launchConfiguration.flutterArgs;
+    final configuredFlags = <String>{};
+    for (var i = 0; i < userArgs.length; i += 1) {
+      final arg = userArgs[i];
+      if (arg.startsWith('--web-browser-flag=')) {
+        configuredFlags.add(arg.substring('--web-browser-flag='.length));
+      } else if (arg == '--web-browser-flag' && i + 1 < userArgs.length) {
+        configuredFlags.add(userArgs[i + 1]);
+        i += 1;
+      }
+    }
+    return <String>[
+      for (final flag in _chromiumAntiThrottlingFlags)
+        if (!configuredFlags.contains(flag)) '--web-browser-flag=$flag',
+    ];
   }
 
   Future<CockpitResolvedRemoteSessionEndpoint> resolveRemoteSessionEndpoint(

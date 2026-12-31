@@ -111,6 +111,7 @@ Widget buildCockpitDemoDevelopmentApp({
   final resolvedLiveFeedUri = liveFeedUri ?? resolveCockpitDemoLiveFeedUri();
 
   TodoAppService? service;
+  AppLifecycleState? lastLifecycleState;
   FlutterCockpit.markEnvironmentBound(locale: true, themeMode: true);
 
   final resolvedExtension =
@@ -158,6 +159,9 @@ Widget buildCockpitDemoDevelopmentApp({
             navigatorKey: resolvedNavigatorKey,
           );
         },
+        onLifecycleStateChanged: (state) {
+          lastLifecycleState = state;
+        },
       );
     },
   );
@@ -204,6 +208,7 @@ Widget buildCockpitDemoDevelopmentApp({
       interactionRecorderEnabled: _enableInteractionRecorder,
       bindingRecorderEnabled:
           FlutterCockpit.binding.configuration.recorder.enabled,
+      lastLifecycleState: lastLifecycleState?.name,
     ),
     appActions: cockpitDemoAppActions(() => service),
     child: child,
@@ -332,6 +337,7 @@ Map<String, Object?> cockpitDemoAppState({
   required bool runtimeObserverEnabled,
   required bool interactionRecorderEnabled,
   required bool bindingRecorderEnabled,
+  String? lastLifecycleState,
 }) {
   final sync = service?.syncState;
   final settings = service?.settingsState.settings;
@@ -343,6 +349,7 @@ Map<String, Object?> cockpitDemoAppState({
     'interactionRecorderEnabled': interactionRecorderEnabled,
     'bindingRecorderEnabled': bindingRecorderEnabled,
     'defineFile': defineFile,
+    'lastLifecycleState': ?lastLifecycleState,
     if (service != null) ...<String, Object?>{
       'syncStatus': sync?.status.name,
       'pendingTaskCount': sync?.pendingTaskCount,

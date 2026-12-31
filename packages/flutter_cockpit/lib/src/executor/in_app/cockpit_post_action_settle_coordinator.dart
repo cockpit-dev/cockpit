@@ -42,13 +42,17 @@ final class CockpitPostActionSettleCoordinator {
     }
   }
 
-  Future<void> settleBeforeObservation({Duration? timeout}) {
+  Future<void> settleBeforeObservation({
+    Duration? timeout,
+    bool mayAnimate = true,
+  }) {
     return _settleScheduler(
       maxRepeatingFrameWait: _repeatingFrameWait(
         multiplier: 3,
         minimum: _minPostActionRepeatingFrameWait,
       ),
       timeout: timeout,
+      mayAnimate: mayAnimate,
     );
   }
 
@@ -91,6 +95,7 @@ final class CockpitPostActionSettleCoordinator {
   Future<void> _settleScheduler({
     required Duration maxRepeatingFrameWait,
     Duration? timeout,
+    bool mayAnimate = false,
   }) async {
     final effectiveTimeout = timeout == null
         ? _context.interactionPolicy.uiIdleTimeout
@@ -99,7 +104,7 @@ final class CockpitPostActionSettleCoordinator {
       quietWindow: _context.interactionPolicy.uiIdleQuietWindow,
       timeout: effectiveTimeout,
       waitTick: _context.waitTickHandler,
-      ensureVisualFrame: ensureVisualFrame,
+      ensureVisualFrame: () => ensureVisualFrame(mayAnimate: mayAnimate),
       isRouteTransitioning: _isRouteTransitioning,
       isBusy: _hasBusyIdleContributor,
       isCancelled: () => _context.cancellationToken?.isCancelled ?? false,
@@ -284,7 +289,9 @@ final class CockpitPostActionSettleCoordinator {
       CockpitCommandType.increase ||
       CockpitCommandType.decrease ||
       CockpitCommandType.dismiss ||
-      CockpitCommandType.back => true,
+      CockpitCommandType.back ||
+      CockpitCommandType.navigate ||
+      CockpitCommandType.openDeepLink => true,
       _ => false,
     };
   }
@@ -318,7 +325,9 @@ final class CockpitPostActionSettleCoordinator {
       CockpitCommandType.increase ||
       CockpitCommandType.decrease ||
       CockpitCommandType.dismiss ||
-      CockpitCommandType.back => true,
+      CockpitCommandType.back ||
+      CockpitCommandType.navigate ||
+      CockpitCommandType.openDeepLink => true,
       _ => false,
     };
   }

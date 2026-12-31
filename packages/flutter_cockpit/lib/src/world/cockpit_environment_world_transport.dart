@@ -229,12 +229,15 @@ final class CockpitEnvironmentWorldTransport implements CockpitWorldTransport {
   CockpitEnvironmentWorldTransport({
     Future<bool> Function(CockpitWorldViewport? viewport)? onViewportChange,
     CockpitEnvironmentFallbackAction? onFallbackAction,
+    Future<void> Function()? onEnvironmentApplied,
   }) : _onViewportChange = onViewportChange,
-       _onFallbackAction = onFallbackAction;
+       _onFallbackAction = onFallbackAction,
+       _onEnvironmentApplied = onEnvironmentApplied;
 
   final Future<bool> Function(CockpitWorldViewport? viewport)?
   _onViewportChange;
   final CockpitEnvironmentFallbackAction? _onFallbackAction;
+  final Future<void> Function()? _onEnvironmentApplied;
 
   final ValueNotifier<CockpitEnvironmentOverride> _current =
       ValueNotifier<CockpitEnvironmentOverride>(
@@ -369,6 +372,13 @@ final class CockpitEnvironmentWorldTransport implements CockpitWorldTransport {
     _syncDeterministicCursor(next.deterministicCursor);
     _current.value = next;
     _syncCaptureFreeze();
+    final onEnvironmentApplied = _onEnvironmentApplied;
+    if (onEnvironmentApplied != null &&
+        (next != previous ||
+            themeModeFallbackApplied ||
+            localeFallbackApplied)) {
+      await onEnvironmentApplied();
+    }
   }
 
   @override

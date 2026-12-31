@@ -353,19 +353,59 @@ final class CockpitRecordedFlowConverter {
     operation: CockpitTestActionOperationTemplate(action),
   );
 
-  /// Builds the locator chain from ordered candidates: the first
-  /// representable candidate is primary, the rest are its fallbacks.
+  static const Set<String> _genericPrimitiveTypes = <String>{
+    'RichText',
+    'Text',
+    'SelectableText',
+    'Container',
+    'Padding',
+    'Row',
+    'Column',
+    'Stack',
+    'SizedBox',
+    'Center',
+    'Align',
+    'DecoratedBox',
+    'ColoredBox',
+    'ConstrainedBox',
+    'Expanded',
+    'Flexible',
+    'Opacity',
+    'ClipRRect',
+    'ClipRect',
+    'ClipOval',
+    'Material',
+    'InkWell',
+    'InkResponse',
+    'GestureDetector',
+    'Listener',
+    'MouseRegion',
+    'Icon',
+    'Image',
+    'Semantics',
+  };
+
+  /// Builds the locator chain from ordered candidates: drops bare generic
+  /// primitive `type`-only locators outright, drops any remaining bare
+  /// `type`-only candidates when a stronger candidate exists, and sets the
+  /// first surviving candidate as primary with the rest as fallbacks.
   CockpitTestLocatorTemplate? _locator(
     List<CockpitLocatorCandidate> candidates,
   ) {
-    final mapped = <CockpitTestLocatorTemplate?>[
+    final mapped = <CockpitTestLocatorTemplate>[
       for (final candidate in candidates)
-        _locatorFromSelector(candidate.selector),
-    ].whereType<CockpitTestLocatorTemplate>().toList(growable: false);
+        if (_locatorFromSelector(candidate.selector) case final locator?
+            when !_isBareGenericTypeLocator(locator))
+          locator,
+    ];
     if (mapped.isEmpty) {
       return null;
     }
-    final primary = mapped.first;
+    final strong = mapped
+        .where((locator) => !_isBareTypeLocator(locator))
+        .toList(growable: false);
+    final selected = strong.isNotEmpty ? strong : mapped;
+    final primary = selected.first;
     return CockpitTestLocatorTemplate(
       text: primary.text,
       label: primary.label,
@@ -376,9 +416,24 @@ final class CockpitRecordedFlowConverter {
       path: primary.path,
       index: primary.index,
       ancestor: primary.ancestor,
-      fallbacks: mapped.skip(1).toList(growable: false),
+      fallbacks: selected.skip(1).toList(growable: false),
     );
   }
+
+  bool _isBareTypeLocator(CockpitTestLocatorTemplate locator) =>
+      locator.type != null &&
+      locator.text == null &&
+      locator.label == null &&
+      locator.nativeId == null &&
+      locator.testId == null &&
+      locator.role == null &&
+      locator.path == null &&
+      locator.index == null &&
+      locator.ancestor == null;
+
+  bool _isBareGenericTypeLocator(CockpitTestLocatorTemplate locator) =>
+      _isBareTypeLocator(locator) &&
+      _genericPrimitiveTypes.contains(locator.type!.value);
 
   /// Maps one candidate selector to a locator template, preserving `index` and
   /// recursively converting `ancestor`. Signals without a document slot

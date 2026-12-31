@@ -864,6 +864,52 @@ void main() {
     },
   );
 
+  testWidgets('assertNoRuntimeErrors matches ignoreErrorPatterns across lines', (
+    tester,
+  ) async {
+    FlutterCockpit.initialize(
+      const FlutterCockpitConfiguration(initialRouteName: '/'),
+    );
+    final rootKey = GlobalKey<FlutterCockpitRootState>();
+    await tester.pumpWidget(
+      FlutterCockpitRoot(
+        key: rootKey,
+        child: const MaterialApp(home: Scaffold(body: Text('Multiline'))),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final observer =
+        FlutterCockpit.binding.runtimeObserver!
+            as CockpitFlutterRuntimeObserver;
+    observer.recordFlutterFrameworkError(
+      FlutterErrorDetails(
+        exception: FlutterError(
+          'Assertion failed: file:///packages/flutter/lib/src/painting/text_painter.dart:1351:14\n'
+          'debugSize == size\n'
+          'is not true',
+        ),
+        library: 'rendering library',
+      ),
+    );
+
+    final executor = rootKey.currentState!.createCommandExecutor();
+    final result = await executor.execute(
+      CockpitCommand(
+        commandId: 'errors-ignore-multiline',
+        commandType: CockpitCommandType.assertNoRuntimeErrors,
+        parameters: const <String, Object?>{
+          'ignoreErrorPatterns': <String>[
+            r'text_painter\.dart.*debugSize == size',
+          ],
+        },
+      ),
+    );
+    expect(result.success, isTrue, reason: result.error?.message);
+    expect(result.actionResult!['ignoredCount'], 1);
+    expect(result.actionResult!['errorCount'], 0);
+  });
+
   testWidgets(
     'openDeepLink returns deepLinkFailed cleanly on error envelope reply',
     (tester) async {

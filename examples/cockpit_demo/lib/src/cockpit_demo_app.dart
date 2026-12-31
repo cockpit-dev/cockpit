@@ -36,6 +36,7 @@ final class CockpitDemoApp extends StatefulWidget {
     this.nowProvider,
     this.liveFeedUri,
     this.onServiceReady,
+    this.onLifecycleStateChanged,
     super.key,
   });
 
@@ -52,6 +53,9 @@ final class CockpitDemoApp extends StatefulWidget {
   /// Reports the live [TodoAppService] once it is constructed, so hosts such
   /// as the development shell can surface app state and wire extensions.
   final void Function(TodoAppService service)? onServiceReady;
+
+  /// Reports app lifecycle transitions observed by the root state.
+  final ValueChanged<AppLifecycleState>? onLifecycleStateChanged;
 
   static const Set<String> _deepLinkRoutes = <String>{
     '/inbox',
@@ -96,7 +100,8 @@ final class CockpitDemoApp extends StatefulWidget {
   State<CockpitDemoApp> createState() => _CockpitDemoAppState();
 }
 
-final class _CockpitDemoAppState extends State<CockpitDemoApp> {
+final class _CockpitDemoAppState extends State<CockpitDemoApp>
+    with WidgetsBindingObserver {
   final GlobalKey<NavigatorState> _internalNavigatorKey =
       GlobalKey<NavigatorState>();
   late final CockpitDemoDatabase _database =
@@ -139,9 +144,15 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.onServiceReady?.call(_service);
     unawaited(_service.loadSettings());
     unawaited(_service.loadTags());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    widget.onLifecycleStateChanged?.call(state);
   }
 
   @override
@@ -154,6 +165,7 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _routeInformationProvider.dispose();
     _routerDelegate.dispose();
     _service.dispose();

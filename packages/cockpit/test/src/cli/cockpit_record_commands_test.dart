@@ -759,6 +759,32 @@ void main() {
       ]);
       expect(failExit, 1);
       expect(stderr.toString(), contains('Replay mismatch'));
+
+      // Sibling directories inside the workspace use a workspace-relative path
+      // rather than emitting a rejected "../" traversal.
+      verifierPassed = true;
+      stdout.clear();
+      stderr.clear();
+      final siblingDirExit = await verifyRunner().run(<String>[
+        'record',
+        'export',
+        '--endpoint',
+        app.endpoint.toString(),
+        '--out',
+        'flows/separate.case.yaml',
+        '--world-out',
+        'worlds/separate.world.yaml',
+        '--capture-world',
+        '--verify',
+        '--format',
+        'json',
+      ]);
+      expect(siblingDirExit, cockpitSuccessExitCode, reason: stderr.toString());
+      final separateCase = File(
+        p.join(workingDirectory.path, 'flows/separate.case.yaml'),
+      ).readAsStringSync();
+      expect(separateCase, contains('worlds/separate.world.yaml'));
+      expect(separateCase, isNot(contains('../')));
     },
   );
 

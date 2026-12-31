@@ -1164,6 +1164,195 @@ void main() {
       expect(routeSteps.single.routeName, '/details');
     });
 
+    testWidgets(
+      'records a back step before routeChange on CockpitCommandType.back and exports both',
+      (tester) async {
+        FlutterCockpit.initialize(
+          FlutterCockpitConfiguration(
+            recorder: const FlutterCockpitRecorderConfig(enabled: true),
+          ),
+        );
+        final rootKey = GlobalKey<FlutterCockpitRootState>();
+        await tester.pumpWidget(
+          FlutterCockpitRoot(
+            key: rootKey,
+            child: MaterialApp(
+              initialRoute: '/today',
+              navigatorObservers: [FlutterCockpit.navigatorObserver],
+              routes: <String, WidgetBuilder>{
+                '/today': (context) => Scaffold(
+                  body: Center(
+                    child: ElevatedButton(
+                      onPressed: () =>
+                          Navigator.of(context).pushNamed('/settings'),
+                      child: const Text('Open settings'),
+                    ),
+                  ),
+                ),
+                '/settings': (_) => Scaffold(
+                  appBar: AppBar(title: const Text('Settings')),
+                  body: const Center(child: Text('Settings body')),
+                ),
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final recorder = rootKey.currentState!.interactionRecorder!;
+        final executor = rootKey.currentState!.createCommandExecutor(
+          postActionSettler: tester.pump,
+          waitTickHandler: tester.pump,
+        );
+
+        await tester.tap(find.text('Open settings'));
+        await tester.pumpAndSettle();
+        expect(FlutterCockpit.binding.currentRouteName.value, '/settings');
+
+        recorder.start();
+        final result = await executor.execute(
+          CockpitCommand(
+            commandId: 'back-1',
+            commandType: CockpitCommandType.back,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await pumpSettleWindow(tester);
+
+        expect(result.success, isTrue, reason: result.error?.message);
+        expect(
+          recorder.steps.map((step) => step.kind).toList(),
+          <CockpitInteractionStepKind>[
+            CockpitInteractionStepKind.back,
+            CockpitInteractionStepKind.routeChange,
+          ],
+          reason: recorder.steps
+              .map(
+                (step) =>
+                    '${step.kind.name}(from=${step.fromRouteName},to=${step.routeName})',
+              )
+              .join(', '),
+        );
+        expect(recorder.steps[0].routeName, '/settings');
+        expect(recorder.steps[1].fromRouteName, '/settings');
+        expect(recorder.steps[1].routeName, '/today');
+
+        final bundle = recorder.export();
+        final exportedSteps = (bundle.caseDocument['steps']! as List<Object?>)
+            .cast<Map<String, Object?>>();
+        expect(exportedSteps, hasLength(2));
+        expect(
+          (exportedSteps[0]['action']! as Map<String, Object?>)['type'],
+          'back',
+        );
+        final waitAction = exportedSteps[1]['action']! as Map<String, Object?>;
+        expect(waitAction['type'], 'waitFor');
+        expect(waitAction['condition'], <String, Object?>{
+          'type': 'route',
+          'route': '/today',
+        });
+        expect(
+          bundle.caseYaml.indexOf('type: back'),
+          lessThan(bundle.caseYaml.indexOf('route: /today')),
+        );
+      },
+    );
+
+    testWidgets(
+      'tapping an in-app BackButton records tap and routeChange without a back step',
+      (tester) async {
+        final recorder = await pumpRecordingApp(
+          tester,
+          child: MaterialApp(
+            initialRoute: '/today',
+            navigatorObservers: [FlutterCockpit.navigatorObserver],
+            routes: <String, WidgetBuilder>{
+              '/today': (context) => Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () =>
+                        Navigator.of(context).pushNamed('/settings'),
+                    child: const Text('Open settings'),
+                  ),
+                ),
+              ),
+              '/settings': (_) => Scaffold(
+                appBar: AppBar(title: const Text('Settings')),
+                body: const Center(child: Text('Settings body')),
+              ),
+            },
+          ),
+        );
+
+        await tester.tap(find.text('Open settings'));
+        await tester.pumpAndSettle();
+
+        recorder.start();
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        await pumpSettleWindow(tester);
+
+        expect(
+          recorder.steps.map((step) => step.kind).toList(),
+          <CockpitInteractionStepKind>[
+            CockpitInteractionStepKind.tap,
+            CockpitInteractionStepKind.routeChange,
+          ],
+        );
+        expect(
+          recorder.steps.where(
+            (step) => step.kind == CockpitInteractionStepKind.back,
+          ),
+          isEmpty,
+        );
+        expect(recorder.steps[1].fromRouteName, '/settings');
+        expect(recorder.steps[1].routeName, '/today');
+      },
+    );
+
+    testWidgets('records no back step when back is not handled at root', (
+      tester,
+    ) async {
+      FlutterCockpit.initialize(
+        FlutterCockpitConfiguration(
+          recorder: const FlutterCockpitRecorderConfig(enabled: true),
+        ),
+      );
+      final rootKey = GlobalKey<FlutterCockpitRootState>();
+      await tester.pumpWidget(
+        FlutterCockpitRoot(
+          key: rootKey,
+          child: MaterialApp(
+            initialRoute: '/today',
+            navigatorObservers: [FlutterCockpit.navigatorObserver],
+            routes: <String, WidgetBuilder>{
+              '/today': (_) =>
+                  const Scaffold(body: Center(child: Text('Today'))),
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final recorder = rootKey.currentState!.interactionRecorder!;
+      final executor = rootKey.currentState!.createCommandExecutor(
+        postActionSettler: tester.pump,
+        waitTickHandler: tester.pump,
+      );
+
+      recorder.start();
+      final result = await executor.execute(
+        CockpitCommand(
+          commandId: 'back-at-root',
+          commandType: CockpitCommandType.back,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(result.success, isFalse);
+      expect(recorder.steps, isEmpty);
+    });
+
     testWidgets('records a gesture-driven route change without an observer', (
       tester,
     ) async {
