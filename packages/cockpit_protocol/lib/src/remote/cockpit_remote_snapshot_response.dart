@@ -1,3 +1,4 @@
+import '../foundation/cockpit_json_read.dart';
 import '../runtime/cockpit_snapshot.dart';
 import 'cockpit_remote_artifact_download.dart';
 
@@ -36,22 +37,22 @@ final class CockpitRemoteSnapshotResponse {
     Map<String, Object?> json, {
     String path = r'$',
   }) {
-    final snapshotJson = json['snapshot'] as Map<Object?, Object?>;
-    final downloadsJson =
-        json['artifactDownloads'] as List<Object?>? ?? const <Object?>[];
+    final snapshotJson = cockpitReadObject(json['snapshot'], '$path.snapshot');
+    final downloadsJson = json['artifactDownloads'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['artifactDownloads'], '$path.artifactDownloads');
     return CockpitRemoteSnapshotResponse(
-      snapshot: CockpitSnapshot.fromJson(
-        Map<String, Object?>.from(snapshotJson),
-        path: '$path.snapshot',
-      ),
-      artifactDownloads: downloadsJson
-          .cast<Map<Object?, Object?>>()
-          .map(
-            (download) => CockpitRemoteArtifactDownload.fromJson(
-              Map<String, Object?>.from(download),
+      snapshot: CockpitSnapshot.fromJson(snapshotJson, path: '$path.snapshot'),
+      artifactDownloads: <CockpitRemoteArtifactDownload>[
+        for (var index = 0; index < downloadsJson.length; index += 1)
+          CockpitRemoteArtifactDownload.fromJson(
+            cockpitReadObject(
+              downloadsJson[index],
+              '$path.artifactDownloads[$index]',
             ),
-          )
-          .toList(growable: false),
+            path: '$path.artifactDownloads[$index]',
+          ),
+      ],
     );
   }
 

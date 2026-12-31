@@ -15,7 +15,7 @@ Use the authenticated Supervisor and resolve explicit identities:
 cockpit daemon status
 cockpit target discover
 cockpit target inspect --target-id <targetId> --profile minimal
-cockpit operation list --workspace-id <workspaceId>
+cockpit op list --workspace-id <workspaceId>
 ```
 
 Use a validated `cockpit.test/v2` case or suite for reusable E2E. Prefer

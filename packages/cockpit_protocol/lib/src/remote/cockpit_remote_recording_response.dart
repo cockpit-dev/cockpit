@@ -1,3 +1,4 @@
+import '../foundation/cockpit_json_read.dart';
 import '../recording/cockpit_recording_result.dart';
 import 'cockpit_remote_artifact_download.dart';
 
@@ -21,22 +22,26 @@ final class CockpitRemoteRecordingResponse {
   };
 
   /// Decodes a CockpitRemoteRecordingResponse from a JSON object.
-  factory CockpitRemoteRecordingResponse.fromJson(Map<String, Object?> json) {
-    final resultJson = json['result'] as Map<Object?, Object?>;
-    final downloadsJson =
-        json['artifactDownloads'] as List<Object?>? ?? const <Object?>[];
+  factory CockpitRemoteRecordingResponse.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
+    final resultJson = cockpitReadObject(json['result'], '$path.result');
+    final downloadsJson = json['artifactDownloads'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['artifactDownloads'], '$path.artifactDownloads');
     return CockpitRemoteRecordingResponse(
-      result: CockpitRecordingResult.fromJson(
-        Map<String, Object?>.from(resultJson),
-      ),
-      artifactDownloads: downloadsJson
-          .cast<Map<Object?, Object?>>()
-          .map(
-            (download) => CockpitRemoteArtifactDownload.fromJson(
-              Map<String, Object?>.from(download),
+      result: CockpitRecordingResult.fromJson(resultJson),
+      artifactDownloads: <CockpitRemoteArtifactDownload>[
+        for (var index = 0; index < downloadsJson.length; index += 1)
+          CockpitRemoteArtifactDownload.fromJson(
+            cockpitReadObject(
+              downloadsJson[index],
+              '$path.artifactDownloads[$index]',
             ),
-          )
-          .toList(growable: false),
+            path: '$path.artifactDownloads[$index]',
+          ),
+      ],
     );
   }
 

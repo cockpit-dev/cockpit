@@ -3,6 +3,7 @@ import 'package:collection/collection.dart';
 import '../capture/cockpit_capture_kind.dart';
 import '../capture/cockpit_capture_profile.dart';
 import '../errors/cockpit_command_error.dart';
+import '../foundation/cockpit_json_read.dart';
 import '../model/cockpit_artifact_ref.dart';
 import 'cockpit_command_type.dart';
 import 'cockpit_locator_resolution.dart';
@@ -92,19 +93,36 @@ final class CockpitCommandResult {
     Map<String, Object?> json, {
     String path = r'$',
   }) {
-    final locatorResolutionJson =
-        json['locatorResolution'] as Map<Object?, Object?>?;
-    final errorJson = json['error'] as Map<Object?, Object?>?;
-    final snapshotJson = json['snapshot'] as Map<Object?, Object?>?;
-    final surfaceJson = json['surface'] as Map<Object?, Object?>?;
-    final appStateJson = json['appState'] as Map<Object?, Object?>?;
-    final actionResultJson = json['actionResult'] as Map<Object?, Object?>?;
+    final locatorResolutionJson = cockpitReadOptionalObject(
+      json['locatorResolution'],
+      '$path.locatorResolution',
+    );
+    final errorJson = cockpitReadOptionalObject(json['error'], '$path.error');
+    final snapshotJson = cockpitReadOptionalObject(
+      json['snapshot'],
+      '$path.snapshot',
+    );
+    final surfaceJson = cockpitReadOptionalObject(
+      json['surface'],
+      '$path.surface',
+    );
+    final appStateJson = cockpitReadOptionalObject(
+      json['appState'],
+      '$path.appState',
+    );
+    final actionResultJson = cockpitReadOptionalObject(
+      json['actionResult'],
+      '$path.actionResult',
+    );
+    final rawArtifacts = json['artifacts'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['artifacts'], '$path.artifacts');
     final requestedCaptureProfile = json['requestedCaptureProfile'];
     final resolvedCaptureKind = json['resolvedCaptureKind'];
 
     return CockpitCommandResult(
-      success: json['success']! as bool,
-      commandId: json['commandId']! as String,
+      success: cockpitReadBool(json['success'], '$path.success'),
+      commandId: cockpitReadString(json['commandId'], '$path.commandId'),
       commandType: CockpitCommandType.fromJson(
         json['commandType'],
         path: '$path.commandType',
@@ -112,41 +130,47 @@ final class CockpitCommandResult {
       locatorResolution: locatorResolutionJson == null
           ? null
           : CockpitLocatorResolution.fromJson(
-              Map<String, Object?>.from(locatorResolutionJson),
+              locatorResolutionJson,
               path: '$path.locatorResolution',
             ),
-      durationMs: json['durationMs']! as int,
-      artifacts: (json['artifacts'] as List<Object?>? ?? const <Object?>[])
-          .cast<Map<Object?, Object?>>()
-          .map(
-            (item) =>
-                CockpitArtifactRef.fromJson(Map<String, Object?>.from(item)),
-          )
-          .toList(growable: false),
-      snapshot: snapshotJson == null
-          ? null
-          : Map<String, Object?>.from(snapshotJson),
+      durationMs: cockpitReadInt(json['durationMs'], '$path.durationMs'),
+      artifacts: <CockpitArtifactRef>[
+        for (var index = 0; index < rawArtifacts.length; index += 1)
+          CockpitArtifactRef.fromJson(
+            cockpitReadObject(rawArtifacts[index], '$path.artifacts[$index]'),
+            path: '$path.artifacts[$index]',
+          ),
+      ],
+      snapshot: snapshotJson,
       requestedCaptureProfile: requestedCaptureProfile == null
           ? null
-          : CockpitCaptureProfile.fromJson(requestedCaptureProfile),
+          : CockpitCaptureProfile.fromJson(
+              requestedCaptureProfile,
+              path: '$path.requestedCaptureProfile',
+            ),
       resolvedCaptureKind: resolvedCaptureKind == null
           ? null
-          : CockpitCaptureKind.fromJson(resolvedCaptureKind),
-      usedCaptureFallback: json['usedCaptureFallback'] as bool? ?? false,
-      degradationReason: json['degradationReason'] as String?,
-      surface: surfaceJson == null
-          ? null
-          : Map<String, Object?>.from(surfaceJson),
-      appState: appStateJson == null
-          ? null
-          : Map<String, Object?>.from(appStateJson),
-      actionResult: actionResultJson == null
-          ? null
-          : Map<String, Object?>.from(actionResultJson),
-      changed: json['changed'] as bool?,
+          : CockpitCaptureKind.fromJson(
+              resolvedCaptureKind,
+              path: '$path.resolvedCaptureKind',
+            ),
+      usedCaptureFallback:
+          cockpitReadOptionalBool(
+            json['usedCaptureFallback'],
+            '$path.usedCaptureFallback',
+          ) ??
+          false,
+      degradationReason: cockpitReadOptionalString(
+        json['degradationReason'],
+        '$path.degradationReason',
+      ),
+      surface: surfaceJson,
+      appState: appStateJson,
+      actionResult: actionResultJson,
+      changed: cockpitReadOptionalBool(json['changed'], '$path.changed'),
       error: errorJson == null
           ? null
-          : CockpitCommandError.fromJson(Map<String, Object?>.from(errorJson)),
+          : CockpitCommandError.fromJson(errorJson, path: '$path.error'),
     );
   }
 

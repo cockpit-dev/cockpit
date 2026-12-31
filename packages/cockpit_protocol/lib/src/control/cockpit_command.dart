@@ -1,5 +1,6 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_json_read.dart';
 import '../runtime/cockpit_snapshot_options.dart';
 import 'cockpit_capture_failure_policy.dart';
 import 'cockpit_capture_policy.dart';
@@ -54,41 +55,54 @@ final class CockpitCommand {
     Map<String, Object?> json, {
     String path = r'$',
   }) {
-    final locatorJson = json['locator'] as Map<Object?, Object?>?;
-    final snapshotOptionsJson =
-        json['snapshotOptions'] as Map<Object?, Object?>?;
-    final screenshotRequestJson =
-        json['screenshotRequest'] as Map<Object?, Object?>?;
+    final locatorJson = cockpitReadOptionalObject(
+      json['locator'],
+      '$path.locator',
+    );
+    final snapshotOptionsJson = cockpitReadOptionalObject(
+      json['snapshotOptions'],
+      '$path.snapshotOptions',
+    );
+    final screenshotRequestJson = cockpitReadOptionalObject(
+      json['screenshotRequest'],
+      '$path.screenshotRequest',
+    );
+    final parametersJson = cockpitReadOptionalObject(
+      json['parameters'],
+      '$path.parameters',
+    );
 
     return CockpitCommand(
-      commandId: json['commandId']! as String,
+      commandId: cockpitReadString(json['commandId'], '$path.commandId'),
       commandType: CockpitCommandType.fromJson(
         json['commandType'],
         path: '$path.commandType',
       ),
       locator: locatorJson == null
           ? null
-          : CockpitLocator.fromJson(Map<String, Object?>.from(locatorJson)),
-      parameters: Map<String, Object?>.from(
-        (json['parameters'] as Map<Object?, Object?>?) ??
-            const <Object?, Object?>{},
-      ),
+          : CockpitLocator.fromJson(locatorJson, path: '$path.locator'),
+      parameters: parametersJson ?? const <String, Object?>{},
       capturePolicy: json['capturePolicy'] == null
           ? CockpitCapturePolicy.none
-          : CockpitCapturePolicy.fromJson(json['capturePolicy']),
+          : CockpitCapturePolicy.fromJson(
+              json['capturePolicy'],
+              path: '$path.capturePolicy',
+            ),
       captureFailurePolicy: json['captureFailurePolicy'] == null
           ? CockpitCaptureFailurePolicy.failCommand
-          : CockpitCaptureFailurePolicy.fromJson(json['captureFailurePolicy']),
-      timeoutMs: json['timeoutMs'] as int?,
+          : CockpitCaptureFailurePolicy.fromJson(
+              json['captureFailurePolicy'],
+              path: '$path.captureFailurePolicy',
+            ),
+      timeoutMs: cockpitReadOptionalInt(json['timeoutMs'], '$path.timeoutMs'),
       snapshotOptions: snapshotOptionsJson == null
           ? null
-          : CockpitSnapshotOptions.fromJson(
-              Map<String, Object?>.from(snapshotOptionsJson),
-            ),
+          : CockpitSnapshotOptions.fromJson(snapshotOptionsJson),
       screenshotRequest: screenshotRequestJson == null
           ? null
           : CockpitScreenshotRequest.fromJson(
-              Map<String, Object?>.from(screenshotRequestJson),
+              screenshotRequestJson,
+              path: '$path.screenshotRequest',
             ),
     );
   }

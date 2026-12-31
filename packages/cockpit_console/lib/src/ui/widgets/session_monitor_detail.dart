@@ -81,7 +81,7 @@ final class SessionMonitorDetailPane extends HookConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _SessionHeader(session: currentSession),
+        _SessionHeader(session: currentSession, detail: currentDetail),
         Divider(height: 1, color: context.consoleColors.border),
         _SectionTabs(
           selected: section,
@@ -117,13 +117,27 @@ final class SessionMonitorDetailPane extends HookConsumerWidget {
 }
 
 final class _SessionHeader extends ConsumerWidget {
-  const _SessionHeader({required this.session});
+  const _SessionHeader({required this.session, required this.detail});
 
   final MonitoredSession session;
+  final SessionMonitorDetail detail;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final colors = context.consoleColors;
+    final world = detail.world;
+    final worldActive = world?['active'] == true || session.worldName != null;
+    final worldName = (world?['world'] as String?) ?? session.worldName ?? '';
+    final worldRules = world?['rules'] is List
+        ? (world!['rules']! as List).whereType<Map>()
+        : const Iterable<Map>.empty();
+    final worldHits = world?['rules'] is List
+        ? worldRules.fold<int>(
+            0,
+            (total, rule) =>
+                total + (rule['hits'] is int ? rule['hits']! as int : 0),
+          )
+        : session.worldHitCount;
     void go(ConsoleNavDestination destination) {
       ref
           .read(selectedWorkspaceIdProvider.notifier)
@@ -139,26 +153,33 @@ final class _SessionHeader extends ConsumerWidget {
           final identity = Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: sessionStatusColor(context, session),
-                      shape: BoxShape.circle,
-                    ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: sessionStatusColor(context, session),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          '${session.projectName} · ${session.platform}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      '${session.projectName} · ${session.platform}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 7,
@@ -178,6 +199,37 @@ final class _SessionHeader extends ConsumerWidget {
                       ),
                     ),
                   ),
+                  if (worldActive && worldName.isNotEmpty)
+                    Container(
+                      key: const ValueKey('session-world-badge'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: ConsoleShapes.decoration(
+                        color: colors.accentSubtle,
+                        radius: 6,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            LucideIcons.globe,
+                            size: 11,
+                            color: colors.accentSubtleFg,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            context.t.sessions.world.headerBadge(
+                              name: worldName,
+                              hits: worldHits,
+                            ),
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(color: colors.accentSubtleFg),
+                          ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(height: 4),

@@ -93,6 +93,7 @@ final class DocumentsScreen extends HookConsumerWidget {
                           !await _confirmDiscardDocumentEdits(context)) {
                         return;
                       }
+                      if (!context.mounted) return;
                       ref.read(documentProvider.notifier).newDocument();
                     },
               onSelect: (document) async {
@@ -104,6 +105,7 @@ final class DocumentsScreen extends HookConsumerWidget {
                     !await _confirmDiscardDocumentEdits(context)) {
                   return;
                 }
+                if (!context.mounted) return;
                 try {
                   await ref
                       .read(documentProvider.notifier)

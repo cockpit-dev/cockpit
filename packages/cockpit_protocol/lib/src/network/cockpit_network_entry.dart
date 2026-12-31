@@ -1,5 +1,7 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_enum.dart';
+import '../foundation/cockpit_json_read.dart';
 import '../world/cockpit_world_state.dart';
 import 'cockpit_web_socket_activity.dart';
 
@@ -120,60 +122,108 @@ final class CockpitNetworkEntry {
   };
 
   /// Decodes a CockpitNetworkEntry from a JSON object.
-  factory CockpitNetworkEntry.fromJson(Map<String, Object?> json) {
+  factory CockpitNetworkEntry.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
+    final webSocketJson = cockpitReadOptionalObject(
+      json['webSocket'],
+      '$path.webSocket',
+    );
+    final worldJson = cockpitReadOptionalObject(json['world'], '$path.world');
+    final rawHints = json['unmatchedHints'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['unmatchedHints'], '$path.unmatchedHints');
     return CockpitNetworkEntry(
-      requestId: json['requestId']! as String,
-      method: json['method']! as String,
-      uri: json['uri']! as String,
-      startedAt: DateTime.parse(json['startedAt']! as String).toUtc(),
-      durationMs: json['durationMs'] as int? ?? 0,
-      protocol: CockpitNetworkProtocol.values.byName(
-        json['protocol'] as String? ?? CockpitNetworkProtocol.http.name,
+      requestId: cockpitReadString(json['requestId'], '$path.requestId'),
+      method: cockpitReadString(json['method'], '$path.method'),
+      uri: cockpitReadString(json['uri'], '$path.uri'),
+      startedAt: cockpitReadUtcDateTime(json['startedAt'], '$path.startedAt'),
+      durationMs:
+          cockpitReadOptionalInt(json['durationMs'], '$path.durationMs') ?? 0,
+      protocol: json['protocol'] == null
+          ? CockpitNetworkProtocol.http
+          : cockpitEnumFromJson(
+              json['protocol'],
+              CockpitNetworkProtocol.values,
+              '$path.protocol',
+            ),
+      state: json['state'] == null
+          ? CockpitNetworkState.complete
+          : cockpitEnumFromJson(
+              json['state'],
+              CockpitNetworkState.values,
+              '$path.state',
+            ),
+      updatedAt: cockpitReadOptionalUtcDateTime(
+        json['updatedAt'],
+        '$path.updatedAt',
       ),
-      state: CockpitNetworkState.values.byName(
-        json['state'] as String? ?? CockpitNetworkState.complete.name,
+      statusCode: cockpitReadOptionalInt(
+        json['statusCode'],
+        '$path.statusCode',
       ),
-      updatedAt: json['updatedAt'] == null
-          ? null
-          : DateTime.parse(json['updatedAt']! as String).toUtc(),
-      statusCode: json['statusCode'] as int?,
-      requestHeaders: Map<String, String>.from(
-        (json['requestHeaders'] as Map<Object?, Object?>?) ??
-            const <Object?, Object?>{},
+      requestHeaders: json['requestHeaders'] == null
+          ? const <String, String>{}
+          : cockpitReadStringMap(
+              json['requestHeaders'],
+              '$path.requestHeaders',
+            ),
+      responseHeaders: json['responseHeaders'] == null
+          ? const <String, String>{}
+          : cockpitReadStringMap(
+              json['responseHeaders'],
+              '$path.responseHeaders',
+            ),
+      requestBodyPreview: cockpitReadOptionalString(
+        json['requestBodyPreview'],
+        '$path.requestBodyPreview',
       ),
-      responseHeaders: Map<String, String>.from(
-        (json['responseHeaders'] as Map<Object?, Object?>?) ??
-            const <Object?, Object?>{},
+      responseBodyPreview: cockpitReadOptionalString(
+        json['responseBodyPreview'],
+        '$path.responseBodyPreview',
       ),
-      requestBodyPreview: json['requestBodyPreview'] as String?,
-      responseBodyPreview: json['responseBodyPreview'] as String?,
-      requestBodyBytes: json['requestBodyBytes'] as int? ?? 0,
-      responseBodyBytes: json['responseBodyBytes'] as int? ?? 0,
-      requestBodyTruncated: json['requestBodyTruncated'] as bool? ?? false,
-      responseBodyTruncated: json['responseBodyTruncated'] as bool? ?? false,
-      webSocket: json['webSocket'] == null
+      requestBodyBytes:
+          cockpitReadOptionalInt(
+            json['requestBodyBytes'],
+            '$path.requestBodyBytes',
+          ) ??
+          0,
+      responseBodyBytes:
+          cockpitReadOptionalInt(
+            json['responseBodyBytes'],
+            '$path.responseBodyBytes',
+          ) ??
+          0,
+      requestBodyTruncated:
+          cockpitReadOptionalBool(
+            json['requestBodyTruncated'],
+            '$path.requestBodyTruncated',
+          ) ??
+          false,
+      responseBodyTruncated:
+          cockpitReadOptionalBool(
+            json['responseBodyTruncated'],
+            '$path.responseBodyTruncated',
+          ) ??
+          false,
+      webSocket: webSocketJson == null
           ? null
           : CockpitWebSocketActivity.fromJson(
-              Map<String, Object?>.from(
-                json['webSocket']! as Map<Object?, Object?>,
-              ),
+              webSocketJson,
+              path: '$path.webSocket',
             ),
-      error: json['error'] as String?,
-      world: json['world'] == null
+      error: cockpitReadOptionalString(json['error'], '$path.error'),
+      world: worldJson == null
           ? null
-          : CockpitWorldMarker.fromJson(
-              Map<String, Object?>.from(
-                json['world']! as Map<Object?, Object?>,
-              ),
-            ),
-      unmatchedHints:
-          (json['unmatchedHints'] as List<Object?>? ?? const <Object?>[])
-              .map(
-                (hint) => CockpitWorldUnmatchedHint.fromJson(
-                  Map<String, Object?>.from(hint! as Map<Object?, Object?>),
-                ),
-              )
-              .toList(growable: false),
+          : CockpitWorldMarker.fromJson(worldJson, path: '$path.world'),
+      unmatchedHints: <CockpitWorldUnmatchedHint>[
+        for (var index = 0; index < rawHints.length; index += 1)
+          CockpitWorldUnmatchedHint.fromJson(
+            cockpitReadObject(rawHints[index], '$path.unmatchedHints[$index]'),
+            path: '$path.unmatchedHints[$index]',
+          ),
+      ],
     );
   }
 

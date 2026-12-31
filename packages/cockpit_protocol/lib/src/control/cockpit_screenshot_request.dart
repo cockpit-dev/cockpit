@@ -1,5 +1,6 @@
-import '../runtime/cockpit_snapshot_options.dart';
 import '../capture/cockpit_capture_profile.dart';
+import '../foundation/cockpit_json_read.dart';
+import '../runtime/cockpit_snapshot_options.dart';
 import 'cockpit_locator.dart';
 
 enum CockpitScreenshotReason {
@@ -14,16 +15,11 @@ enum CockpitScreenshotReason {
 
   final String jsonValue;
 
-  static CockpitScreenshotReason fromJson(Object? json) {
-    return values.firstWhere(
-      (reason) => reason.jsonValue == json,
-      orElse: () => throw ArgumentError.value(
-        json,
-        'json',
-        'Unsupported screenshot reason.',
-      ),
-    );
-  }
+  static CockpitScreenshotReason fromJson(
+    Object? json, {
+    String path = r'$.reason',
+  }) =>
+      cockpitReadJsonValueEnum(json, values, (value) => value.jsonValue, path);
 }
 
 final class CockpitScreenshotRequest {
@@ -63,27 +59,49 @@ final class CockpitScreenshotRequest {
   };
 
   /// Decodes a CockpitScreenshotRequest from a JSON object.
-  factory CockpitScreenshotRequest.fromJson(Map<String, Object?> json) {
-    final snapshotOptionsJson =
-        json['snapshotOptions'] as Map<Object?, Object?>?;
-    final cropLocatorJson = json['cropLocator'] as Map<Object?, Object?>?;
+  factory CockpitScreenshotRequest.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
+    final snapshotOptionsJson = cockpitReadOptionalObject(
+      json['snapshotOptions'],
+      '$path.snapshotOptions',
+    );
+    final cropLocatorJson = cockpitReadOptionalObject(
+      json['cropLocator'],
+      '$path.cropLocator',
+    );
     return CockpitScreenshotRequest(
-      reason: CockpitScreenshotReason.fromJson(json['reason']),
-      name: json['name']! as String,
-      includeSnapshot: json['includeSnapshot'] as bool? ?? false,
-      attachToStep: json['attachToStep'] as bool? ?? false,
+      reason: CockpitScreenshotReason.fromJson(
+        json['reason'],
+        path: '$path.reason',
+      ),
+      name: cockpitReadString(json['name'], '$path.name'),
+      includeSnapshot:
+          cockpitReadOptionalBool(
+            json['includeSnapshot'],
+            '$path.includeSnapshot',
+          ) ??
+          false,
+      attachToStep:
+          cockpitReadOptionalBool(json['attachToStep'], '$path.attachToStep') ??
+          false,
       snapshotOptions: snapshotOptionsJson == null
           ? null
-          : CockpitSnapshotOptions.fromJson(
-              Map<String, Object?>.from(snapshotOptionsJson),
-            ),
+          : CockpitSnapshotOptions.fromJson(snapshotOptionsJson),
       profile: json['profile'] == null
           ? null
-          : CockpitCaptureProfile.fromJson(json['profile']),
-      allowFallback: json['allowFallback'] as bool?,
+          : CockpitCaptureProfile.fromJson(
+              json['profile'],
+              path: '$path.profile',
+            ),
+      allowFallback: cockpitReadOptionalBool(
+        json['allowFallback'],
+        '$path.allowFallback',
+      ),
       cropLocator: cropLocatorJson == null
           ? null
-          : CockpitLocator.fromJson(Map<String, Object?>.from(cropLocatorJson)),
+          : CockpitLocator.fromJson(cropLocatorJson, path: '$path.cropLocator'),
     );
   }
 

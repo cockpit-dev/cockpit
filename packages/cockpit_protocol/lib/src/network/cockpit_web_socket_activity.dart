@@ -1,5 +1,8 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_enum.dart';
+import '../foundation/cockpit_json_read.dart';
+
 enum CockpitWebSocketDirection { sent, received }
 
 enum CockpitWebSocketFrameKind { continuation, text, binary, close, ping, pong }
@@ -39,18 +42,34 @@ final class CockpitWebSocketFrame {
   };
 
   /// Decodes a CockpitWebSocketFrame from a JSON object.
-  factory CockpitWebSocketFrame.fromJson(Map<String, Object?> json) {
+  factory CockpitWebSocketFrame.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
     return CockpitWebSocketFrame(
-      sequence: json['sequence']! as int,
-      direction: CockpitWebSocketDirection.values.byName(
-        json['direction']! as String,
+      sequence: cockpitReadInt(json['sequence'], '$path.sequence'),
+      direction: cockpitEnumFromJson(
+        json['direction'],
+        CockpitWebSocketDirection.values,
+        '$path.direction',
       ),
-      kind: CockpitWebSocketFrameKind.values.byName(json['kind']! as String),
-      at: DateTime.parse(json['at']! as String).toUtc(),
-      payloadBytes: json['payloadBytes']! as int,
-      finalFragment: json['finalFragment'] as bool? ?? true,
-      compressed: json['compressed'] as bool? ?? false,
-      preview: json['preview'] as String?,
+      kind: cockpitEnumFromJson(
+        json['kind'],
+        CockpitWebSocketFrameKind.values,
+        '$path.kind',
+      ),
+      at: cockpitReadUtcDateTime(json['at'], '$path.at'),
+      payloadBytes: cockpitReadInt(json['payloadBytes'], '$path.payloadBytes'),
+      finalFragment:
+          cockpitReadOptionalBool(
+            json['finalFragment'],
+            '$path.finalFragment',
+          ) ??
+          true,
+      compressed:
+          cockpitReadOptionalBool(json['compressed'], '$path.compressed') ??
+          false,
+      preview: cockpitReadOptionalString(json['preview'], '$path.preview'),
     );
   }
 
@@ -112,20 +131,43 @@ final class CockpitWebSocketActivity {
   };
 
   /// Decodes a CockpitWebSocketActivity from a JSON object.
-  factory CockpitWebSocketActivity.fromJson(Map<String, Object?> json) {
+  factory CockpitWebSocketActivity.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
+    final rawFrames = json['recentFrames'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['recentFrames'], '$path.recentFrames');
     return CockpitWebSocketActivity(
-      sentFrames: json['sentFrames'] as int? ?? 0,
-      receivedFrames: json['receivedFrames'] as int? ?? 0,
-      sentBytes: json['sentBytes'] as int? ?? 0,
-      receivedBytes: json['receivedBytes'] as int? ?? 0,
-      recentFrames: (json['recentFrames'] as List<Object?>? ?? const [])
-          .map(
-            (frame) => CockpitWebSocketFrame.fromJson(
-              Map<String, Object?>.from(frame! as Map<Object?, Object?>),
-            ),
-          )
-          .toList(growable: false),
-      framesTruncated: json['framesTruncated'] as bool? ?? false,
+      sentFrames:
+          cockpitReadOptionalInt(json['sentFrames'], '$path.sentFrames') ?? 0,
+      receivedFrames:
+          cockpitReadOptionalInt(
+            json['receivedFrames'],
+            '$path.receivedFrames',
+          ) ??
+          0,
+      sentBytes:
+          cockpitReadOptionalInt(json['sentBytes'], '$path.sentBytes') ?? 0,
+      receivedBytes:
+          cockpitReadOptionalInt(
+            json['receivedBytes'],
+            '$path.receivedBytes',
+          ) ??
+          0,
+      recentFrames: <CockpitWebSocketFrame>[
+        for (var index = 0; index < rawFrames.length; index += 1)
+          CockpitWebSocketFrame.fromJson(
+            cockpitReadObject(rawFrames[index], '$path.recentFrames[$index]'),
+            path: '$path.recentFrames[$index]',
+          ),
+      ],
+      framesTruncated:
+          cockpitReadOptionalBool(
+            json['framesTruncated'],
+            '$path.framesTruncated',
+          ) ??
+          false,
     );
   }
 

@@ -73,7 +73,7 @@ final class TargetsScreen extends HookConsumerWidget {
           );
         }
       } finally {
-        discovering.value = false;
+        if (context.mounted) discovering.value = false;
       }
     }
 
@@ -803,9 +803,9 @@ final class _RegisterTargetDialog extends HookConsumerWidget {
           );
         }
       } on Object catch (error) {
-        formError.value = '$error';
+        if (context.mounted) formError.value = '$error';
       } finally {
-        submitting.value = false;
+        if (context.mounted) submitting.value = false;
       }
     }
 
@@ -1027,9 +1027,9 @@ final class _LaunchTargetDialog extends HookConsumerWidget {
           );
         }
       } on Object catch (error) {
-        formError.value = '$error';
+        if (context.mounted) formError.value = '$error';
       } finally {
-        submitting.value = false;
+        if (context.mounted) submitting.value = false;
       }
     }
 

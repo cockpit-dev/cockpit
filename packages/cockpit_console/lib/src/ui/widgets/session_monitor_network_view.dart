@@ -308,6 +308,7 @@ final class _NetworkRow extends StatelessWidget {
     final colors = context.consoleColors;
     final status = entry['statusCode'];
     final state = stringValue(entry['state']) ?? 'complete';
+    final world = mapValue(entry['world']);
     final failed =
         state == 'failed' ||
         (status is int && status >= 400) ||
@@ -368,9 +369,42 @@ final class _NetworkRow extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 2),
-                    Text(
-                      '$state · ${entry['durationMs'] ?? 0}ms',
-                      style: Theme.of(context).textTheme.labelSmall,
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            '$state · ${entry['durationMs'] ?? 0}ms',
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelSmall,
+                          ),
+                        ),
+                        if (world != null) ...[
+                          const SizedBox(width: 6),
+                          Tooltip(
+                            message:
+                                '${stringValue(world['world']) ?? 'world'}: '
+                                '${stringValue(world['ruleId']) ?? ''}',
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              decoration: ConsoleShapes.decoration(
+                                color: colors.accentSubtle,
+                                radius: 4,
+                              ),
+                              child: Text(
+                                context.t.sessions.network.worldBadge,
+                                style: consoleMono(
+                                  size: 9,
+                                  weight: FontWeight.w700,
+                                  color: colors.accentSubtleFg,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ],
                 ),
@@ -462,6 +496,63 @@ final class _NetworkDetail extends ConsumerWidget {
           ],
         ),
         const SizedBox(height: 12),
+        if (mapValue(entry['world']) case final world?) ...[
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: ConsoleShapes.decoration(
+              color: context.consoleColors.accentSubtle,
+              radius: ConsoleShapes.smallRadius,
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  LucideIcons.globe,
+                  size: 14,
+                  color: context.consoleColors.accentSubtleFg,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    context.t.sessions.network.worldMatchedDetail(
+                      world: stringValue(world['world']) ?? 'world',
+                      rule: stringValue(world['ruleId']) ?? '—',
+                    ),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: context.consoleColors.accentSubtleFg,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
+        if (objectList(entry['unmatchedHints']) case final hints
+            when hints.isNotEmpty) ...[
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: ConsoleShapes.decoration(
+              color: context.consoleColors.warningSubtle,
+              radius: ConsoleShapes.smallRadius,
+            ),
+            child: Text(
+              context.t.sessions.network.worldUnmatchedHints(
+                hints: hints
+                    .map(
+                      (hint) =>
+                          '${stringValue(hint['ruleId']) ?? '?'}: '
+                          '${stringValue(hint['mismatchField']) ?? ''}'
+                          '${stringValue(hint['detail']) != null ? ' (${stringValue(hint['detail'])})' : ''}',
+                    )
+                    .join(' · '),
+              ),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: context.consoleColors.warningFg,
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
         SessionDataView(
           value: entry,
           emptyMessage: strings.metadataEmpty,

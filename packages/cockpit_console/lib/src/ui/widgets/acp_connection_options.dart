@@ -1,6 +1,7 @@
 import 'package:acpd/acpd.dart';
 import 'package:cockpit_console/i18n/strings.g.dart';
 import 'package:cockpit_console/src/providers/acp_state.dart';
+import 'package:cockpit_console/src/providers/agent_presets.dart';
 import 'package:cockpit_console/src/theme/console_control_style.dart';
 import 'package:cockpit_console/src/theme/console_shapes.dart';
 import 'package:cockpit_console/src/ui/widgets/acp_mcp_server_editor.dart';
@@ -202,10 +203,31 @@ final class AcpConnectionOptionsEditor extends StatelessWidget {
           _OptionSection(
             title: context.t.ai.connection.mcpServers,
             description: context.t.ai.connection.mcpServersDescription,
-            action: TextButton.icon(
-              onPressed: enabled ? () => _addMcpServer(context) : null,
-              icon: const Icon(LucideIcons.plus, size: 14),
-              label: Text(context.t.ai.connection.addServer),
+            action: Wrap(
+              spacing: 4,
+              children: [
+                if (!_hasMcpName(cockpitMcpServerName))
+                  TextButton.icon(
+                    key: const ValueKey('acp-attach-cockpit-mcp'),
+                    onPressed: enabled
+                        ? () => onChanged(
+                            value.copyWith(
+                              mcpServers: withCockpitMcpServer(
+                                value.mcpServers,
+                                enabled: true,
+                              ),
+                            ),
+                          )
+                        : null,
+                    icon: const Icon(LucideIcons.plug, size: 14),
+                    label: Text(context.t.ai.attachCockpitMcpShort),
+                  ),
+                TextButton.icon(
+                  onPressed: enabled ? () => _addMcpServer(context) : null,
+                  icon: const Icon(LucideIcons.plus, size: 14),
+                  label: Text(context.t.ai.connection.addServer),
+                ),
+              ],
             ),
             children: [
               for (var index = 0; index < value.mcpServers.length; index++)

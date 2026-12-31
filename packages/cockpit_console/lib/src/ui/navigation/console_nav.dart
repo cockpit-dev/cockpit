@@ -14,7 +14,8 @@ enum ConsoleNavDestination {
   documents(icon: LucideIcons.fileText),
   runs(icon: LucideIcons.playCircle),
   operations(icon: LucideIcons.command),
-  aiChat(icon: LucideIcons.sparkles);
+  aiChat(icon: LucideIcons.sparkles),
+  settings(icon: LucideIcons.settings);
 
   const ConsoleNavDestination({required this.icon});
 
@@ -30,5 +31,6 @@ enum ConsoleNavDestination {
     ConsoleNavDestination.runs => translations.nav.testRuns,
     ConsoleNavDestination.operations => translations.nav.actions,
     ConsoleNavDestination.aiChat => translations.nav.aiAssistant,
+    ConsoleNavDestination.settings => translations.nav.settings,
   };
 }

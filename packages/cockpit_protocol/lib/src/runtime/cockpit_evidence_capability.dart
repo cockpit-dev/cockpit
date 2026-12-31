@@ -1,3 +1,5 @@
+import '../foundation/cockpit_enum.dart';
+
 enum CockpitEvidenceCapability {
   flutterScreenshot,
   nativeScreenshot,
@@ -11,7 +13,8 @@ enum CockpitEvidenceCapability {
   domSnapshot,
   windowTree;
 
-  static CockpitEvidenceCapability fromJson(Object? json) {
-    return values.byName(json! as String);
-  }
+  static CockpitEvidenceCapability fromJson(
+    Object? json, {
+    String path = r'$.evidenceCapability',
+  }) => cockpitEnumFromJson(json, values, path);
 }

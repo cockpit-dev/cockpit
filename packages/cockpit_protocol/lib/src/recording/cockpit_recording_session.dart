@@ -1,3 +1,4 @@
+import '../foundation/cockpit_json_read.dart';
 import 'cockpit_recording_request.dart';
 import 'cockpit_recording_state.dart';
 
@@ -26,10 +27,13 @@ final class CockpitRecordingSession {
   };
 
   /// Decodes a CockpitRecordingSession from a JSON object.
-  factory CockpitRecordingSession.fromJson(Map<String, Object?> json) {
+  factory CockpitRecordingSession.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
     return CockpitRecordingSession(
       request: CockpitRecordingRequest.fromJson(
-        Map<String, Object?>.from(json['request']! as Map<Object?, Object?>),
+        cockpitReadObject(json['request'], '$path.request'),
       ),
       state: CockpitRecordingState.fromJson(json['state']),
     );

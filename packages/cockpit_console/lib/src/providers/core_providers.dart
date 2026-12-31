@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:cockpit/cockpit.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
@@ -202,8 +203,103 @@ final class ConsoleSupervisorClient {
     return cancellation.toJson();
   }
 
+  /// Fetches the final structured suite report for a completed run.
+  Future<CockpitTestSuiteReport> report(String runId) => _api.report(runId);
+
   Future<List<CockpitArtifactResource>> artifacts(String runId) =>
       _api.artifacts(runId);
+
+  /// Maximum artifact size loaded into memory for inline Console previews.
+  static const maximumInlineArtifactBytes = 10 * 1024 * 1024;
+
+  /// Downloads [artifact] into a temporary file via the canonical client
+  /// (preserving digest, size, and media-type checks) and returns its bytes.
+  Future<Uint8List> readArtifactBytes({
+    required CockpitArtifactResource artifact,
+    int maxBytes = maximumInlineArtifactBytes,
+  }) async {
+    if (artifact.sizeBytes > maxBytes) {
+      throw FormatException(
+        'Artifact ${artifact.relativePath} (${artifact.sizeBytes} bytes) '
+        'exceeds the $maxBytes-byte inline preview limit.',
+      );
+    }
+    final tempDir = await Directory.systemTemp.createTemp(
+      'cockpit-console-artifact-',
+    );
+    try {
+      final destination = File(
+        '${tempDir.path}${Platform.pathSeparator}'
+        '${artifact.relativePath.split('/').last}',
+      );
+      await _api.downloadArtifactToFile(
+        artifact: artifact,
+        destination: destination,
+      );
+      return await destination.readAsBytes();
+    } finally {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
+  }
+
+  /// Reads the active `cockpit.world/v1` status for one live session.
+  Future<Map<String, Object?>> worldStatus({
+    required String workspaceId,
+    required String sessionId,
+    Duration? timeout,
+  }) => executeOperation(
+    kind: 'world.status',
+    workspaceId: workspaceId,
+    input: <String, Object?>{'sessionId': sessionId},
+    timeout: timeout,
+  );
+
+  /// Replaces the active `cockpit.world/v1` definition for one live session.
+  Future<Map<String, Object?>> worldApply({
+    required String workspaceId,
+    required String sessionId,
+    required Map<String, Object?> world,
+    String? idempotencyKey,
+    Duration? timeout,
+  }) => executeOperation(
+    kind: 'world.apply',
+    workspaceId: workspaceId,
+    input: <String, Object?>{'sessionId': sessionId, ...world},
+    idempotencyKey:
+        idempotencyKey ??
+        'world-apply-${DateTime.now().microsecondsSinceEpoch}',
+    timeout: timeout,
+  );
+
+  /// Clears the active `cockpit.world/v1` definition for one live session or
+  /// target declaration.
+  Future<Map<String, Object?>> worldClear({
+    required String workspaceId,
+    String? sessionId,
+    String? targetId,
+    bool? persist,
+    String? idempotencyKey,
+    Duration? timeout,
+  }) {
+    if ((sessionId == null) == (targetId == null)) {
+      throw ArgumentError('Specify exactly one of sessionId or targetId.');
+    }
+    return executeOperation(
+      kind: 'world.clear',
+      workspaceId: workspaceId,
+      input: <String, Object?>{
+        'sessionId': ?sessionId,
+        'targetId': ?targetId,
+        'persist': ?persist,
+      },
+      idempotencyKey:
+          idempotencyKey ??
+          'world-clear-${DateTime.now().microsecondsSinceEpoch}',
+      timeout: timeout,
+    );
+  }
 
   /// Downloads an artifact to [destination], inheriting the canonical client's
   /// atomic write, size, digest, and media-type integrity verification. Throws
@@ -431,18 +527,21 @@ final class DaemonState {
     this.running = false,
     this.healthy = false,
     this.busy = false,
+    this.authorizationMode = CockpitAuthorizationMode.restricted,
     this.error,
   });
 
   final bool running;
   final bool healthy;
   final bool busy;
+  final CockpitAuthorizationMode authorizationMode;
   final String? error;
 
   DaemonState copyWith({
     bool? running,
     bool? healthy,
     bool? busy,
+    CockpitAuthorizationMode? authorizationMode,
     String? error,
     bool clearError = false,
   }) {
@@ -450,6 +549,7 @@ final class DaemonState {
       running: running ?? this.running,
       healthy: healthy ?? this.healthy,
       busy: busy ?? this.busy,
+      authorizationMode: authorizationMode ?? this.authorizationMode,
       error: clearError ? null : error ?? this.error,
     );
   }
@@ -458,8 +558,8 @@ final class DaemonState {
 /// Real daemon lifecycle controller backed by [CockpitDaemonLifecycleClient].
 ///
 /// Refresh/start/stop/restart perform actual lifecycle mutations using the
-/// restricted authorization default, and synchronize supervisor connection
-/// state after each mutation so the UI reflects reality.
+/// selected authorization mode (defaulting to restricted), and synchronize
+/// supervisor connection state after each mutation so the UI reflects reality.
 final class DaemonNotifier extends Notifier<DaemonState> {
   CockpitDaemonLifecycleClient? _lifecycle;
   int _generation = 0;
@@ -468,6 +568,12 @@ final class DaemonNotifier extends Notifier<DaemonState> {
   DaemonState build() {
     ref.onDispose(() => _lifecycle = null);
     return const DaemonState();
+  }
+
+  /// Updates the preferred authorization mode used for future start/restart
+  /// actions without disrupting an already-running daemon.
+  void setAuthorizationMode(CockpitAuthorizationMode mode) {
+    state = state.copyWith(authorizationMode: mode);
   }
 
   /// Resolves the canonical lifecycle client, reusing the same home/package
@@ -490,26 +596,38 @@ final class DaemonNotifier extends Notifier<DaemonState> {
         running: status.running,
         healthy: status.healthy,
         busy: false,
+        authorizationMode: status.authorizationMode ?? state.authorizationMode,
       );
       _syncSupervisor(status);
     } on Object catch (error) {
       if (generation != _generation) return;
-      state = DaemonState(busy: false, error: '$error');
+      state = state.copyWith(
+        running: false,
+        healthy: false,
+        busy: false,
+        error: '$error',
+      );
     }
   }
 
-  Future<void> start() async {
+  Future<void> start({CockpitAuthorizationMode? authorizationMode}) async {
+    final mode = authorizationMode ?? state.authorizationMode;
     final generation = ++_generation;
-    state = state.copyWith(busy: true, clearError: true);
+    state = state.copyWith(
+      busy: true,
+      authorizationMode: mode,
+      clearError: true,
+    );
     try {
       final lifecycle = await _client();
-      await lifecycle.start();
+      await lifecycle.start(authorizationMode: mode);
       final status = await lifecycle.status();
       if (generation != _generation) return;
       state = DaemonState(
         running: status.running,
         healthy: status.healthy,
         busy: false,
+        authorizationMode: status.authorizationMode ?? mode,
       );
       _syncSupervisor(status, forceReconnect: true);
     } on Object catch (error) {
@@ -530,6 +648,7 @@ final class DaemonNotifier extends Notifier<DaemonState> {
         running: status.running,
         healthy: status.healthy,
         busy: false,
+        authorizationMode: status.authorizationMode ?? state.authorizationMode,
       );
       _syncSupervisor(status);
     } on Object catch (error) {
@@ -538,16 +657,22 @@ final class DaemonNotifier extends Notifier<DaemonState> {
     }
   }
 
-  Future<void> restart() async {
+  Future<void> restart({CockpitAuthorizationMode? authorizationMode}) async {
     final generation = ++_generation;
-    state = state.copyWith(busy: true, clearError: true);
+    final requestedMode = authorizationMode ?? state.authorizationMode;
+    state = state.copyWith(
+      busy: true,
+      authorizationMode: requestedMode,
+      clearError: true,
+    );
     try {
       final lifecycle = await _client();
       final previous = await lifecycle.status();
-      await lifecycle.scheduleRestart(
-        authorizationMode:
-            previous.authorizationMode ?? CockpitAuthorizationMode.restricted,
-      );
+      final effectiveMode =
+          authorizationMode ??
+          previous.authorizationMode ??
+          state.authorizationMode;
+      await lifecycle.scheduleRestart(authorizationMode: effectiveMode);
       final status = await _waitForRestart(
         lifecycle,
         previousProcessId: previous.processId,
@@ -557,6 +682,7 @@ final class DaemonNotifier extends Notifier<DaemonState> {
         running: status.running,
         healthy: status.healthy,
         busy: false,
+        authorizationMode: status.authorizationMode ?? effectiveMode,
       );
       _syncSupervisor(status, forceReconnect: true);
     } on Object catch (error) {

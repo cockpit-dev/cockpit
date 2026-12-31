@@ -2,6 +2,7 @@ import 'package:collection/collection.dart';
 
 import '../context/cockpit_context_bundle.dart';
 import '../capture/cockpit_capture_kind.dart';
+import '../foundation/cockpit_json_read.dart';
 import '../model/cockpit_environment.dart';
 import '../model/cockpit_observation.dart';
 import '../model/cockpit_run_manifest.dart';
@@ -654,15 +655,31 @@ final class CockpitBundleSummaryAssembler {
       message: message,
       recordedAt: step.actionArgs['recordedAt'] == null
           ? step.observedAt
-          : DateTime.parse(step.actionArgs['recordedAt']! as String).toUtc(),
-      routeName: step.actionArgs['routeName'] as String?,
-      source: step.actionArgs['source'] as String?,
-      details: Map<String, String>.from(
-        (details as Map<Object?, Object?>?) ?? const <Object?, Object?>{},
+          : cockpitReadUtcDateTime(
+              step.actionArgs['recordedAt'],
+              r'$.actionArgs.recordedAt',
+            ),
+      routeName: cockpitReadOptionalString(
+        step.actionArgs['routeName'],
+        r'$.actionArgs.routeName',
       ),
-      stackTracePreview: step.actionArgs['stackTracePreview'] as String?,
+      source: cockpitReadOptionalString(
+        step.actionArgs['source'],
+        r'$.actionArgs.source',
+      ),
+      details: details == null
+          ? const <String, String>{}
+          : cockpitReadStringMap(details, r'$.actionArgs.details'),
+      stackTracePreview: cockpitReadOptionalString(
+        step.actionArgs['stackTracePreview'],
+        r'$.actionArgs.stackTracePreview',
+      ),
       stackTraceTruncated:
-          step.actionArgs['stackTraceTruncated'] as bool? ?? false,
+          cockpitReadOptionalBool(
+            step.actionArgs['stackTraceTruncated'],
+            r'$.actionArgs.stackTraceTruncated',
+          ) ??
+          false,
     );
   }
 

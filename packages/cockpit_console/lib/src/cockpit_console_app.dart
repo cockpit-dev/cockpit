@@ -6,6 +6,7 @@ import 'package:cockpit_console/src/providers/data_providers.dart';
 import 'package:cockpit_console/src/providers/preferences_store.dart';
 import 'package:cockpit_console/src/theme/console_theme.dart';
 import 'package:cockpit_console/src/ui/app_shell.dart';
+import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -44,6 +45,7 @@ final class _CockpitConsoleAppState extends ConsumerState<CockpitConsoleApp> {
     }
 
     final themeMode = ref.watch(themeProvider);
+    final fontScale = ref.watch(fontScaleProvider);
 
     return MaterialApp(
       title: context.t.app.title,
@@ -55,6 +57,12 @@ final class _CockpitConsoleAppState extends ConsumerState<CockpitConsoleApp> {
       supportedLocales: AppLocaleUtils.supportedLocales,
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       navigatorObservers: widget.navigatorObservers,
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(
+          context,
+        ).copyWith(textScaler: TextScaler.linear(fontScale)),
+        child: child ?? const SizedBox.shrink(),
+      ),
       home: _startupComplete ? const AppShell() : const _ConsoleStartupView(),
     );
   }
@@ -82,6 +90,14 @@ final class _CockpitConsoleAppState extends ConsumerState<CockpitConsoleApp> {
       final localeMode = preferences.localeMode;
       ref.read(consoleLocaleProvider.notifier).set(localeMode);
       await _applyLocale(localeMode);
+      if (!mounted) return;
+      ref.read(fontScaleProvider.notifier).set(preferences.fontScale);
+      ref
+          .read(sidebarCollapsedProvider.notifier)
+          .set(preferences.sidebarCollapsed);
+      ref
+          .read(daemonProvider.notifier)
+          .setAuthorizationMode(preferences.daemonAuthorizationMode);
       ref
           .read(selectedWorkspaceIdProvider.notifier)
           .select(preferences.selectedWorkspaceId);
@@ -120,6 +136,30 @@ final class _CockpitConsoleAppState extends ConsumerState<CockpitConsoleApp> {
           // A persistence failure must not break the active console session.
         }
       });
+      ref.listenManual<double>(fontScaleProvider, (previous, next) async {
+        try {
+          await preferences.setFontScale(next);
+        } on Object {
+          // A persistence failure must not break the active console session.
+        }
+      });
+      ref.listenManual<bool>(sidebarCollapsedProvider, (previous, next) async {
+        try {
+          await preferences.setSidebarCollapsed(next);
+        } on Object {
+          // A persistence failure must not break the active console session.
+        }
+      });
+      ref.listenManual<CockpitAuthorizationMode>(
+        daemonProvider.select((state) => state.authorizationMode),
+        (previous, next) async {
+          try {
+            await preferences.setDaemonAuthorizationMode(next);
+          } on Object {
+            // A persistence failure must not break the active console session.
+          }
+        },
+      );
     }
   }
 

@@ -32,7 +32,8 @@
     "tests": "Tests",
     "test_runs": "Test runs",
     "actions": "Actions",
-    "ai_assistant": "AI Assistant"
+    "ai_assistant": "AI Assistant",
+    "settings": "Settings"
   },
   "shell": {
     "offline": "Offline",
@@ -257,6 +258,39 @@
   "runs": {
     "title": "Test runs",
     "subtitle": "Run a test case or suite and follow its result",
+    "tabs": {
+      "events": "Events",
+      "report": "Report",
+      "visual_diff": "Visual diff"
+    },
+    "report": {
+      "total": "Total",
+      "passed": "Passed",
+      "failed": "Failed",
+      "blocked": "Blocked",
+      "skipped": "Skipped",
+      "duration": "Duration",
+      "shard": "Shard",
+      "no_cases": "No case results were recorded in this report.",
+      "attempts": {
+        "one": "{{n}} attempt",
+        "other": "{{n}} attempts"
+      },
+      "attempt_number": "Attempt {{n}}"
+    },
+    "diff": {
+      "side_by_side": "Side by side",
+      "curtain": "Curtain",
+      "onion_skin": "Onion skin",
+      "diff": "Diff",
+      "baseline": "Baseline",
+      "actual": "Actual",
+      "split_position": "Split",
+      "opacity": "Opacity",
+      "changed_pixels": "{{percent}}% changed",
+      "need_two_images": "At least two image artifacts are required to compare screenshots.",
+      "diff_unavailable": "Pixel diff is unavailable for this image pair."
+    },
     "select_project": "Select a project",
     "select_project_description": "Choose a project from the Projects page to start a test run.",
     "choose_project": "Choose project",
@@ -413,6 +447,9 @@
   "ai": {
     "title": "AI Assistant",
     "settings": "Agent settings",
+    "attach_cockpit_mcp_title": "Attach Cockpit MCP (cockpit serve-mcp)",
+    "attach_cockpit_mcp_description": "Expose live Cockpit tools and docs automatically when connecting the agent.",
+    "attach_cockpit_mcp_short": "Attach Cockpit MCP",
     "connect_to_start": "Connect an AI agent to start",
     "connecting": "Connecting…",
     "connecting_to_agent": "Connecting to agent",
@@ -855,7 +892,37 @@
       "export_unmasked": "Export unmasked",
       "empty": "No network requests were captured. Use the app, then refresh this section.",
       "unknown_uri": "Unknown URI",
-      "unknown_source": "Unknown"
+      "unknown_source": "Unknown",
+      "world_badge": "WORLD",
+      "world_matched_detail": "Answered by World \"{{world}}\" · rule {{rule}}",
+      "world_unmatched_hints": "World near-miss: {{hints}}"
+    },
+    "world": {
+      "title": "World",
+      "header_badge": "World: {{name}} · {{hits}} hits",
+      "active_subtitle": "Active world: {{name}}",
+      "inactive_subtitle": "No deterministic world active",
+      "clear": "Clear world",
+      "empty": "No deterministic world is currently applied to this session.",
+      "name": "Active world",
+      "policy": "Unmatched policy",
+      "declared": "Declared world",
+      "unmatched_count": "Unmatched requests",
+      "transports": "Transports",
+      "unapplied_env": "Unapplied env",
+      "rules_title": "Rules ({{count}})"
+    },
+    "extensions": {
+      "title": "Extensions (RFC-05)",
+      "summary": "{{extensions}} extensions · {{actions}} actions · {{routes}} routes",
+      "not_loaded": "Load app metadata via describeApp",
+      "inspect": "Inspect",
+      "empty": "No registered extensions reported yet. Select Inspect to query describeApp.",
+      "registered": "Extensions",
+      "world_transports": "World transports",
+      "state_namespaces": "State namespaces",
+      "actions": "Actions",
+      "routes": "Routes"
     }
   },
   "recorder": {
@@ -895,6 +962,17 @@
     "save_document": "Save case document",
     "document_saved": "Saved {{path}}",
     "save_failed": "Could not save: {{error}}",
+    "capture_world": "Capture world",
+    "generate_assertions": "Generate assertions",
+    "case_yaml_tab": "Case YAML",
+    "world_yaml_tab": "World YAML",
+    "copy_world_yaml": "Copy world YAML",
+    "world_yaml_copied": "World YAML copied",
+    "assertions_badge": {
+      "one": "{{n}} assertion",
+      "other": "{{n}} assertions"
+    },
+    "verify_command": "Replay: cockpit verify {{file}}",
     "phase": {
       "idle": "Idle",
       "recording": "Recording",
@@ -911,5 +989,41 @@
       "marker": "Marker",
       "note": "Note"
     }
+  },
+  "settings": {
+    "title": "Settings",
+    "subtitle": "Configure appearance, daemon authorization policy, and assistant defaults",
+    "appearance_title": "Appearance & language",
+    "appearance_description": "Customize theme, display language, text scale, and sidebar layout.",
+    "theme_label": "Theme",
+    "theme_system": "System",
+    "theme_light": "Light",
+    "theme_dark": "Dark",
+    "language_label": "Language",
+    "font_scale_label": "Text scale ({{percent}}%)",
+    "sidebar_collapsed_title": "Collapse sidebar by default",
+    "sidebar_collapsed_description": "Start wide desktop windows with the compact icon rail.",
+    "daemon_title": "Daemon & authorization",
+    "daemon_description": "Control which authorization policy is used when starting or restarting the Cockpit daemon.",
+    "policy_restricted": "Restricted",
+    "policy_yolo": "Full access (YOLO)",
+    "start_with_policy": "Start daemon",
+    "restart_with_policy": "Restart with policy",
+    "policy_restricted_hint": "Restricted mode blocks privileged operations such as target.launch, command.run, and world.apply.",
+    "policy_yolo_hint": "YOLO mode enables full local device, command, and world control for interactive debugging and E2E runs.",
+    "workspace_title": "Workspace & history",
+    "workspace_description": "Review active workspace binding and recently opened test documents.",
+    "active_workspace_label": "Active workspace",
+    "recent_documents_label": "Recent documents ({{count}})",
+    "none_recorded": "None recorded yet",
+    "acp_title": "AI Assistant (ACP)",
+    "acp_description": "Persist default agent selection, Cockpit MCP auto-attach, and saved chat history.",
+    "auto_attach_mcp_title": "Auto-attach cockpit serve-mcp",
+    "auto_attach_mcp_description": "Include the local Cockpit MCP server whenever connecting an ACP agent.",
+    "default_agent_label": "Default agent preset",
+    "last_working_dir_label": "Last working directory",
+    "chat_history_label": "Saved chat messages ({{count}})",
+    "clear_chat_history": "Clear history",
+    "chat_history_cleared": "Saved chat history cleared."
   }
 }

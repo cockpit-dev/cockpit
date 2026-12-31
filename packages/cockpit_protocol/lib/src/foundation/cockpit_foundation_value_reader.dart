@@ -24,10 +24,11 @@ final class CockpitFoundationValueReader {
     }
     final result = <String, Object?>{};
     for (final entry in value.entries) {
-      if (entry.key is! String) {
+      final key = entry.key;
+      if (key is! String) {
         throw FormatException('Expected a string key at $path.');
       }
-      result[entry.key! as String] = entry.value;
+      result[key] = entry.value;
     }
     return result;
   }

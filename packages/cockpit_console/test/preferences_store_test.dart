@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:cockpit_console/src/providers/preferences_store.dart';
+import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive_ce.dart';
 
@@ -72,6 +73,23 @@ void main() {
       store = await PreferencesStore.initialize(storagePath: directory.path);
 
       expect(store.localeMode, ConsoleLocaleMode.simplifiedChinese);
+    });
+
+    test('persists daemon authorization mode and MCP auto-attach', () async {
+      expect(
+        store.daemonAuthorizationMode,
+        CockpitAuthorizationMode.restricted,
+      );
+      expect(store.autoAttachCockpitMcp, isTrue);
+
+      await store.setDaemonAuthorizationMode(CockpitAuthorizationMode.yolo);
+      await store.setAutoAttachCockpitMcp(false);
+      await store.close();
+
+      store = await PreferencesStore.initialize(storagePath: directory.path);
+
+      expect(store.daemonAuthorizationMode, CockpitAuthorizationMode.yolo);
+      expect(store.autoAttachCockpitMcp, isFalse);
     });
   });
 

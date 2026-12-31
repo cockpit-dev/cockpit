@@ -1,13 +1,17 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_enum.dart';
+import '../foundation/cockpit_json_read.dart';
+
 enum CockpitMultiTouchPhase {
   down,
   move,
   up;
 
-  static CockpitMultiTouchPhase fromJson(Object? json) {
-    return values.byName(json! as String);
-  }
+  static CockpitMultiTouchPhase fromJson(
+    Object? json, {
+    String path = r'$.phase',
+  }) => cockpitEnumFromJson(json, values, path);
 }
 
 final class CockpitMultiTouchStep {
@@ -36,13 +40,19 @@ final class CockpitMultiTouchStep {
   };
 
   /// Decodes a CockpitMultiTouchStep from a JSON object.
-  factory CockpitMultiTouchStep.fromJson(Map<String, Object?> json) {
+  factory CockpitMultiTouchStep.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
     return CockpitMultiTouchStep(
-      pointer: json['pointer']! as int,
-      phase: CockpitMultiTouchPhase.fromJson(json['phase']),
-      atMs: json['atMs']! as int,
-      dx: (json['dx'] as num).toDouble(),
-      dy: (json['dy'] as num).toDouble(),
+      pointer: cockpitReadInt(json['pointer'], '$path.pointer'),
+      phase: CockpitMultiTouchPhase.fromJson(
+        json['phase'],
+        path: '$path.phase',
+      ),
+      atMs: cockpitReadInt(json['atMs'], '$path.atMs'),
+      dx: cockpitReadDouble(json['dx'], '$path.dx'),
+      dy: cockpitReadDouble(json['dy'], '$path.dy'),
     );
   }
 
@@ -76,15 +86,21 @@ final class CockpitMultiTouchSequence {
   };
 
   /// Decodes a CockpitMultiTouchSequence from a JSON object.
-  factory CockpitMultiTouchSequence.fromJson(Map<String, Object?> json) {
+  factory CockpitMultiTouchSequence.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
+    final rawSteps = json['steps'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['steps'], '$path.steps');
     return CockpitMultiTouchSequence(
-      steps: (json['steps'] as List<Object?>? ?? const <Object?>[])
-          .map(
-            (step) => CockpitMultiTouchStep.fromJson(
-              Map<String, Object?>.from(step! as Map<Object?, Object?>),
-            ),
-          )
-          .toList(growable: false),
+      steps: <CockpitMultiTouchStep>[
+        for (var index = 0; index < rawSteps.length; index += 1)
+          CockpitMultiTouchStep.fromJson(
+            cockpitReadObject(rawSteps[index], '$path.steps[$index]'),
+            path: '$path.steps[$index]',
+          ),
+      ],
     );
   }
 

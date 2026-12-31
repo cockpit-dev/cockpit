@@ -1,5 +1,7 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_json_read.dart';
+
 enum CockpitRuntimeEventKind {
   flutterError('flutterError'),
   uncaughtError('uncaughtError'),
@@ -10,16 +12,11 @@ enum CockpitRuntimeEventKind {
 
   final String jsonValue;
 
-  static CockpitRuntimeEventKind fromJson(Object? json) {
-    return values.firstWhere(
-      (value) => value.jsonValue == json,
-      orElse: () => throw ArgumentError.value(
-        json,
-        'json',
-        'Unsupported runtime event kind.',
-      ),
-    );
-  }
+  static CockpitRuntimeEventKind fromJson(
+    Object? json, {
+    String path = r'$.kind',
+  }) =>
+      cockpitReadJsonValueEnum(json, values, (value) => value.jsonValue, path);
 }
 
 enum CockpitRuntimeEventSeverity {
@@ -32,16 +29,11 @@ enum CockpitRuntimeEventSeverity {
 
   final String jsonValue;
 
-  static CockpitRuntimeEventSeverity fromJson(Object? json) {
-    return values.firstWhere(
-      (value) => value.jsonValue == json,
-      orElse: () => throw ArgumentError.value(
-        json,
-        'json',
-        'Unsupported runtime event severity.',
-      ),
-    );
-  }
+  static CockpitRuntimeEventSeverity fromJson(
+    Object? json, {
+    String path = r'$.severity',
+  }) =>
+      cockpitReadJsonValueEnum(json, values, (value) => value.jsonValue, path);
 }
 
 final class CockpitRuntimeEvent {
@@ -91,21 +83,40 @@ final class CockpitRuntimeEvent {
   };
 
   /// Decodes a CockpitRuntimeEvent from a JSON object.
-  factory CockpitRuntimeEvent.fromJson(Map<String, Object?> json) {
+  factory CockpitRuntimeEvent.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
     return CockpitRuntimeEvent(
-      eventId: json['eventId']! as String,
-      kind: CockpitRuntimeEventKind.fromJson(json['kind']),
-      severity: CockpitRuntimeEventSeverity.fromJson(json['severity']),
-      message: json['message']! as String,
-      recordedAt: DateTime.parse(json['recordedAt']! as String).toUtc(),
-      routeName: json['routeName'] as String?,
-      source: json['source'] as String?,
-      details: Map<String, String>.from(
-        (json['details'] as Map<Object?, Object?>?) ??
-            const <Object?, Object?>{},
+      eventId: cockpitReadString(json['eventId'], '$path.eventId'),
+      kind: CockpitRuntimeEventKind.fromJson(json['kind'], path: '$path.kind'),
+      severity: CockpitRuntimeEventSeverity.fromJson(
+        json['severity'],
+        path: '$path.severity',
       ),
-      stackTracePreview: json['stackTracePreview'] as String?,
-      stackTraceTruncated: json['stackTraceTruncated'] as bool? ?? false,
+      message: cockpitReadString(json['message'], '$path.message'),
+      recordedAt: cockpitReadUtcDateTime(
+        json['recordedAt'],
+        '$path.recordedAt',
+      ),
+      routeName: cockpitReadOptionalString(
+        json['routeName'],
+        '$path.routeName',
+      ),
+      source: cockpitReadOptionalString(json['source'], '$path.source'),
+      details: json['details'] == null
+          ? const <String, String>{}
+          : cockpitReadStringMap(json['details'], '$path.details'),
+      stackTracePreview: cockpitReadOptionalString(
+        json['stackTracePreview'],
+        '$path.stackTracePreview',
+      ),
+      stackTraceTruncated:
+          cockpitReadOptionalBool(
+            json['stackTraceTruncated'],
+            '$path.stackTraceTruncated',
+          ) ??
+          false,
     );
   }
 

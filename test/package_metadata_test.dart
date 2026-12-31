@@ -854,20 +854,27 @@ void main() {
 
   test('cockpit demo web database assets match resolved dependencies', () {
     final lockfile = File('pubspec.lock').readAsStringSync();
-    final sourceMap = File(
-      'examples/cockpit_demo/web/drift_worker.js.map',
-    ).readAsStringSync();
-    final wasm = File('examples/cockpit_demo/web/sqlite3.wasm');
-    final wasmHeader = wasm.readAsBytesSync().take(4).toList();
-
     final driftVersion = _readLockfilePackageVersion(lockfile, 'drift');
     final sqliteVersion = _readLockfilePackageVersion(lockfile, 'sqlite3');
 
-    expect(sourceMap, contains('/drift-$driftVersion/'));
-    expect(sourceMap, contains('/sqlite3-$sqliteVersion/'));
-    expect(wasm.existsSync(), isTrue);
-    expect(wasm.lengthSync(), greaterThan(512 * 1024));
-    expect(wasmHeader, equals(<int>[0x00, 0x61, 0x73, 0x6d]));
+    for (final webDir in const <String>[
+      'examples/cockpit_demo/web',
+      'examples/cockpit_demo/cockpit/web',
+    ]) {
+      final directory = Directory(webDir);
+      if (!directory.existsSync()) {
+        continue;
+      }
+      final sourceMap = File('$webDir/drift_worker.js.map').readAsStringSync();
+      final wasm = File('$webDir/sqlite3.wasm');
+      final wasmHeader = wasm.readAsBytesSync().take(4).toList();
+
+      expect(sourceMap, contains('/drift-$driftVersion/'), reason: webDir);
+      expect(sourceMap, contains('/sqlite3-$sqliteVersion/'), reason: webDir);
+      expect(wasm.existsSync(), isTrue, reason: webDir);
+      expect(wasm.lengthSync(), greaterThan(512 * 1024), reason: webDir);
+      expect(wasmHeader, equals(<int>[0x00, 0x61, 0x73, 0x6d]), reason: webDir);
+    }
   });
 
   test('Windows acceptance workspace is owned by the current runner', () {

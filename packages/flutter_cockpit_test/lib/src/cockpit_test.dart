@@ -65,101 +65,151 @@ void cockpitTestWidgets(
   CockpitTestOptions options = const CockpitTestOptions(),
 }) {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  testWidgets(description, (flutterTester) async {
-    final rootKey = GlobalKey<FlutterCockpitRootState>();
-    final startupClock = Stopwatch()..start();
-    final application = app();
-    final appBuildMs = startupClock.elapsed.inMilliseconds;
-    FlutterCockpit.bootstrap(options.config);
-    final channelMockHost = _TestBinaryMessengerMockHost(
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger,
-    );
-    FlutterCockpit.attachPlatformChannelMockHost(channelMockHost);
-    final ownsRuntime =
-        application is! FlutterCockpitApp && application is! FlutterCockpitRoot;
-    await flutterTester.pumpWidget(
-      ownsRuntime
-          ? FlutterCockpitApp(
-              config: options.config,
-              ownsRuntime: true,
-              rootKey: rootKey,
-              child: application,
-            )
-          : application,
+  testWidgets(
+    description,
+    (flutterTester) => runCockpitWidgetTest(
+      flutterTester,
+      app: app,
+      body: body,
+      options: options,
+    ),
+  );
+}
+
+@visibleForTesting
+Future<void> runCockpitWidgetTest(
+  WidgetTester flutterTester, {
+  required CockpitTestAppBuilder app,
+  required Future<void> Function(CockpitTester tester) body,
+  CockpitTestOptions options = const CockpitTestOptions(),
+  void Function(Future<void> Function())? registerTearDown,
+}) async {
+  CockpitTester? cockpit;
+  final hadRuntimeBefore = FlutterCockpit.isInitialized;
+  var bootstrapped = false;
+  var channelHostAttached = false;
+  var widgetMounted = false;
+  final initialLifecycleState = flutterTester.binding.lifecycleState;
+  Future<void> cleanup() async {
+    Object? teardownError;
+    StackTrace? teardownStack;
+    void recordTeardownError(Object error, StackTrace stack) {
+      teardownError ??= error;
+      teardownStack ??= stack;
+    }
+
+    Future<void> runStep(FutureOr<void> Function() step) async {
+      try {
+        await step();
+      } on Object catch (error, stack) {
+        recordTeardownError(error, stack);
+      }
+    }
+
+    final activeCockpit = cockpit;
+    if (activeCockpit != null) {
+      await runStep(activeCockpit._closeManualPerformanceCaptures);
+      await runStep(() => _publishIntegrationReport(activeCockpit.report));
+      await runStep(activeCockpit._closePerformanceArchives);
+      await runStep(activeCockpit.debugger.close);
+      await runStep(activeCockpit.debug.restore);
+      await runStep(activeCockpit.native.close);
+      await runStep(activeCockpit._pumpQueue.drain);
+    }
+    if (FlutterCockpit.isInitialized &&
+        (activeCockpit?._worldTouched == true ||
+            FlutterCockpit.worldController.activeWorld != null)) {
+      await runStep(() => FlutterCockpit.worldController.clear(persist: false));
+    }
+    if (channelHostAttached) {
+      await runStep(() => FlutterCockpit.attachPlatformChannelMockHost(null));
+    }
+    if (widgetMounted) {
+      await runStep(() async {
+        final binding = flutterTester.binding;
+        if (!binding.framesEnabled) {
+          binding.handleAppLifecycleStateChanged(
+            initialLifecycleState ?? AppLifecycleState.resumed,
+          );
+        }
+        await flutterTester.pumpWidget(const SizedBox.shrink());
+        await flutterTester.pump();
+      });
+    }
+    if ((bootstrapped || !hadRuntimeBefore) && FlutterCockpit.isInitialized) {
+      await runStep(FlutterCockpit.dispose);
+    }
+    if (teardownError != null) {
+      Error.throwWithStackTrace(teardownError!, teardownStack!);
+    }
+  }
+
+  (registerTearDown ?? addTearDown)(cleanup);
+
+  final rootKey = GlobalKey<FlutterCockpitRootState>();
+  final startupClock = Stopwatch()..start();
+  final application = app();
+  final appBuildMs = startupClock.elapsed.inMilliseconds;
+  FlutterCockpit.bootstrap(options.config);
+  bootstrapped = true;
+  final channelMockHost = _TestBinaryMessengerMockHost(
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger,
+  );
+  FlutterCockpit.attachPlatformChannelMockHost(channelMockHost);
+  channelHostAttached = true;
+  final ownsRuntime =
+      application is! FlutterCockpitApp && application is! FlutterCockpitRoot;
+  widgetMounted = true;
+  await flutterTester.pumpWidget(
+    ownsRuntime
+        ? FlutterCockpitApp(
+            config: options.config,
+            ownsRuntime: true,
+            rootKey: rootKey,
+            child: application,
+          )
+        : application,
+  );
+  await flutterTester.pump();
+  final firstFrameMs = startupClock.elapsed.inMilliseconds;
+  if (options.initialPump > Duration.zero) {
+    await flutterTester.runAsync(
+      () => Future<void>.delayed(options.initialPump),
     );
     await flutterTester.pump();
-    final firstFrameMs = startupClock.elapsed.inMilliseconds;
-    if (options.initialPump > Duration.zero) {
-      await flutterTester.runAsync(
-        () => Future<void>.delayed(options.initialPump),
-      );
-      await flutterTester.pump();
-    }
-    final startup = CockpitStartupReport(
-      appMs: appBuildMs,
-      firstFrameMs: firstFrameMs,
-      readyMs: startupClock.elapsed.inMilliseconds,
+  }
+  final startup = CockpitStartupReport(
+    appMs: appBuildMs,
+    firstFrameMs: firstFrameMs,
+    readyMs: startupClock.elapsed.inMilliseconds,
+  );
+
+  final root = rootKey.currentState ?? _findRoot(flutterTester);
+  if (root == null) {
+    fail(
+      'Cockpit test app did not mount FlutterCockpitRoot. '
+      'Return a FlutterCockpitApp or a Flutter widget that the helper can '
+      'wrap.',
     );
+  }
 
-    final root = rootKey.currentState ?? _findRoot(flutterTester);
-    if (root == null) {
-      fail(
-        'Cockpit test app did not mount FlutterCockpitRoot. '
-        'Return a FlutterCockpitApp or a Flutter widget that the helper can '
-        'wrap.',
-      );
-    }
-
-    final cockpit = CockpitTester._(
-      flutter: flutterTester,
-      root: root,
-      options: options,
-      startup: startup,
+  final activeCockpit = CockpitTester._(
+    flutter: flutterTester,
+    root: root,
+    options: options,
+    startup: startup,
+  );
+  cockpit = activeCockpit;
+  final requiredBuildMode = options.requiredBuildMode;
+  if (requiredBuildMode != null &&
+      activeCockpit.buildMode != requiredBuildMode.name) {
+    fail(
+      'This test requires ${requiredBuildMode.name} mode, but the runner '
+      'is using ${activeCockpit.buildMode}.',
     );
-    final requiredBuildMode = options.requiredBuildMode;
-    if (requiredBuildMode != null &&
-        cockpit.buildMode != requiredBuildMode.name) {
-      fail(
-        'This test requires ${requiredBuildMode.name} mode, but the runner '
-        'is using ${cockpit.buildMode}.',
-      );
-    }
-    addTearDown(() async {
-      Object? teardownError;
-      StackTrace? teardownStack;
-      void recordTeardownError(Object error, StackTrace stack) {
-        teardownError ??= error;
-        teardownStack ??= stack;
-      }
+  }
 
-      try {
-        await cockpit._closeManualPerformanceCaptures();
-      } on Object catch (error, stack) {
-        recordTeardownError(error, stack);
-      }
-      _publishIntegrationReport(cockpit.report);
-      try {
-        await cockpit._closePerformanceArchives();
-      } on Object catch (error, stack) {
-        recordTeardownError(error, stack);
-      }
-      await cockpit.debugger.close();
-      cockpit.debug.restore();
-      await cockpit.native.close();
-      await cockpit._pumpQueue.drain();
-      FlutterCockpit.attachPlatformChannelMockHost(null);
-      await flutterTester.pumpWidget(const SizedBox.shrink());
-      await flutterTester.pump();
-      if (!ownsRuntime) {
-        FlutterCockpit.dispose();
-      }
-      if (teardownError != null) {
-        Error.throwWithStackTrace(teardownError!, teardownStack!);
-      }
-    });
-
-    await body(cockpit);
-  });
+  await body(activeCockpit);
 }
 
 final class _TestBinaryMessengerMockHost
@@ -365,7 +415,8 @@ final class CockpitTravelPoint {
 final class CockpitTester
     implements
         shared_test.CockpitTester,
-        shared_test.CockpitTestFeatureProvider {
+        shared_test.CockpitTestFeatureProvider,
+        shared_test.CockpitWorldTestSurface {
   CockpitTester._({
     required this.flutter,
     required this.root,
@@ -486,9 +537,25 @@ final class CockpitTester
   final List<CockpitPerformanceCapture> _manualCaptures =
       <CockpitPerformanceCapture>[];
   Future<void>? _unfinishedProfileAction;
+  var _worldTouched = false;
   late final _CockpitTestPumpQueue _pumpQueue = _CockpitTestPumpQueue(
-    flutter.pump,
+    _pumpFrame,
   );
+
+  /// Avoids [LiveTestWidgetsFlutterBinding.pump] deadlocking when a paused,
+  /// hidden, or detached lifecycle state disables frame scheduling.
+  Future<void> _pumpFrame(Duration? duration) async {
+    final binding = flutter.binding;
+    if (!binding.framesEnabled && binding is LiveTestWidgetsFlutterBinding) {
+      if (duration != null && duration > Duration.zero) {
+        await binding.delayed(duration);
+      } else {
+        await Future<void>.microtask(() {});
+      }
+      return;
+    }
+    await flutter.pump(duration);
+  }
 
   /// All captures completed by this tester, in capture order.
   List<CockpitPerformanceReport> get performanceReports =>
@@ -825,6 +892,17 @@ final class CockpitTester
         if (capabilities.supportsViewportResize)
           shared_test.CockpitTestFeature.viewportResize,
         shared_test.CockpitTestFeature.performanceCapture,
+        shared_test.CockpitTestFeature.world,
+        if (capabilities.supportedCommands.contains(
+          CockpitCommandType.inspectStyle,
+        ))
+          shared_test.CockpitTestFeature.inspectStyle,
+        if (options.hostCommand != null)
+          shared_test.CockpitTestFeature.visualComparison,
+        if (capabilities.supportedCommands.contains(
+          CockpitCommandType.assertNoRuntimeErrors,
+        ))
+          shared_test.CockpitTestFeature.runtimeErrors,
       },
     );
   }
@@ -2642,16 +2720,335 @@ final class CockpitTester
   }
 
   @override
-  Future<Map<String, Object?>> describeApp({Duration? timeout}) async {
+  Future<Map<String, Object?>> describeApp({
+    List<String>? namespaces,
+    Duration? timeout,
+  }) async {
     final execution = await execute(
       CockpitCommand(
         commandId: _nextId('describeApp'),
         commandType: CockpitCommandType.describeApp,
+        parameters: <String, Object?>{'namespaces': ?namespaces},
         timeoutMs: _timeoutMs(timeout),
       ),
       check: true,
     );
     return execution.result.appState ?? const <String, Object?>{};
+  }
+
+  /// Activates a deterministic [CockpitWorld] inside the running app.
+  @override
+  Future<CockpitWorldResult> applyWorld(
+    CockpitWorld world, {
+    bool persist = false,
+  }) async {
+    _worldTouched = true;
+    final result = await FlutterCockpit.worldController.apply(
+      world,
+      persist: persist,
+    );
+    if (options.pumpAfterCommand) {
+      await _pumpQueue.call();
+    }
+    return result;
+  }
+
+  /// Clears every active world transport inside the running app.
+  @override
+  Future<CockpitWorldResult> clearWorld({bool persist = false}) async {
+    final result = await FlutterCockpit.worldController.clear(persist: persist);
+    if (options.pumpAfterCommand) {
+      await _pumpQueue.call();
+    }
+    return result;
+  }
+
+  /// Runs [action] with [world] active, restoring the previous world (or
+  /// clearing it) in a `finally` block even when [action] throws.
+  @override
+  Future<T> withWorld<T>(
+    CockpitWorld world,
+    Future<T> Function() action, {
+    bool persist = false,
+  }) async {
+    final previousWorld = FlutterCockpit.worldController.activeWorld;
+    await applyWorld(world, persist: persist);
+    Object? primaryError;
+    StackTrace? primaryStack;
+    late T value;
+    try {
+      value = await action();
+    } on Object catch (error, stackTrace) {
+      primaryError = error;
+      primaryStack = stackTrace;
+    }
+    try {
+      if (previousWorld != null) {
+        await applyWorld(previousWorld, persist: persist);
+      } else {
+        await clearWorld(persist: persist);
+      }
+    } on Object catch (cleanupError, cleanupStack) {
+      if (primaryError != null) {
+        throw shared_test.CockpitTestCleanupException(
+          primaryError: primaryError,
+          primaryStackTrace: primaryStack!,
+          cleanupError: cleanupError,
+          cleanupStackTrace: cleanupStack,
+        );
+      }
+      rethrow;
+    }
+    if (primaryError != null) {
+      Error.throwWithStackTrace(primaryError, primaryStack!);
+    }
+    return value;
+  }
+
+  /// Asserts that world rule [ruleId] was hit between [minHits] and [maxHits]
+  /// times.
+  @override
+  Future<void> assertWorldHits(
+    String ruleId, {
+    int minHits = 1,
+    int? maxHits,
+  }) async {
+    final normalizedId = ruleId.trim();
+    if (normalizedId.isEmpty) {
+      throw ArgumentError.value(ruleId, 'ruleId', 'Must not be empty.');
+    }
+    if (minHits < 0) {
+      throw ArgumentError.value(minHits, 'minHits', 'Must be non-negative.');
+    }
+    if (maxHits != null && maxHits < minHits) {
+      throw ArgumentError.value(
+        maxHits,
+        'maxHits',
+        'Must be greater than or equal to minHits.',
+      );
+    }
+    final rules = FlutterCockpit.worldController.state.rules;
+    CockpitWorldRuleState? match;
+    for (final rule in rules) {
+      if (rule.id == normalizedId) {
+        match = rule;
+        break;
+      }
+    }
+    if (match == null) {
+      fail('World rule "$normalizedId" was not found in active world state.');
+    }
+    if (match.hits < minHits) {
+      fail(
+        'World rule "$normalizedId" hit count ${match.hits} is below '
+        'minHits=$minHits.',
+      );
+    }
+    if (maxHits != null && match.hits > maxHits) {
+      fail(
+        'World rule "$normalizedId" hit count ${match.hits} exceeds '
+        'maxHits=$maxHits.',
+      );
+    }
+  }
+
+  /// Fails if the runtime observer or mounted tree reports errors.
+  Future<CockpitCommandExecution> assertNoRuntimeErrors({
+    bool includeWarnings = false,
+    List<String> ignoreErrorPatterns = const <String>[],
+    Duration? timeout,
+  }) => _run(
+    CockpitCommandType.assertNoRuntimeErrors,
+    timeout: timeout,
+    parameters: <String, Object?>{
+      if (includeWarnings) 'includeWarnings': true,
+      if (ignoreErrorPatterns.isNotEmpty)
+        'ignoreErrorPatterns': ignoreErrorPatterns,
+    },
+  );
+
+  /// Collects structured style metadata for the whole surface or [target].
+  Future<CockpitStyleSnapshot> inspectStyle({
+    Object? target,
+    int? maxNodes,
+    Duration? timeout,
+  }) async {
+    final execution = await _run(
+      CockpitCommandType.inspectStyle,
+      target: target,
+      timeout: timeout,
+      parameters: <String, Object?>{'maxNodes': ?maxNodes},
+      check: true,
+    );
+    final raw = execution.result.snapshot;
+    if (raw == null) {
+      throw StateError('Cockpit inspectStyle command returned no snapshot.');
+    }
+    return CockpitStyleSnapshot.fromJson(raw);
+  }
+
+  /// Asserts declarative style expectations on [target].
+  Future<CockpitCommandExecution> assertStyle(
+    Object target,
+    Map<String, Object?> style, {
+    double tolerance = 0,
+    Duration? timeout,
+  }) => _run(
+    CockpitCommandType.assertStyle,
+    target: target,
+    timeout: timeout,
+    parameters: <String, Object?>{
+      'style': style,
+      if (tolerance != 0) 'tolerance': tolerance,
+    },
+  );
+
+  /// Navigates via the registered navigation adapter or Navigator 1.0 fallback.
+  Future<CockpitCommandExecution> navigate(
+    String path, {
+    Map<String, String> query = const <String, String>{},
+    Map<String, Object?> params = const <String, Object?>{},
+    CockpitNavigationMode? mode,
+    Duration? timeout,
+  }) => _run(
+    CockpitCommandType.navigate,
+    timeout: timeout,
+    parameters: <String, Object?>{
+      'path': path,
+      if (query.isNotEmpty) 'query': query,
+      if (params.isNotEmpty) 'params': params,
+      if (mode != null) 'mode': mode.name,
+    },
+  );
+
+  /// Dispatches a platform deep link route information message into Flutter.
+  Future<CockpitCommandExecution> openDeepLink(
+    String url, {
+    Duration? timeout,
+  }) => _run(
+    CockpitCommandType.openDeepLink,
+    timeout: timeout,
+    parameters: <String, Object?>{'url': url},
+  );
+
+  /// Simulates an app lifecycle state (`resumed`, `inactive`, `hidden`,
+  /// `paused`, `detached`, or `memoryPressure`).
+  Future<CockpitCommandExecution> simulateLifecycle(
+    String state, {
+    Duration? timeout,
+  }) => _run(
+    CockpitCommandType.simulateLifecycle,
+    timeout: timeout,
+    parameters: <String, Object?>{'state': state},
+  );
+
+  /// Writes [text] into the deterministic in-app (and platform) clipboard.
+  Future<CockpitCommandExecution> setClipboard(
+    String text, {
+    Duration? timeout,
+  }) => _run(
+    CockpitCommandType.setClipboard,
+    timeout: timeout,
+    parameters: <String, Object?>{'text': text},
+  );
+
+  /// Waits until runtime event [name] (optionally matching [where]) is emitted.
+  Future<CockpitCommandExecution> waitForEvent(
+    String name, {
+    Map<String, Object?>? where,
+    Duration? timeout,
+  }) => _run(
+    CockpitCommandType.waitFor,
+    timeout: timeout,
+    parameters: <String, Object?>{'name': name, 'where': ?where},
+  );
+
+  /// Asserts that [report] stays within the specified frame and memory budgets.
+  void expectPerformanceBudget(
+    CockpitPerformanceReport report, {
+    double? p95FrameMs,
+    double? p99FrameMs,
+    double? jankRatio,
+    double? peakHeapMb,
+  }) {
+    if (p95FrameMs != null && (!p95FrameMs.isFinite || p95FrameMs < 0)) {
+      throw ArgumentError.value(p95FrameMs, 'p95FrameMs');
+    }
+    if (p99FrameMs != null && (!p99FrameMs.isFinite || p99FrameMs < 0)) {
+      throw ArgumentError.value(p99FrameMs, 'p99FrameMs');
+    }
+    if (jankRatio != null &&
+        (!jankRatio.isFinite || jankRatio < 0 || jankRatio > 1)) {
+      throw ArgumentError.value(jankRatio, 'jankRatio');
+    }
+    if (peakHeapMb != null && (!peakHeapMb.isFinite || peakHeapMb < 0)) {
+      throw ArgumentError.value(peakHeapMb, 'peakHeapMb');
+    }
+
+    final violations = <String>[];
+    if (p95FrameMs != null) {
+      if (report.frames.isEmpty) {
+        violations.add('p95FrameMs unavailable (no frame samples)');
+      } else {
+        final sorted =
+            report.frames.map((frame) => frame.totalUs).toList(growable: false)
+              ..sort();
+        final index = ((sorted.length * 0.95).ceil() - 1).clamp(
+          0,
+          sorted.length - 1,
+        );
+        final actual = sorted[index] / 1000.0;
+        if (actual > p95FrameMs) {
+          violations.add(
+            'p95FrameMs ${actual.toStringAsFixed(2)}ms > '
+            '${p95FrameMs.toStringAsFixed(2)}ms',
+          );
+        }
+      }
+    }
+    if (p99FrameMs != null) {
+      if (report.summary.total.sampleCount == 0) {
+        violations.add('p99FrameMs unavailable (no frame samples)');
+      } else {
+        final actual = report.summary.total.p99Us / 1000.0;
+        if (actual > p99FrameMs) {
+          violations.add(
+            'p99FrameMs ${actual.toStringAsFixed(2)}ms > '
+            '${p99FrameMs.toStringAsFixed(2)}ms',
+          );
+        }
+      }
+    }
+    if (jankRatio != null) {
+      if (report.summary.frameCount == 0) {
+        violations.add('jankRatio unavailable (no frame samples)');
+      } else {
+        final actual = report.summary.jankCount / report.summary.frameCount;
+        if (actual > jankRatio) {
+          violations.add(
+            'jankRatio ${actual.toStringAsFixed(4)} > '
+            '${jankRatio.toStringAsFixed(4)}',
+          );
+        }
+      }
+    }
+    if (peakHeapMb != null) {
+      final peakBytes = report.memory?.summary.processPeakBytes;
+      if (peakBytes == null || peakBytes <= 0) {
+        violations.add('peakHeapMb unavailable (no memory samples)');
+      } else {
+        final actual = peakBytes / (1024 * 1024);
+        if (actual > peakHeapMb) {
+          violations.add(
+            'peakHeapMb ${actual.toStringAsFixed(2)}MiB > '
+            '${peakHeapMb.toStringAsFixed(2)}MiB',
+          );
+        }
+      }
+    }
+    if (violations.isNotEmpty) {
+      fail('Performance budget exceeded: ${violations.join('; ')}.');
+    }
   }
 
   @override
@@ -2729,11 +3126,11 @@ final class CockpitTester
     }
     final effectiveTimeout = timeout ?? this.options.commandTimeout;
     _validateTimeout(effectiveTimeout, name: 'timeout');
-    if (effectiveTimeout < duration) {
+    if (effectiveTimeout <= duration) {
       throw ArgumentError.value(
         effectiveTimeout,
         'timeout',
-        'Must be at least as long as duration.',
+        'Must be greater than duration.',
       );
     }
 

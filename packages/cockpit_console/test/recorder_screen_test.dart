@@ -246,7 +246,9 @@ void main() {
     await tester.enterText(find.byType(TextField), 'checkout');
     await tester.tap(find.text('Start'));
     await tester.pump();
-    expect(client.commands, <(String, String?)>[('start', 'checkout')]);
+    expect(client.commands, <(String, String?, bool)>[
+      ('start', 'checkout', false),
+    ]);
 
     // Each phase enables exactly its follow-up command.
     client
@@ -259,7 +261,7 @@ void main() {
     await tester.pump(interactionRecorderPollInterval);
     await tester.tap(find.text('Pause'));
     await tester.pump();
-    expect(client.commands.last, ('pause', null));
+    expect(client.commands.last, ('pause', null, false));
 
     client.setSession(
       phase: CockpitRecorderPhase.paused,
@@ -269,7 +271,7 @@ void main() {
     await tester.pump(interactionRecorderPollInterval);
     await tester.tap(find.text('Resume'));
     await tester.pump();
-    expect(client.commands.last, ('resume', null));
+    expect(client.commands.last, ('resume', null, false));
 
     client.setSession(
       phase: CockpitRecorderPhase.recording,
@@ -279,7 +281,7 @@ void main() {
     await tester.pump(interactionRecorderPollInterval);
     await tester.tap(find.text('Stop'));
     await tester.pump();
-    expect(client.commands.last, ('stop', null));
+    expect(client.commands.last, ('stop', null, false));
     expect(find.text('key:s1'), findsOneWidget); // Timeline followed along.
 
     // Export previews the bound session's case YAML.
@@ -462,7 +464,7 @@ final class _ScreenRecorderClient implements InteractionRecorderClient {
 
   List<CockpitInteractionStep> recordedSteps = <CockpitInteractionStep>[];
 
-  final List<(String, String?)> commands = <(String, String?)>[];
+  final List<(String, String?, bool)> commands = <(String, String?, bool)>[];
 
   final List<int> stepCursors = <int>[];
 
@@ -482,26 +484,29 @@ final class _ScreenRecorderClient implements InteractionRecorderClient {
   }
 
   @override
-  Future<Map<String, Object?>> start({String? name}) async {
-    commands.add(('start', name));
+  Future<Map<String, Object?>> start({
+    String? name,
+    bool captureWorld = false,
+  }) async {
+    commands.add(('start', name, captureWorld));
     return _status;
   }
 
   @override
   Future<Map<String, Object?>> pause() async {
-    commands.add(('pause', null));
+    commands.add(('pause', null, false));
     return _status;
   }
 
   @override
   Future<Map<String, Object?>> resume() async {
-    commands.add(('resume', null));
+    commands.add(('resume', null, false));
     return _status;
   }
 
   @override
   Future<Map<String, Object?>> stop() async {
-    commands.add(('stop', null));
+    commands.add(('stop', null, false));
     return _status;
   }
 
@@ -520,5 +525,15 @@ final class _ScreenRecorderClient implements InteractionRecorderClient {
   }
 
   @override
-  Future<String> exportCaseYaml() async => 'kind: case\nid: recorded-r1\n';
+  Future<RecordedFlowExport> exportFlow({
+    bool? captureWorld,
+    bool generateAssertions = false,
+  }) async => RecordedFlowExport(
+    caseYaml: 'kind: case\nid: recorded-r1\n',
+    worldPath: captureWorld == true ? 'recorded-r1.world.yaml' : null,
+    worldYaml: captureWorld == true
+        ? 'schemaVersion: cockpit.world/v1\nworld: recorded-r1\n'
+        : null,
+    generatedAssertionCount: generateAssertions ? 1 : 0,
+  );
 }

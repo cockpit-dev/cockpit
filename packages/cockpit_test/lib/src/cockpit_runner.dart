@@ -123,7 +123,7 @@ final class CockpitProgrammaticTestRunner implements CockpitTestRunner {
         locale: effectiveLocale,
         metadata: scenario.metadata,
       );
-    } on CockpitTestCapabilityException catch (error) {
+    } on CockpitTestCapabilityException catch (error, stackTrace) {
       return CockpitTestRunResult(
         status: CockpitTestRunStatus.blocked,
         scenarioId: scenario.id,
@@ -131,11 +131,14 @@ final class CockpitProgrammaticTestRunner implements CockpitTestRunner {
         error: CockpitTestError(
           code: CockpitTestErrorCode.targetMismatch,
           message: _safeMessage(error),
-          details: <String, Object?>{'capability': error.capability},
+          details: <String, Object?>{
+            'capability': error.capability,
+            'stackTrace': _safeStackTrace(stackTrace),
+          },
         ),
         metadata: scenario.metadata,
       );
-    } on CockpitTestCommandException catch (error) {
+    } on CockpitTestCommandException catch (error, stackTrace) {
       // A target that answers "unsupported capability" while the body runs is
       // the same phenomenon preflight reports up front: the scenario cannot
       // run faithfully on this target. Classify it as blocked so a scenario
@@ -149,10 +152,10 @@ final class CockpitProgrammaticTestRunner implements CockpitTestRunner {
             : CockpitTestRunStatus.failed,
         scenarioId: scenario.id,
         locale: effectiveLocale,
-        error: _commandError(error),
+        error: _commandError(error, stackTrace: stackTrace),
         metadata: scenario.metadata,
       );
-    } on Object catch (error) {
+    } on Object catch (error, stackTrace) {
       return CockpitTestRunResult(
         status: CockpitTestRunStatus.failed,
         scenarioId: scenario.id,
@@ -162,9 +165,10 @@ final class CockpitProgrammaticTestRunner implements CockpitTestRunner {
               ? CockpitTestErrorCode.assertionFailed
               : CockpitTestErrorCode.internalFailure,
           message: _safeMessage(error),
-          details: error is CockpitTestAssertionException
-              ? error.details
-              : const <String, Object?>{},
+          details: <String, Object?>{
+            if (error is CockpitTestAssertionException) ...error.details,
+            'stackTrace': _safeStackTrace(stackTrace),
+          },
         ),
         metadata: scenario.metadata,
       );
@@ -182,27 +186,61 @@ final class CockpitProgrammaticTestRunner implements CockpitTestRunner {
         ? <CockpitLocaleProfile>[defaultLocale ?? CockpitLocaleProfile('en-US')]
         : suite.locales;
     final attempts = <CockpitTestRunResult>[];
-    for (final locale in locales) {
-      for (final testCase in suite.cases) {
-        final result = await run(
-          testCase.scenario,
-          locale: locale,
-          createTester: createTester,
-        );
-        attempts.add(
-          CockpitTestRunResult(
-            status: result.status,
-            scenarioId: '${testCase.id}/${result.scenarioId}',
-            locale: result.locale,
-            error: result.error,
-            metadata: <String, Object?>{
-              ...suite.metadata,
-              ...testCase.metadata,
-              ...result.metadata,
-            },
-          ),
-        );
+    Object? suiteError;
+    StackTrace? suiteStack;
+    try {
+      await suite.setUp?.call();
+      for (final locale in locales) {
+        for (final testCase in suite.cases) {
+          late CockpitTestRunResult result;
+          var attemptCount = 0;
+          for (var attempt = 0; attempt <= suite.retries; attempt += 1) {
+            attemptCount = attempt + 1;
+            result = await run(
+              testCase.scenario,
+              locale: locale,
+              createTester: createTester,
+            );
+            if (result.status != CockpitTestRunStatus.failed) {
+              break;
+            }
+          }
+          attempts.add(
+            CockpitTestRunResult(
+              status: result.status,
+              scenarioId: '${testCase.id}/${result.scenarioId}',
+              locale: result.locale,
+              error: result.error,
+              metadata: <String, Object?>{
+                ...suite.metadata,
+                ...testCase.metadata,
+                ...result.metadata,
+                if (attemptCount > 1) 'attempts': attemptCount,
+              },
+            ),
+          );
+        }
       }
+    } on Object catch (error, stackTrace) {
+      suiteError = error;
+      suiteStack = stackTrace;
+    } finally {
+      try {
+        await suite.tearDown?.call();
+      } on Object catch (cleanupError, cleanupStack) {
+        if (suiteError != null) {
+          throw CockpitTestCleanupException(
+            primaryError: suiteError,
+            primaryStackTrace: suiteStack!,
+            cleanupError: cleanupError,
+            cleanupStackTrace: cleanupStack,
+          );
+        }
+        rethrow;
+      }
+    }
+    if (suiteError != null) {
+      Error.throwWithStackTrace(suiteError, suiteStack!);
     }
     return CockpitSuiteRunResult(suiteId: suite.id, attempts: attempts);
   }
@@ -250,7 +288,10 @@ Future<List<Map<String, Object?>>> _missingRequirements(
   return missing;
 }
 
-CockpitTestError _commandError(CockpitTestCommandException failure) {
+CockpitTestError _commandError(
+  CockpitTestCommandException failure, {
+  StackTrace? stackTrace,
+}) {
   final error = failure.execution.result.error;
   final code = switch (error?.code) {
     CockpitCommandError.timeoutCode => CockpitTestErrorCode.timeout,
@@ -270,6 +311,7 @@ CockpitTestError _commandError(CockpitTestCommandException failure) {
     details: <String, Object?>{
       'commandType': failure.command.commandType.name,
       if (error != null) 'commandErrorCode': error.code,
+      if (stackTrace != null) 'stackTrace': _safeStackTrace(stackTrace),
     },
   );
 }
@@ -284,4 +326,10 @@ String _safeMessage(Object value) {
   final redacted = const CockpitNetworkRedactor().text('$value');
   if (redacted.length <= 4096) return redacted;
   return '${redacted.substring(0, 4093)}...';
+}
+
+String _safeStackTrace(StackTrace stackTrace) {
+  final redacted = const CockpitNetworkRedactor().text('$stackTrace');
+  if (redacted.length <= 8192) return redacted;
+  return '${redacted.substring(0, 8189)}...';
 }

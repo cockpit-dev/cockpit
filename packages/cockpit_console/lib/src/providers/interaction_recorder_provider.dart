@@ -10,11 +10,26 @@ import 'session_monitor_models.dart';
 /// Live-timeline refresh cadence while the recorder page is visible.
 const Duration interactionRecorderPollInterval = Duration(seconds: 2);
 
+/// Console-facing result of exporting a Recorder 2.0 flow.
+final class RecordedFlowExport {
+  const RecordedFlowExport({
+    required this.caseYaml,
+    this.worldYaml,
+    this.worldPath,
+    this.generatedAssertionCount = 0,
+  });
+
+  final String caseYaml;
+  final String? worldYaml;
+  final String? worldPath;
+  final int generatedAssertionCount;
+}
+
 /// Recorder boundary of one resolved live session, in the payload shapes the
 /// page renders. A console-side seam over [CockpitInteractionRecordingService]
 /// so the page and its tests share one contract.
 abstract interface class InteractionRecorderClient {
-  Future<Map<String, Object?>> start({String? name});
+  Future<Map<String, Object?>> start({String? name, bool captureWorld = false});
 
   Future<Map<String, Object?>> pause();
 
@@ -26,7 +41,10 @@ abstract interface class InteractionRecorderClient {
 
   Future<Map<String, Object?>> steps({int after = 0});
 
-  Future<String> exportCaseYaml();
+  Future<RecordedFlowExport> exportFlow({
+    bool? captureWorld,
+    bool generateAssertions = false,
+  });
 }
 
 /// Production client over the shared application service: every call executes
@@ -60,8 +78,10 @@ final class SupervisorInteractionRecorderClient
       '${_idempotencyCounter++}';
 
   @override
-  Future<Map<String, Object?>> start({String? name}) =>
-      _service.start(name: name);
+  Future<Map<String, Object?>> start({
+    String? name,
+    bool captureWorld = false,
+  }) => _service.start(name: name, captureWorld: captureWorld);
 
   @override
   Future<Map<String, Object?>> pause() => _service.pause();
@@ -80,7 +100,21 @@ final class SupervisorInteractionRecorderClient
       _service.steps(after: after);
 
   @override
-  Future<String> exportCaseYaml() async => (await _service.export()).caseYaml;
+  Future<RecordedFlowExport> exportFlow({
+    bool? captureWorld,
+    bool generateAssertions = false,
+  }) async {
+    final result = await _service.exportFlow(
+      captureWorld: captureWorld,
+      generateAssertions: generateAssertions,
+    );
+    return RecordedFlowExport(
+      caseYaml: result.bundle.caseYaml,
+      worldYaml: result.worldYaml,
+      worldPath: result.worldPath,
+      generatedAssertionCount: result.generatedAssertionCount,
+    );
+  }
 }
 
 /// Resolves the recorder client of a development session, mirroring the
@@ -118,8 +152,13 @@ final class InteractionRecorderState {
     this.steps = const <CockpitInteractionStep>[],
     this.commandBusy = false,
     this.commandError,
+    this.captureWorld = false,
+    this.generateAssertions = true,
     this.exporting = false,
     this.document,
+    this.worldDocument,
+    this.worldPath,
+    this.generatedAssertionCount = 0,
   });
 
   final SessionMonitorKey? selected;
@@ -133,8 +172,13 @@ final class InteractionRecorderState {
   final List<CockpitInteractionStep> steps;
   final bool commandBusy;
   final String? commandError;
+  final bool captureWorld;
+  final bool generateAssertions;
   final bool exporting;
   final String? document;
+  final String? worldDocument;
+  final String? worldPath;
+  final int generatedAssertionCount;
 
   bool get canStart =>
       phase == CockpitRecorderPhase.idle ||
@@ -162,8 +206,13 @@ final class InteractionRecorderState {
     List<CockpitInteractionStep>? steps,
     bool? commandBusy,
     Object? commandError = _unset,
+    bool? captureWorld,
+    bool? generateAssertions,
     bool? exporting,
     Object? document = _unset,
+    Object? worldDocument = _unset,
+    Object? worldPath = _unset,
+    int? generatedAssertionCount,
   }) => InteractionRecorderState(
     selected: selected ?? this.selected,
     connected: connected ?? this.connected,
@@ -180,8 +229,16 @@ final class InteractionRecorderState {
     commandError: commandError == _unset
         ? this.commandError
         : commandError as String?,
+    captureWorld: captureWorld ?? this.captureWorld,
+    generateAssertions: generateAssertions ?? this.generateAssertions,
     exporting: exporting ?? this.exporting,
     document: document == _unset ? this.document : document as String?,
+    worldDocument: worldDocument == _unset
+        ? this.worldDocument
+        : worldDocument as String?,
+    worldPath: worldPath == _unset ? this.worldPath : worldPath as String?,
+    generatedAssertionCount:
+        generatedAssertionCount ?? this.generatedAssertionCount,
   );
 
   static const Object _unset = Object();
@@ -231,8 +288,20 @@ final class InteractionRecorderNotifier
     _client = null;
     _cursor = 0;
     _consumedSessionId = null;
-    state = InteractionRecorderState(selected: key);
+    state = InteractionRecorderState(
+      selected: key,
+      captureWorld: state.captureWorld,
+      generateAssertions: state.generateAssertions,
+    );
     unawaited(connect());
+  }
+
+  void setCaptureWorld(bool value) {
+    state = state.copyWith(captureWorld: value);
+  }
+
+  void setGenerateAssertions(bool value) {
+    state = state.copyWith(generateAssertions: value);
   }
 
   /// (Re)connects the recorder of the selected session. A selection change
@@ -254,6 +323,9 @@ final class InteractionRecorderNotifier
         connected: true,
         steps: const <CockpitInteractionStep>[],
         document: null,
+        worldDocument: null,
+        worldPath: null,
+        generatedAssertionCount: 0,
       );
       unawaited(poll());
     } on Object catch (error) {
@@ -263,8 +335,12 @@ final class InteractionRecorderNotifier
     }
   }
 
-  Future<void> start({String? name}) async =>
-      _command((client) => client.start(name: name));
+  Future<void> start({String? name, bool? captureWorld}) async => _command(
+    (client) => client.start(
+      name: name,
+      captureWorld: captureWorld ?? state.captureWorld,
+    ),
+  );
 
   Future<void> pause() async => _command((client) => client.pause());
 
@@ -348,18 +424,26 @@ final class InteractionRecorderNotifier
     }
   }
 
-  /// Exports the current recording as case YAML for the preview pane.
+  /// Exports the current recording as case YAML (and optional world YAML) for
+  /// the preview pane.
   Future<void> export() async {
     final client = _client;
     if (client == null || state.exporting) return;
     state = state.copyWith(exporting: true, commandError: null);
     try {
-      final yaml = await client.exportCaseYaml();
+      final result = await client.exportFlow(
+        captureWorld: state.captureWorld,
+        generateAssertions: state.generateAssertions,
+      );
       if (!ref.mounted) return;
+      final isCurrent = identical(client, _client);
       // A stale export must not preview another session's document.
       state = state.copyWith(
         exporting: false,
-        document: identical(client, _client) ? yaml : null,
+        document: isCurrent ? result.caseYaml : null,
+        worldDocument: isCurrent ? result.worldYaml : null,
+        worldPath: isCurrent ? result.worldPath : null,
+        generatedAssertionCount: isCurrent ? result.generatedAssertionCount : 0,
       );
     } on Object catch (error) {
       if (!ref.mounted) return;

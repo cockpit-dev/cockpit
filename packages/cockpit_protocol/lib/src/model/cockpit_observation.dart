@@ -1,5 +1,7 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_enum.dart';
+import '../foundation/cockpit_json_read.dart';
 import '../runtime/cockpit_snapshot.dart';
 import '../runtime/cockpit_snapshot_options.dart';
 import '../runtime/cockpit_plane_kind.dart';
@@ -13,9 +15,10 @@ enum CockpitObservationPhase {
   afterAction,
   failure;
 
-  static CockpitObservationPhase fromJson(Object? json) {
-    return values.byName(json! as String);
-  }
+  static CockpitObservationPhase fromJson(
+    Object? json, {
+    String path = r'$.phase',
+  }) => cockpitEnumFromJson(json, values, path);
 }
 
 final class CockpitObservation {
@@ -65,44 +68,73 @@ final class CockpitObservation {
   };
 
   /// Decodes a CockpitObservation from a JSON object.
-  factory CockpitObservation.fromJson(Map<String, Object?> json) {
-    final interactiveElements =
-        (json['interactiveElements'] as List<Object?>? ?? const <Object?>[])
-            .cast<String>();
-    final diagnosticsArtifactJson =
-        json['diagnosticsArtifactRef'] as Map<Object?, Object?>?;
-    final summaryJson = json['summary'] as Map<Object?, Object?>?;
+  factory CockpitObservation.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
+    final interactiveElements = json['interactiveElements'] == null
+        ? const <String>[]
+        : cockpitReadStringList(
+            json['interactiveElements'],
+            '$path.interactiveElements',
+          );
+    final diagnosticsArtifactJson = cockpitReadOptionalObject(
+      json['diagnosticsArtifactRef'],
+      '$path.diagnosticsArtifactRef',
+    );
+    final summaryJson = cockpitReadOptionalObject(
+      json['summary'],
+      '$path.summary',
+    );
 
     return CockpitObservation(
-      routeName: json['routeName'] as String?,
+      routeName: cockpitReadOptionalString(
+        json['routeName'],
+        '$path.routeName',
+      ),
       interactiveElements: interactiveElements,
       phase: json['phase'] == null
           ? null
-          : CockpitObservationPhase.fromJson(json['phase']),
+          : CockpitObservationPhase.fromJson(
+              json['phase'],
+              path: '$path.phase',
+            ),
       diagnosticLevel: json['diagnosticLevel'] == null
           ? null
           : CockpitSnapshotProfile.fromJson(json['diagnosticLevel']),
-      truncated: json['truncated'] as bool? ?? false,
+      truncated:
+          cockpitReadOptionalBool(json['truncated'], '$path.truncated') ??
+          false,
       diagnosticsArtifactRef: diagnosticsArtifactJson == null
           ? null
           : CockpitArtifactRef.fromJson(
-              Map<String, Object?>.from(diagnosticsArtifactJson),
+              diagnosticsArtifactJson,
+              path: '$path.diagnosticsArtifactRef',
             ),
       summary: summaryJson == null
           ? null
-          : CockpitSnapshotSummary.fromJson(
-              Map<String, Object?>.from(summaryJson),
-            ),
+          : CockpitSnapshotSummary.fromJson(summaryJson),
       targetKind: json['targetKind'] == null
           ? null
-          : CockpitTargetKind.fromJson(json['targetKind']),
+          : CockpitTargetKind.fromJson(
+              json['targetKind'],
+              path: '$path.targetKind',
+            ),
       executionPlane: json['executionPlane'] == null
           ? null
-          : CockpitPlaneKind.fromJson(json['executionPlane']),
+          : CockpitPlaneKind.fromJson(
+              json['executionPlane'],
+              path: '$path.executionPlane',
+            ),
       surfaceKind: json['surfaceKind'] == null
           ? null
-          : CockpitSurfaceKind.fromJson(json['surfaceKind']),
-      fallbackUsed: json['fallbackUsed'] as bool? ?? false,
+          : CockpitSurfaceKind.fromJson(
+              json['surfaceKind'],
+              path: '$path.surfaceKind',
+            ),
+      fallbackUsed:
+          cockpitReadOptionalBool(json['fallbackUsed'], '$path.fallbackUsed') ??
+          false,
     );
   }
 

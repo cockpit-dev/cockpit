@@ -52,9 +52,9 @@ final class CockpitDebugToolsState {
 /// one integration test from leaking debug overlays or slowed animations into
 /// the next test.
 final class CockpitDebugTools {
-  CockpitDebugTools() : _initial = _readCurrent();
+  CockpitDebugTools();
 
-  final CockpitDebugToolsState _initial;
+  CockpitDebugToolsState? _initial;
 
   CockpitDebugToolsState get current => CockpitDebugToolsState(
     paintSize: debugPaintSizeEnabled,
@@ -104,6 +104,7 @@ final class CockpitDebugTools {
         'Must be positive and finite.',
       );
     }
+    _initial ??= _readCurrent();
     if (paintSize != null) debugPaintSizeEnabled = paintSize;
     if (paintBaselines != null) debugPaintBaselinesEnabled = paintBaselines;
     if (paintPointers != null) debugPaintPointersEnabled = paintPointers;
@@ -124,18 +125,19 @@ final class CockpitDebugTools {
 
   CockpitDebugToolsState restore() {
     final value = _initial;
-    return apply(
-      paintSize: value.paintSize,
-      paintBaselines: value.paintBaselines,
-      paintPointers: value.paintPointers,
-      repaintRainbow: value.repaintRainbow,
-      performanceOverlay: value.performanceOverlay,
-      profileBuilds: value.profileBuilds,
-      profileUserBuilds: value.profileUserBuilds,
-      profileLayouts: value.profileLayouts,
-      profilePaints: value.profilePaints,
-      printRebuilds: value.printRebuilds,
-      timeScale: value.timeDilation,
-    );
+    if (value == null) return current;
+    _initial = null;
+    debugPaintSizeEnabled = value.paintSize;
+    debugPaintBaselinesEnabled = value.paintBaselines;
+    debugPaintPointersEnabled = value.paintPointers;
+    debugRepaintRainbowEnabled = value.repaintRainbow;
+    WidgetsApp.showPerformanceOverlayOverride = value.performanceOverlay;
+    debugProfileBuildsEnabled = value.profileBuilds;
+    debugProfileBuildsEnabledUserWidgets = value.profileUserBuilds;
+    debugProfileLayoutsEnabled = value.profileLayouts;
+    debugProfilePaintsEnabled = value.profilePaints;
+    debugPrintRebuildDirtyWidgets = value.printRebuilds;
+    timeDilation = value.timeDilation;
+    return current;
   }
 }

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 
@@ -20,7 +19,11 @@ import '../recorder/cockpit_interaction_recorder.dart';
 import '../runtime/cockpit_snapshot.dart';
 import '../runtime/cockpit_snapshot_options.dart';
 import 'cockpit_remote_artifact_download.dart';
+import 'cockpit_remote_artifact_files.dart';
 import 'cockpit_remote_command_response.dart';
+
+export 'cockpit_remote_artifact_files.dart'
+    show CockpitRemoteArtifactTempFileFactory;
 import 'cockpit_remote_recording_response.dart';
 import 'cockpit_remote_session_configuration.dart';
 import 'cockpit_remote_session_status.dart';
@@ -52,8 +55,6 @@ typedef CockpitRemotePerformanceStarter =
     );
 typedef CockpitRemotePerformanceStopper =
     Future<CockpitPerformanceReport> Function();
-typedef CockpitRemoteArtifactTempFileFactory =
-    Future<File> Function(String basename);
 typedef CockpitRemoteInteractionRecorderProvider =
     CockpitInteractionRecorder? Function();
 typedef CockpitRemoteWorldControllerProvider =
@@ -61,6 +62,15 @@ typedef CockpitRemoteWorldControllerProvider =
 typedef CockpitRemoteBootstrapReleaseHandler = Future<void> Function();
 typedef CockpitRemoteCapturedBodyReader =
     Map<String, Object?>? Function(String requestId);
+
+abstract final class _HttpStatus {
+  static const int ok = 200;
+  static const int badRequest = 400;
+  static const int notFound = 404;
+  static const int requestEntityTooLarge = 413;
+  static const int internalServerError = 500;
+  static const int notImplemented = 501;
+}
 
 const Duration _defaultCommandExecutionTimeout = Duration(seconds: 30);
 // Strictly larger than the executor's 250ms hard-timeout grace so the
@@ -100,7 +110,7 @@ final class CockpitRemoteSessionEndpointResponse {
 
   const CockpitRemoteSessionEndpointResponse.json(
     Map<String, Object?> body, {
-    int statusCode = HttpStatus.ok,
+    int statusCode = _HttpStatus.ok,
   }) : this._(
          statusCode: statusCode,
          contentType: 'application/json',
@@ -109,7 +119,7 @@ final class CockpitRemoteSessionEndpointResponse {
 
   const CockpitRemoteSessionEndpointResponse.binary(
     List<int> bytes, {
-    int statusCode = HttpStatus.ok,
+    int statusCode = _HttpStatus.ok,
     String contentType = 'application/octet-stream',
   }) : this._(
          statusCode: statusCode,
@@ -119,7 +129,7 @@ final class CockpitRemoteSessionEndpointResponse {
 
   const CockpitRemoteSessionEndpointResponse.binaryFile(
     String sourceFilePath, {
-    int statusCode = HttpStatus.ok,
+    int statusCode = _HttpStatus.ok,
     String contentType = 'application/octet-stream',
   }) : this._(
          statusCode: statusCode,
@@ -191,6 +201,10 @@ final class CockpitRemoteSessionEndpointHandler {
        _startPerformance = startPerformance,
        _stopPerformance = stopPerformance,
        _artifactTempFileFactory = artifactTempFileFactory,
+       _artifactTempStorage = CockpitRemoteArtifactTempStorage(
+         launchId: configuration.launchId,
+         sanitizeBasename: cockpitSanitizeRemoteArtifactBasename,
+       ),
        _onCommandTimeout = onCommandTimeout;
 
   final CockpitRemoteSessionConfiguration _configuration;
@@ -209,12 +223,11 @@ final class CockpitRemoteSessionEndpointHandler {
   final CockpitRemotePerformanceStarter? _startPerformance;
   final CockpitRemotePerformanceStopper? _stopPerformance;
   final CockpitRemoteArtifactTempFileFactory? _artifactTempFileFactory;
+  final CockpitRemoteArtifactTempStorage _artifactTempStorage;
   final void Function(String reason)? _onCommandTimeout;
   final Map<String, _RemoteArtifactEntry> _downloadableArtifacts =
       <String, _RemoteArtifactEntry>{};
   Future<void> _commandExecutionChain = Future<void>.value();
-  Future<Directory>? _artifactTempDirectoryFuture;
-  int _artifactTempFileCounter = 0;
   CockpitRecordingSession? _activeRecordingSession;
   CockpitPerformanceCaptureSession? _activePerformanceSession;
   bool _closed = false;
@@ -240,27 +253,9 @@ final class CockpitRemoteSessionEndpointHandler {
           sourceFilePath.isEmpty) {
         continue;
       }
-      try {
-        final file = File(sourceFilePath);
-        if (await file.exists()) {
-          await file.delete();
-        }
-      } on Object {
-        // Best-effort cleanup only for generated diagnostics artifacts.
-      }
+      await cockpitDeleteArtifactFile(sourceFilePath);
     }
-    final tempDirectoryFuture = _artifactTempDirectoryFuture;
-    _artifactTempDirectoryFuture = null;
-    if (tempDirectoryFuture != null) {
-      try {
-        final directory = await tempDirectoryFuture;
-        if (await directory.exists()) {
-          await directory.delete(recursive: true);
-        }
-      } on Object {
-        // Best-effort cleanup only for the handler's dedicated temp directory.
-      }
-    }
+    await _artifactTempStorage.dispose();
   }
 
   Future<CockpitRemoteSessionEndpointResponse> handle(
@@ -305,7 +300,7 @@ final class CockpitRemoteSessionEndpointHandler {
                 'message':
                     'Query parameter "maxNodes" must be a positive integer.',
               },
-              statusCode: HttpStatus.badRequest,
+              statusCode: _HttpStatus.badRequest,
             );
           }
           final rawSelector = request.uri.queryParameters['selector']?.trim();
@@ -332,10 +327,10 @@ final class CockpitRemoteSessionEndpointHandler {
             final error = execution.result.error;
             final statusCode =
                 error?.code == CockpitCommandError.targetNotFoundCode
-                ? HttpStatus.notFound
+                ? _HttpStatus.notFound
                 : error?.code == 'invalidParameters'
-                ? HttpStatus.badRequest
-                : HttpStatus.internalServerError;
+                ? _HttpStatus.badRequest
+                : _HttpStatus.internalServerError;
             return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
               'error': error?.code ?? 'styleInspectionFailed',
               'message': error?.message ?? 'Style inspection failed.',
@@ -386,7 +381,7 @@ final class CockpitRemoteSessionEndpointHandler {
                 'error': 'viewportUnavailable',
                 'message': 'Viewport control is unavailable in this session.',
               },
-              statusCode: HttpStatus.notImplemented,
+              statusCode: _HttpStatus.notImplemented,
             );
           }
           final viewportRequest = _decodePayload(
@@ -411,7 +406,7 @@ final class CockpitRemoteSessionEndpointHandler {
                 'error': 'invalidRequestId',
                 'message': 'Query parameter "requestId" is required.',
               },
-              statusCode: HttpStatus.badRequest,
+              statusCode: _HttpStatus.badRequest,
             );
           }
           final captured = _capturedBodyReader?.call(requestId);
@@ -421,7 +416,7 @@ final class CockpitRemoteSessionEndpointHandler {
                 'error': 'capturedBodyUnavailable',
                 'message': 'Captured body is unavailable for this requestId.',
               },
-              statusCode: HttpStatus.notFound,
+              statusCode: _HttpStatus.notFound,
             );
           }
           return CockpitRemoteSessionEndpointResponse.json(captured);
@@ -577,7 +572,7 @@ final class CockpitRemoteSessionEndpointHandler {
             >{
               'error': 'performanceUnsupported',
               'message': 'Performance capture is unavailable in this session.',
-            }, statusCode: HttpStatus.notImplemented);
+            }, statusCode: _HttpStatus.notImplemented);
           }
           final performanceRequest = _decodePayload(
             () => CockpitPerformanceCaptureRequest.fromJson(request.jsonBody),
@@ -595,7 +590,7 @@ final class CockpitRemoteSessionEndpointHandler {
               'error': 'notFound',
               'message': 'Unsupported remote session endpoint.',
             },
-            statusCode: HttpStatus.notFound,
+            statusCode: _HttpStatus.notFound,
           );
       }
     } on CockpitUnsupportedWorldTransportException catch (error) {
@@ -607,12 +602,12 @@ final class CockpitRemoteSessionEndpointHandler {
         )..sort(),
         'supportedTransports': error.supportedTransports.toList(growable: false)
           ..sort(),
-      }, statusCode: HttpStatus.notImplemented);
+      }, statusCode: _HttpStatus.notImplemented);
     } on CockpitWorldAssetException catch (error) {
       final statusCode = switch (error.code) {
         'assetTooLarge' ||
-        'assetTotalLimitExceeded' => HttpStatus.requestEntityTooLarge,
-        _ => HttpStatus.badRequest,
+        'assetTotalLimitExceeded' => _HttpStatus.requestEntityTooLarge,
+        _ => _HttpStatus.badRequest,
       };
       return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
         'error': error.code,
@@ -622,18 +617,18 @@ final class CockpitRemoteSessionEndpointHandler {
       return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
         'error': 'invalidPayload',
         'message': error.message,
-      }, statusCode: HttpStatus.badRequest);
+      }, statusCode: _HttpStatus.badRequest);
     } on CockpitInvalidSelector catch (error) {
       return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
         'error': 'invalidSelector',
         'message': error.message,
         if (error.details.isNotEmpty) 'details': error.details,
-      }, statusCode: HttpStatus.badRequest);
+      }, statusCode: _HttpStatus.badRequest);
     } catch (error) {
       return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
         'error': 'serverError',
         'message': error.toString(),
-      }, statusCode: HttpStatus.internalServerError);
+      }, statusCode: _HttpStatus.internalServerError);
     }
   }
 
@@ -653,7 +648,7 @@ final class CockpitRemoteSessionEndpointHandler {
     return const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
       'error': 'worldUnavailable',
       'message': 'This session does not expose a world controller.',
-    }, statusCode: HttpStatus.notImplemented);
+    }, statusCode: _HttpStatus.notImplemented);
   }
 
   /// Recorder routes answer 404 when no recorder is wired (the feature is
@@ -662,7 +657,7 @@ final class CockpitRemoteSessionEndpointHandler {
     return const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
       'error': 'notFound',
       'message': 'Interaction recording is unavailable in this session.',
-    }, statusCode: HttpStatus.notFound);
+    }, statusCode: _HttpStatus.notFound);
   }
 
   /// `persist=false` keeps a world change to the running isolate. The default
@@ -999,11 +994,13 @@ final class CockpitRemoteSessionEndpointHandler {
       final sourceFilePath =
           execution.artifactSourcePaths[artifact.relativePath];
       if (sourceFilePath != null && sourceFilePath.isNotEmpty) {
-        final sourceFile = File(sourceFilePath);
-        if (sourceFile.existsSync() && sourceFile.lengthSync() > 0) {
+        final resolvedPath = cockpitExistingNonEmptyArtifactPath(
+          sourceFilePath,
+        );
+        if (resolvedPath != null) {
           await _retainArtifact(
             artifact.relativePath,
-            _RemoteArtifactEntry(sourceFilePath: sourceFile.path),
+            _RemoteArtifactEntry(sourceFilePath: resolvedPath),
           );
           downloads.add(
             CockpitRemoteArtifactDownload(
@@ -1329,11 +1326,11 @@ final class CockpitRemoteSessionEndpointHandler {
     if (sourceFilePath == null || sourceFilePath.trim().isEmpty) {
       return null;
     }
-    final sourceFile = File(sourceFilePath);
-    if (!sourceFile.existsSync() || sourceFile.lengthSync() <= 0) {
+    final resolvedPath = cockpitExistingNonEmptyArtifactPath(sourceFilePath);
+    if (resolvedPath == null) {
       return null;
     }
-    return _RemoteArtifactEntry(sourceFilePath: sourceFile.path);
+    return _RemoteArtifactEntry(sourceFilePath: resolvedPath);
   }
 
   CockpitRecordingResult _recordingResultForTransport(
@@ -1355,53 +1352,16 @@ final class CockpitRemoteSessionEndpointHandler {
       throw StateError('Cannot persist an empty artifact payload.');
     }
     try {
-      final factory =
-          _artifactTempFileFactory ?? _createDefaultArtifactTempFile;
-      final file = await factory(basename);
-      await file.parent.create(recursive: true);
-      await file.writeAsBytes(bytes, flush: true);
-      return _RemoteArtifactEntry(
-        sourceFilePath: file.path,
-        deleteOnClose: true,
+      final path = await cockpitWriteArtifactTempFile(
+        factory:
+            _artifactTempFileFactory ?? _artifactTempStorage.createTempFile,
+        basename: basename,
+        bytes: bytes,
       );
+      return _RemoteArtifactEntry(sourceFilePath: path, deleteOnClose: true);
     } on Object {
       return _RemoteArtifactEntry(bytes: List<int>.unmodifiable(bytes));
     }
-  }
-
-  Future<Directory> _ensureArtifactTempDirectory() {
-    final existing = _artifactTempDirectoryFuture;
-    if (existing != null) {
-      return existing;
-    }
-    final launchId = _configuration.launchId.trim();
-    final launchToken = launchId.isEmpty
-        ? ''
-        : '${cockpitSanitizeRemoteArtifactBasename(launchId)}_';
-    final future = Directory.systemTemp.createTemp(
-      'flutter_cockpit_remote_$launchToken',
-    );
-    _artifactTempDirectoryFuture = future;
-    unawaited(
-      future.then<void>(
-        (_) {},
-        onError: (Object _, StackTrace _) {
-          if (identical(_artifactTempDirectoryFuture, future)) {
-            _artifactTempDirectoryFuture = null;
-          }
-        },
-      ),
-    );
-    return future;
-  }
-
-  Future<File> _createDefaultArtifactTempFile(String basename) async {
-    final directory = await _ensureArtifactTempDirectory();
-    final sequence = (++_artifactTempFileCounter).toString().padLeft(6, '0');
-    final safeBasename = cockpitSanitizeRemoteArtifactBasename(basename);
-    final fileName =
-        '${sequence}_${cockpitSortableTimestampToken(DateTime.now())}_$safeBasename';
-    return File('${directory.path}${Platform.pathSeparator}$fileName');
   }
 
   Future<void> _retainArtifact(String path, _RemoteArtifactEntry entry) async {
@@ -1416,13 +1376,9 @@ final class CockpitRemoteSessionEndpointHandler {
   }
 
   Future<void> _deleteArtifactIfNeeded(_RemoteArtifactEntry artifact) async {
-    if (!artifact.deleteOnClose || artifact.sourceFilePath == null) return;
-    try {
-      final file = File(artifact.sourceFilePath!);
-      if (await file.exists()) await file.delete();
-    } on Object {
-      // Artifact eviction is best-effort and must not fail the command.
-    }
+    final sourceFilePath = artifact.sourceFilePath;
+    if (!artifact.deleteOnClose || sourceFilePath == null) return;
+    await cockpitDeleteArtifactFile(sourceFilePath);
   }
 
   Future<CockpitRemoteSessionEndpointResponse> _artifactResponseFor(
@@ -1433,7 +1389,7 @@ final class CockpitRemoteSessionEndpointHandler {
       return const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
         'error': 'invalidArtifactPath',
         'message': 'Artifact path is required.',
-      }, statusCode: HttpStatus.badRequest);
+      }, statusCode: _HttpStatus.badRequest);
     }
 
     final entry = _downloadableArtifacts[relativePath];
@@ -1441,7 +1397,7 @@ final class CockpitRemoteSessionEndpointHandler {
       return const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
         'error': 'artifactNotFound',
         'message': 'Unknown artifact path.',
-      }, statusCode: HttpStatus.notFound);
+      }, statusCode: _HttpStatus.notFound);
     }
 
     final bytes = entry.bytes;
@@ -1455,19 +1411,19 @@ final class CockpitRemoteSessionEndpointHandler {
       return const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
         'error': 'artifactNotFound',
         'message': 'Artifact content is unavailable.',
-      }, statusCode: HttpStatus.notFound);
+      }, statusCode: _HttpStatus.notFound);
     }
 
-    final sourceFile = File(sourceFilePath);
-    if (!await sourceFile.exists()) {
+    final resolvedPath = cockpitExistingNonEmptyArtifactPath(sourceFilePath);
+    if (resolvedPath == null) {
       _downloadableArtifacts.remove(relativePath);
       return const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
         'error': 'artifactNotFound',
         'message': 'Artifact file is no longer available.',
-      }, statusCode: HttpStatus.notFound);
+      }, statusCode: _HttpStatus.notFound);
     }
 
-    return CockpitRemoteSessionEndpointResponse.binaryFile(sourceFile.path);
+    return CockpitRemoteSessionEndpointResponse.binaryFile(resolvedPath);
   }
 
   Future<void> _bestEffortStopActiveRecording() async {

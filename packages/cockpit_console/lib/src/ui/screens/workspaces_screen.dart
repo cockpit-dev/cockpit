@@ -265,7 +265,10 @@ final class _RootsList extends StatelessWidget {
             children: [
               for (var i = 0; i < items.length; i++) ...[
                 if (i > 0) Divider(height: 1, color: theme.dividerColor),
-                _RootTile(item: items[i]),
+                _RootTile(
+                  key: ValueKey('root-${items[i].rootId}'),
+                  item: items[i],
+                ),
               ],
             ],
           ),
@@ -276,7 +279,7 @@ final class _RootsList extends StatelessWidget {
 }
 
 final class _RootTile extends HookConsumerWidget {
-  const _RootTile({required this.item});
+  const _RootTile({required this.item, super.key});
 
   final CockpitRootResource item;
 
@@ -376,8 +379,8 @@ final class _RootTile extends HookConsumerWidget {
     final ok = await ref
         .read(rootsProvider.notifier)
         .remove(rootId: item.rootId, force: force);
-    removing.value = false;
     if (!context.mounted) return;
+    removing.value = false;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -510,7 +513,10 @@ final class _WorkspacesList extends StatelessWidget {
             children: [
               for (var i = 0; i < items.length; i++) ...[
                 if (i > 0) Divider(height: 1, color: theme.dividerColor),
-                _WorkspaceTile(item: items[i]),
+                _WorkspaceTile(
+                  key: ValueKey('workspace-${items[i].workspaceId}'),
+                  item: items[i],
+                ),
               ],
             ],
           ),
@@ -521,7 +527,7 @@ final class _WorkspacesList extends StatelessWidget {
 }
 
 final class _WorkspaceTile extends HookConsumerWidget {
-  const _WorkspaceTile({required this.item});
+  const _WorkspaceTile({required this.item, super.key});
 
   final CockpitWorkspaceResource item;
 
@@ -696,8 +702,8 @@ final class _WorkspaceTile extends HookConsumerWidget {
     final ok = await ref
         .read(workspacesProvider.notifier)
         .remove(workspaceId: item.workspaceId, force: force);
-    removing.value = false;
     if (!context.mounted) return;
+    removing.value = false;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(

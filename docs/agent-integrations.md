@@ -343,5 +343,5 @@ After installing any adapter:
    installing the host runtime or Skill.
 5. If MCP is configured, verify the host can see the Cockpit workspace,
    target, operation, case, suite, run, and artifact resources.
-5. Keep app proof proportional: inspect, act through an advertised operation
+6. Keep app proof proportional: inspect, act through an advertised operation
    or validated test document, re-inspect, and read report-backed evidence.

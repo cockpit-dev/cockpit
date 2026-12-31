@@ -1,12 +1,26 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:args/command_runner.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 
 import '../../supervisor/cockpit_daemon_host.dart';
+import '../cockpit_cli_output.dart';
 import '../cockpit_cli_runtime.dart';
 import 'daemon_policy_commands.dart';
 
+const int _followLogLineLimitChars = 16 * 1024;
+const int _followInitialReadLimitBytes = 2 * 1024 * 1024;
+const Duration _defaultFollowPollInterval = Duration(milliseconds: 100);
+
 final class CockpitDaemonCommand extends Command<int> {
-  CockpitDaemonCommand(this.runtime) {
+  CockpitDaemonCommand(
+    this.runtime, {
+    Future<void> Function()? followStopSignal,
+    Duration followPollInterval = _defaultFollowPollInterval,
+  }) : _followStopSignal = followStopSignal,
+       _followPollInterval = followPollInterval {
     addSubcommand(CockpitDaemonPolicyCommand(runtime));
     addSubcommand(
       CockpitLeafCommand(
@@ -105,11 +119,19 @@ final class CockpitDaemonCommand extends Command<int> {
         runtime: runtime,
         name: 'logs',
         description: 'Read bounded Supervisor daemon logs.',
-        configure: (parser) => parser.addOption(
-          'lines',
-          defaultsTo: '50',
-          help: 'Maximum number of trailing log lines (1-2000).',
-        ),
+        actionManagesTimeout: true,
+        configure: (parser) => parser
+          ..addOption(
+            'lines',
+            defaultsTo: '50',
+            help: 'Maximum number of trailing log lines (1-2000).',
+          )
+          ..addFlag(
+            'follow',
+            abbr: 'f',
+            negatable: false,
+            help: 'Stream new lines appended to daemon.log until stopped.',
+          ),
         action: (arguments) async {
           final raw = arguments.option('lines')!;
           final count = int.tryParse(raw);
@@ -118,11 +140,43 @@ final class CockpitDaemonCommand extends Command<int> {
               '--lines must be an integer from 1 to 2000.',
             );
           }
-          await runtime.success(<String, Object?>{
-            'lines': await (await runtime.client()).lifecycle.logs(
-              maximumLines: count,
-            ),
-          });
+          if (!arguments.flag('follow')) {
+            return runtime.runTimed(() async {
+              await runtime.success(<String, Object?>{
+                'lines': await (await runtime.client()).lifecycle.logs(
+                  maximumLines: count,
+                ),
+              });
+              return cockpitSuccessExitCode;
+            });
+          }
+
+          final format = runtime.outputSelection.format;
+          final jsonLines = format == CockpitCliFormat.jsonl;
+          if (jsonLines && runtime.outputSelection.outputPath != null) {
+            throw const FormatException(
+              '--output cannot be combined with streaming JSONL; redirect stdout instead.',
+            );
+          }
+          if (format == CockpitCliFormat.json ||
+              format == CockpitCliFormat.yaml ||
+              format == CockpitCliFormat.path) {
+            throw const FormatException(
+              '--follow requires --format jsonl or default text output.',
+            );
+          }
+
+          final client = await runtime.client();
+          await _followDaemonLog(
+            File(client.lifecycle.paths.daemonLog),
+            initialLines: count,
+            pollInterval: _followPollInterval,
+            stopSignal: _followStopSignal,
+            timeout: runtime.timeoutExplicit ? runtime.remainingTimeout : null,
+            emit: jsonLines
+                ? (line) => runtime.jsonLine(<String, Object?>{'line': line})
+                : runtime.stdoutSink.writeln,
+          );
           return cockpitSuccessExitCode;
         },
       ),
@@ -143,10 +197,162 @@ final class CockpitDaemonCommand extends Command<int> {
   }
 
   final CockpitCliRuntime runtime;
+  final Future<void> Function()? _followStopSignal;
+  final Duration _followPollInterval;
 
   @override
   String get name => 'daemon';
 
   @override
   String get description => 'Manage the Cockpit Supervisor daemon.';
+}
+
+Future<void> _followDaemonLog(
+  File file, {
+  required int initialLines,
+  required Duration pollInterval,
+  required void Function(String line) emit,
+  Future<void> Function()? stopSignal,
+  Duration? timeout,
+}) async {
+  var stopped = false;
+  final stopCompleter = Completer<void>();
+  final subscriptions = <StreamSubscription<ProcessSignal>>[];
+  Timer? timeoutTimer;
+
+  void requestStop() {
+    if (!stopped) {
+      stopped = true;
+      if (!stopCompleter.isCompleted) {
+        stopCompleter.complete();
+      }
+    }
+  }
+
+  if (stopSignal != null) {
+    unawaited(stopSignal().whenComplete(requestStop));
+  } else {
+    subscriptions.add(
+      ProcessSignal.sigint.watch().listen((_) => requestStop()),
+    );
+    if (!Platform.isWindows) {
+      subscriptions.add(
+        ProcessSignal.sigterm.watch().listen((_) => requestStop()),
+      );
+    }
+  }
+  if (timeout != null) {
+    timeoutTimer = Timer(timeout, requestStop);
+  }
+
+  var offset = 0;
+  final pending = StringBuffer();
+
+  void emitLine(String line) {
+    if (line.length <= _followLogLineLimitChars) {
+      emit(line);
+      return;
+    }
+    emit(
+      '…[truncated]${line.substring(line.length - _followLogLineLimitChars)}',
+    );
+  }
+
+  Future<void> readAppended({required bool initial}) async {
+    if (!await file.exists()) {
+      offset = 0;
+      pending.clear();
+      return;
+    }
+    final handle = await file.open();
+    try {
+      final length = await handle.length();
+      if (initial) {
+        if (length > 0) {
+          final startOffset = length > _followInitialReadLimitBytes
+              ? length - _followInitialReadLimitBytes
+              : 0;
+          if (startOffset > 0) {
+            await handle.setPosition(startOffset);
+          }
+          final bytes = await handle.read(length - startOffset);
+          var text = utf8.decode(bytes, allowMalformed: true);
+          if (startOffset > 0) {
+            final firstNewline = text.indexOf('\n');
+            text = firstNewline < 0 ? '' : text.substring(firstNewline + 1);
+          }
+          final endsWithNewline = text.endsWith('\n');
+          final lines = const LineSplitter().convert(text);
+          final completeLines = endsWithNewline || lines.isEmpty
+              ? lines
+              : lines.sublist(0, lines.length - 1);
+          final start = completeLines.length > initialLines
+              ? completeLines.length - initialLines
+              : 0;
+          for (var i = start; i < completeLines.length; i += 1) {
+            emitLine(completeLines[i]);
+          }
+          if (!endsWithNewline && lines.isNotEmpty) {
+            pending.write(lines.last);
+          }
+        }
+        offset = length;
+        return;
+      }
+
+      if (length < offset) {
+        offset = 0;
+        pending.clear();
+      }
+      if (length == offset) {
+        return;
+      }
+      await handle.setPosition(offset);
+      final chunk = await handle.read(length - offset);
+      offset += chunk.length;
+      if (chunk.isEmpty) {
+        return;
+      }
+      final combined =
+          '${pending.toString()}${utf8.decode(chunk, allowMalformed: true)}';
+      pending.clear();
+      final parts = combined.split('\n');
+      final trailing = parts.removeLast();
+      for (final line in parts) {
+        emitLine(
+          line.endsWith('\r') ? line.substring(0, line.length - 1) : line,
+        );
+      }
+      if (trailing.isNotEmpty) {
+        pending.write(trailing);
+      }
+    } finally {
+      await handle.close();
+    }
+  }
+
+  try {
+    await readAppended(initial: true);
+    while (!stopped) {
+      await Future.any<void>(<Future<void>>[
+        Future<void>.delayed(pollInterval),
+        stopCompleter.future,
+      ]);
+      await readAppended(initial: false);
+    }
+    if (pending.isNotEmpty) {
+      final finalLine = pending.toString();
+      pending.clear();
+      emitLine(
+        finalLine.endsWith('\r')
+            ? finalLine.substring(0, finalLine.length - 1)
+            : finalLine,
+      );
+    }
+  } finally {
+    timeoutTimer?.cancel();
+    for (final subscription in subscriptions) {
+      await subscription.cancel();
+    }
+  }
 }

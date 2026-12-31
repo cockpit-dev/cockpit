@@ -1,3 +1,5 @@
+import '../foundation/cockpit_enum.dart';
+
 enum CockpitTargetKind {
   flutterApp,
   nativeApp,
@@ -7,7 +9,8 @@ enum CockpitTargetKind {
   device,
   hostWorkspace;
 
-  static CockpitTargetKind fromJson(Object? json) {
-    return values.byName(json! as String);
-  }
+  static CockpitTargetKind fromJson(
+    Object? json, {
+    String path = r'$.targetKind',
+  }) => cockpitEnumFromJson(json, values, path);
 }

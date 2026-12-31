@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_ce/hive_ce.dart';
@@ -29,6 +30,9 @@ enum ConsoleLocaleMode {
 
 final class PreferencesStore {
   PreferencesStore._(this._box);
+
+  /// Creates an isolated in-memory preferences store for tests.
+  factory PreferencesStore.inMemory() => PreferencesStore._(null);
 
   static const _boxName = 'cockpit_console';
   static const defaultOpenTimeout = Duration(seconds: 3);
@@ -174,7 +178,26 @@ final class PreferencesStore {
   Future<void> setFontScale(double scale) =>
       _set(_Keys.fontScale, scale.clamp(0.85, 1.3));
 
+  // ── Daemon authorization policy ──────────────────────────────────────
+  CockpitAuthorizationMode get daemonAuthorizationMode {
+    final raw = _storedString(_Keys.daemonAuthorizationMode);
+    return raw == CockpitAuthorizationMode.yolo.name
+        ? CockpitAuthorizationMode.yolo
+        : CockpitAuthorizationMode.restricted;
+  }
+
+  Future<void> setDaemonAuthorizationMode(CockpitAuthorizationMode mode) =>
+      _set(_Keys.daemonAuthorizationMode, mode.name);
+
   // ── ACP: last agent + directory ──────────────────────────────────────
+  bool get autoAttachCockpitMcp {
+    final raw = _get(_Keys.autoAttachCockpitMcp);
+    return raw is bool ? raw : true;
+  }
+
+  Future<void> setAutoAttachCockpitMcp(bool value) =>
+      _set(_Keys.autoAttachCockpitMcp, value);
+
   String? get lastAgentId => _storedString(_Keys.lastAgentId);
   Future<void> setLastAgentId(String? id) => _set(_Keys.lastAgentId, id);
 
@@ -245,6 +268,8 @@ final class _Keys {
   static const sidebarCollapsed = 'sidebarCollapsed';
   static const recentDocuments = 'recentDocuments';
   static const fontScale = 'fontScale';
+  static const daemonAuthorizationMode = 'daemonAuthorizationMode';
+  static const autoAttachCockpitMcp = 'autoAttachCockpitMcp';
   static const lastAgentId = 'lastAgentId';
   static const lastSessionCwd = 'lastSessionCwd';
   static const customAgentExecutable = 'customAgentExecutable';
@@ -274,4 +299,31 @@ final class ConsoleLocaleNotifier extends Notifier<ConsoleLocaleMode> {
 final consoleLocaleProvider =
     NotifierProvider<ConsoleLocaleNotifier, ConsoleLocaleMode>(
       ConsoleLocaleNotifier.new,
+    );
+
+final class FontScaleNotifier extends Notifier<double> {
+  @override
+  double build() => 1.0;
+
+  void set(double scale) {
+    state = scale.clamp(0.85, 1.3);
+  }
+}
+
+final fontScaleProvider = NotifierProvider<FontScaleNotifier, double>(
+  FontScaleNotifier.new,
+);
+
+final class SidebarCollapsedNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void set(bool collapsed) {
+    state = collapsed;
+  }
+}
+
+final sidebarCollapsedProvider =
+    NotifierProvider<SidebarCollapsedNotifier, bool>(
+      SidebarCollapsedNotifier.new,
     );

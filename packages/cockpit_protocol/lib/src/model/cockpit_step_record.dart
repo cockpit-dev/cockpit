@@ -7,6 +7,7 @@ import '../control/cockpit_command_type.dart';
 import '../control/cockpit_locator.dart';
 import '../control/cockpit_locator_resolution.dart';
 import '../errors/cockpit_command_error.dart';
+import '../foundation/cockpit_json_read.dart';
 import '../runtime/cockpit_plane_kind.dart';
 import '../runtime/cockpit_snapshot.dart';
 import '../runtime/cockpit_surface_kind.dart';
@@ -112,50 +113,66 @@ final class CockpitStepRecord {
     Map<String, Object?> json, {
     String path = r'$',
   }) {
-    final actionArgs = Map<String, Object?>.from(
-      (json['actionArgs'] as Map<Object?, Object?>?) ??
-          const <Object?, Object?>{},
+    final actionArgs =
+        cockpitReadOptionalObject(json['actionArgs'], '$path.actionArgs') ??
+        const <String, Object?>{};
+    final rawArtifacts = json['artifactRefs'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['artifactRefs'], '$path.artifactRefs');
+    final observationJson = cockpitReadOptionalObject(
+      json['observation'],
+      '$path.observation',
     );
-    final artifactRefs =
-        (json['artifactRefs'] as List<Object?>? ?? const <Object?>[])
-            .cast<Map<Object?, Object?>>()
-            .map(
-              (item) =>
-                  CockpitArtifactRef.fromJson(Map<String, Object?>.from(item)),
-            )
-            .toList();
-    final observationJson = json['observation'] as Map<Object?, Object?>?;
-    final snapshotJson = json['snapshot'] as Map<Object?, Object?>?;
-    final locatorJson = json['locator'] as Map<Object?, Object?>?;
-    final locatorResolutionJson =
-        json['locatorResolution'] as Map<Object?, Object?>?;
-    final commandErrorJson = json['commandError'] as Map<Object?, Object?>?;
-    final captureRefs =
-        (json['captureRefs'] as List<Object?>? ?? const <Object?>[])
-            .cast<Map<Object?, Object?>>()
-            .map(
-              (item) =>
-                  CockpitArtifactRef.fromJson(Map<String, Object?>.from(item)),
-            )
-            .toList();
+    final snapshotJson = cockpitReadOptionalObject(
+      json['snapshot'],
+      '$path.snapshot',
+    );
+    final locatorJson = cockpitReadOptionalObject(
+      json['locator'],
+      '$path.locator',
+    );
+    final locatorResolutionJson = cockpitReadOptionalObject(
+      json['locatorResolution'],
+      '$path.locatorResolution',
+    );
+    final commandErrorJson = cockpitReadOptionalObject(
+      json['commandError'],
+      '$path.commandError',
+    );
+    final rawFallbackTrail = json['fallbackTrail'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['fallbackTrail'], '$path.fallbackTrail');
+    final rawCaptureRefs = json['captureRefs'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['captureRefs'], '$path.captureRefs');
 
     return CockpitStepRecord(
-      index: json['index']! as int,
-      actionType: json['actionType']! as String,
+      index: cockpitReadInt(json['index'], '$path.index'),
+      actionType: cockpitReadString(json['actionType'], '$path.actionType'),
       actionArgs: actionArgs,
-      observedAt: DateTime.parse(json['observedAt']! as String).toUtc(),
+      observedAt: cockpitReadUtcDateTime(
+        json['observedAt'],
+        '$path.observedAt',
+      ),
       observation: observationJson == null
           ? null
           : CockpitObservation.fromJson(
-              Map<String, Object?>.from(observationJson),
+              observationJson,
+              path: '$path.observation',
             ),
       snapshot: snapshotJson == null
           ? null
-          : CockpitSnapshot.fromJson(
-              Map<String, Object?>.from(snapshotJson),
-              path: '$path.snapshot',
+          : CockpitSnapshot.fromJson(snapshotJson, path: '$path.snapshot'),
+      artifactRefs: <CockpitArtifactRef>[
+        for (var index = 0; index < rawArtifacts.length; index += 1)
+          CockpitArtifactRef.fromJson(
+            cockpitReadObject(
+              rawArtifacts[index],
+              '$path.artifactRefs[$index]',
             ),
-      artifactRefs: artifactRefs,
+            path: '$path.artifactRefs[$index]',
+          ),
+      ],
       commandType: json['commandType'] == null
           ? null
           : CockpitCommandType.fromJson(
@@ -164,45 +181,89 @@ final class CockpitStepRecord {
             ),
       locator: locatorJson == null
           ? null
-          : CockpitLocator.fromJson(Map<String, Object?>.from(locatorJson)),
+          : CockpitLocator.fromJson(locatorJson, path: '$path.locator'),
       locatorResolution: locatorResolutionJson == null
           ? null
           : CockpitLocatorResolution.fromJson(
-              Map<String, Object?>.from(locatorResolutionJson),
+              locatorResolutionJson,
               path: '$path.locatorResolution',
             ),
       commandError: commandErrorJson == null
           ? null
           : CockpitCommandError.fromJson(
-              Map<String, Object?>.from(commandErrorJson),
+              commandErrorJson,
+              path: '$path.commandError',
             ),
-      durationMs: json['durationMs'] as int?,
+      durationMs: cockpitReadOptionalInt(
+        json['durationMs'],
+        '$path.durationMs',
+      ),
       status: json['status'] == null
           ? null
-          : CockpitCommandStatus.fromJson(json['status']),
+          : CockpitCommandStatus.fromJson(json['status'], path: '$path.status'),
       targetKind: json['targetKind'] == null
           ? null
-          : CockpitTargetKind.fromJson(json['targetKind']),
+          : CockpitTargetKind.fromJson(
+              json['targetKind'],
+              path: '$path.targetKind',
+            ),
       executionPlane: json['executionPlane'] == null
           ? null
-          : CockpitPlaneKind.fromJson(json['executionPlane']),
+          : CockpitPlaneKind.fromJson(
+              json['executionPlane'],
+              path: '$path.executionPlane',
+            ),
       surfaceKind: json['surfaceKind'] == null
           ? null
-          : CockpitSurfaceKind.fromJson(json['surfaceKind']),
-      fallbackTrail:
-          (json['fallbackTrail'] as List<Object?>? ?? const <Object?>[])
-              .map(CockpitPlaneKind.fromJson)
-              .toList(growable: false),
-      usedPlaneFallback: json['usedPlaneFallback'] as bool? ?? false,
+          : CockpitSurfaceKind.fromJson(
+              json['surfaceKind'],
+              path: '$path.surfaceKind',
+            ),
+      fallbackTrail: <CockpitPlaneKind>[
+        for (var index = 0; index < rawFallbackTrail.length; index += 1)
+          CockpitPlaneKind.fromJson(
+            rawFallbackTrail[index],
+            path: '$path.fallbackTrail[$index]',
+          ),
+      ],
+      usedPlaneFallback:
+          cockpitReadOptionalBool(
+            json['usedPlaneFallback'],
+            '$path.usedPlaneFallback',
+          ) ??
+          false,
       requestedCaptureProfile: json['requestedCaptureProfile'] == null
           ? null
-          : CockpitCaptureProfile.fromJson(json['requestedCaptureProfile']),
+          : CockpitCaptureProfile.fromJson(
+              json['requestedCaptureProfile'],
+              path: '$path.requestedCaptureProfile',
+            ),
       resolvedCaptureKind: json['resolvedCaptureKind'] == null
           ? null
-          : CockpitCaptureKind.fromJson(json['resolvedCaptureKind']),
-      usedCaptureFallback: json['usedCaptureFallback'] as bool? ?? false,
-      degradationReason: json['degradationReason'] as String?,
-      captureRefs: captureRefs,
+          : CockpitCaptureKind.fromJson(
+              json['resolvedCaptureKind'],
+              path: '$path.resolvedCaptureKind',
+            ),
+      usedCaptureFallback:
+          cockpitReadOptionalBool(
+            json['usedCaptureFallback'],
+            '$path.usedCaptureFallback',
+          ) ??
+          false,
+      degradationReason: cockpitReadOptionalString(
+        json['degradationReason'],
+        '$path.degradationReason',
+      ),
+      captureRefs: <CockpitArtifactRef>[
+        for (var index = 0; index < rawCaptureRefs.length; index += 1)
+          CockpitArtifactRef.fromJson(
+            cockpitReadObject(
+              rawCaptureRefs[index],
+              '$path.captureRefs[$index]',
+            ),
+            path: '$path.captureRefs[$index]',
+          ),
+      ],
     );
   }
 

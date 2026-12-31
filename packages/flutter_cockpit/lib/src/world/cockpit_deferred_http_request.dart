@@ -287,9 +287,11 @@ final class CockpitDeferredHttpRequest implements HttpClientRequest {
   Future<HttpClientResponse> _evaluateAndDispatch() async {
     final bodyBytes = _buffer.takeBytes();
     final contentType = headers.value(HttpHeaders.contentTypeHeader);
-    final result = _router.evaluateDeferred(
+    final headerMap = <String, List<String>>{};
+    headers.forEach((name, values) => headerMap[name] = values);
+    final result = _router.evaluateDeferredHeaders(
       candidates: candidates,
-      headers: headers,
+      headers: headerMap,
       bodyBytes: bodyBytes,
       contentType: contentType,
     );

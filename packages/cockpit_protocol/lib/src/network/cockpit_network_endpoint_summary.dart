@@ -1,5 +1,7 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_json_read.dart';
+
 final class CockpitNetworkEndpointSummary {
   /// Creates a CockpitNetworkEndpointSummary.
   const CockpitNetworkEndpointSummary({
@@ -35,15 +37,33 @@ final class CockpitNetworkEndpointSummary {
   };
 
   /// Decodes a CockpitNetworkEndpointSummary from a JSON object.
-  factory CockpitNetworkEndpointSummary.fromJson(Map<String, Object?> json) {
+  factory CockpitNetworkEndpointSummary.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
     return CockpitNetworkEndpointSummary(
-      method: json['method']! as String,
-      uriPattern: json['uriPattern']! as String,
-      requestCount: json['requestCount'] as int? ?? 0,
-      failureCount: json['failureCount'] as int? ?? 0,
-      averageDurationMs: json['averageDurationMs'] as int? ?? 0,
-      lastStatusCode: json['lastStatusCode'] as int?,
-      latestUri: json['latestUri'] as String?,
+      method: cockpitReadString(json['method'], '$path.method'),
+      uriPattern: cockpitReadString(json['uriPattern'], '$path.uriPattern'),
+      requestCount:
+          cockpitReadOptionalInt(json['requestCount'], '$path.requestCount') ??
+          0,
+      failureCount:
+          cockpitReadOptionalInt(json['failureCount'], '$path.failureCount') ??
+          0,
+      averageDurationMs:
+          cockpitReadOptionalInt(
+            json['averageDurationMs'],
+            '$path.averageDurationMs',
+          ) ??
+          0,
+      lastStatusCode: cockpitReadOptionalInt(
+        json['lastStatusCode'],
+        '$path.lastStatusCode',
+      ),
+      latestUri: cockpitReadOptionalString(
+        json['latestUri'],
+        '$path.latestUri',
+      ),
     );
   }
 

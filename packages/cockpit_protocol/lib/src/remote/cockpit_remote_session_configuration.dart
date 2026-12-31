@@ -1,3 +1,5 @@
+import '../foundation/cockpit_json_read.dart';
+
 final class CockpitRemoteSessionConfiguration {
   /// Creates a CockpitRemoteSessionConfiguration.
   const CockpitRemoteSessionConfiguration({
@@ -71,17 +73,28 @@ final class CockpitRemoteSessionConfiguration {
 
   /// Decodes a CockpitRemoteSessionConfiguration from a JSON object.
   factory CockpitRemoteSessionConfiguration.fromJson(
-    Map<String, Object?> json,
-  ) {
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
     return CockpitRemoteSessionConfiguration(
-      enabled: json['enabled'] as bool? ?? false,
-      autoStart: json['autoStart'] as bool? ?? true,
-      host: json['host'] as String? ?? _defaultHost,
-      port: json['port'] as int? ?? _defaultPort,
-      routePrefix: json['routePrefix'] as String? ?? _defaultRoutePrefix,
-      launchId: json['launchId'] as String? ?? '',
-      authToken: json['authToken'] as String? ?? '',
-      allowedOrigin: json['allowedOrigin'] as String?,
+      enabled:
+          cockpitReadOptionalBool(json['enabled'], '$path.enabled') ?? false,
+      autoStart:
+          cockpitReadOptionalBool(json['autoStart'], '$path.autoStart') ?? true,
+      host:
+          cockpitReadOptionalString(json['host'], '$path.host') ?? _defaultHost,
+      port: cockpitReadOptionalInt(json['port'], '$path.port') ?? _defaultPort,
+      routePrefix:
+          cockpitReadOptionalString(json['routePrefix'], '$path.routePrefix') ??
+          _defaultRoutePrefix,
+      launchId:
+          cockpitReadOptionalString(json['launchId'], '$path.launchId') ?? '',
+      authToken:
+          cockpitReadOptionalString(json['authToken'], '$path.authToken') ?? '',
+      allowedOrigin: cockpitReadOptionalString(
+        json['allowedOrigin'],
+        '$path.allowedOrigin',
+      ),
     );
   }
 

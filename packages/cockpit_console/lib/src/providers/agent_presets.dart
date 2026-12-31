@@ -1,3 +1,5 @@
+import 'package:acpd/acpd.dart';
+
 /// Built-in presets for known ACP-compatible agents.
 ///
 /// Commands and URLs sourced from the official ACP agents page:
@@ -39,7 +41,7 @@ const List<AgentPreset> agentPresets = <AgentPreset>[
   AgentPreset(
     id: 'claude',
     name: 'Claude Code',
-    command: 'claude',
+    command: 'claude-agent-acp',
     description: 'Anthropic Claude agent (via Zed SDK adapter)',
     icon: 'sparkles',
     docsUrl: 'https://github.com/zed-industries/claude-agent-acp',
@@ -75,6 +77,7 @@ const List<AgentPreset> agentPresets = <AgentPreset>[
     id: 'gemini',
     name: 'Gemini CLI',
     command: 'gemini',
+    args: ['--experimental-acp'],
     description: 'Google Gemini coding agent',
     icon: 'gem',
     docsUrl: 'https://github.com/google-gemini/gemini-cli',
@@ -82,7 +85,7 @@ const List<AgentPreset> agentPresets = <AgentPreset>[
   AgentPreset(
     id: 'codex',
     name: 'Codex CLI',
-    command: 'codex',
+    command: 'codex-acp',
     description: 'OpenAI Codex CLI (via Zed adapter)',
     icon: 'terminal',
     docsUrl: 'https://github.com/zed-industries/codex-acp',
@@ -100,6 +103,7 @@ const List<AgentPreset> agentPresets = <AgentPreset>[
     id: 'cline',
     name: 'Cline',
     command: 'cline',
+    args: ['--acp'],
     description: 'Cline open-source agent',
     icon: 'code',
     docsUrl: 'https://cline.bot/',
@@ -117,6 +121,7 @@ const List<AgentPreset> agentPresets = <AgentPreset>[
     id: 'opencode',
     name: 'OpenCode',
     command: 'opencode',
+    args: ['acp'],
     description: 'SST OpenCode agent',
     icon: 'braces',
     docsUrl: 'https://github.com/sst/opencode',
@@ -186,4 +191,35 @@ AgentPreset? findAgentPreset(String? id) {
     if (preset.id == id) return preset;
   }
   return null;
+}
+
+/// Canonical MCP server name used when auto-attaching Cockpit tools to an ACP
+/// session.
+const String cockpitMcpServerName = 'cockpit';
+
+/// Builds the stdio MCP server descriptor that connects an ACP agent to
+/// `cockpit serve-mcp`.
+McpServerStdio buildCockpitMcpServer({
+  String command = 'cockpit',
+  List<String> args = const <String>['serve-mcp'],
+}) => McpServerStdio(name: cockpitMcpServerName, command: command, args: args);
+
+/// Returns [servers] with the built-in Cockpit MCP server attached once when
+/// [enabled] is true, or omitted when false. Existing custom entries with other
+/// names are preserved intact.
+List<McpServer> withCockpitMcpServer(
+  List<McpServer> servers, {
+  required bool enabled,
+}) {
+  final withoutCockpit = servers
+      .where((server) => server.name != cockpitMcpServerName)
+      .toList(growable: true);
+  if (!enabled) return List<McpServer>.unmodifiable(withoutCockpit);
+  final existing = servers
+      .where((server) => server.name == cockpitMcpServerName)
+      .firstOrNull;
+  return List<McpServer>.unmodifiable(<McpServer>[
+    existing ?? buildCockpitMcpServer(),
+    ...withoutCockpit,
+  ]);
 }

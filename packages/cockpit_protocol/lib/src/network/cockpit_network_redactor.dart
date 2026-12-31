@@ -10,8 +10,12 @@ final class CockpitNetworkRedactor {
     r'''((?:bearer|basic)\s+|(?:authorization|password|passwd|pwd|secret|token|api[-_ ]?key|access[-_ ]?key|private[-_ ]?key|authorization[-_ ]?code|credential|signature|csrf|xsrf)\s*["']?\s*[=:]\s*["']?)([^"'\s,;&]+)''',
     caseSensitive: false,
   );
+  static final RegExp _quotedCookieCredential = RegExp(
+    r'''(cookie\s*["']?\s*[=:]\s*)(["'])([^"'\r\n]*)\2''',
+    caseSensitive: false,
+  );
   static final RegExp _cookieCredential = RegExp(
-    r'''(cookie\s*["']?\s*[=:]\s*["']?)([^\r\n]+)''',
+    r'''(cookie\s*[=:]\s*)([^\r\n"']+)''',
     caseSensitive: false,
   );
   static final RegExp _privateKey = RegExp(
@@ -51,11 +55,8 @@ final class CockpitNetworkRedactor {
   Map<String, String> headers(Map<Object?, Object?> values) {
     return Map<String, String>.unmodifiable(<String, String>{
       for (final entry in values.entries)
-        if (entry.key is String)
-          entry.key! as String: headerValue(
-            entry.key! as String,
-            _headerText(entry.value),
-          ),
+        if (entry.key case final String key)
+          key: headerValue(key, _headerText(entry.value)),
     });
   }
 
@@ -95,11 +96,8 @@ final class CockpitNetworkRedactor {
     if (mediaType?.contains('json') == true ||
         trimmed.startsWith('{') ||
         trimmed.startsWith('[')) {
-      try {
-        return jsonEncode(_value(jsonDecode(value), depth: 0));
-      } on FormatException {
-        // A partial payload still receives the bounded textual pass below.
-      }
+      final redactedJson = _redactJsonText(value);
+      if (redactedJson != null) return redactedJson;
     }
     if (mediaType == 'application/x-www-form-urlencoded') {
       try {
@@ -122,6 +120,10 @@ final class CockpitNetworkRedactor {
   String text(String value) => value
       .replaceAll(_privateKey, masked)
       .replaceAllMapped(_urlUserInfo, (match) => '${match.group(1)}$masked@')
+      .replaceAllMapped(
+        _quotedCookieCredential,
+        (match) => '${match.group(1)}${match.group(2)}$masked${match.group(2)}',
+      )
       .replaceAllMapped(
         _cookieCredential,
         (match) => '${match.group(1)}$masked',
@@ -174,23 +176,237 @@ final class CockpitNetworkRedactor {
     _ => '${value ?? ''}',
   };
 
-  Object? _value(Object? value, {required int depth, String? key}) {
-    if (key != null && isSensitiveName(key)) return masked;
-    if (depth >= 32) return masked;
-    return switch (value) {
-      String() => text(value),
-      Map<Object?, Object?>() => <String, Object?>{
-        for (final entry in value.entries)
-          '${entry.key}': _value(
-            entry.value,
-            depth: depth + 1,
-            key: '${entry.key}',
-          ),
-      },
-      Iterable<Object?>() => <Object?>[
-        for (final item in value) _value(item, depth: depth + 1),
-      ],
-      _ => value,
-    };
+  String? _redactJsonText(String source) {
+    final scanner = _JsonRedactorScanner(source, this);
+    try {
+      final output = scanner.redact();
+      scanner.skipWhitespace();
+      if (!scanner.isDone) return null;
+      return output;
+    } on FormatException {
+      return null;
+    }
+  }
+}
+
+/// Performs in-place JSON redaction without decoding/re-encoding untouched
+/// tokens, preserving key order, whitespace, escapes, and numeric precision.
+final class _JsonRedactorScanner {
+  _JsonRedactorScanner(this.source, this.redactor);
+
+  static const int _maxDepth = 32;
+  static final String _quotedMask = jsonEncode(CockpitNetworkRedactor.masked);
+
+  final String source;
+  final CockpitNetworkRedactor redactor;
+  int _offset = 0;
+
+  bool get isDone => _offset >= source.length;
+
+  String redact() {
+    final buffer = StringBuffer();
+    skipWhitespace(copyTo: buffer);
+    _writeValue(buffer, depth: 0, redactValue: false);
+    skipWhitespace(copyTo: buffer);
+    return buffer.toString();
+  }
+
+  void skipWhitespace({StringBuffer? copyTo}) {
+    final start = _offset;
+    while (_offset < source.length) {
+      switch (source.codeUnitAt(_offset)) {
+        case 0x20 || 0x09 || 0x0a || 0x0d:
+          _offset += 1;
+        default:
+          if (copyTo != null && _offset > start) {
+            copyTo.write(source.substring(start, _offset));
+          }
+          return;
+      }
+    }
+    if (copyTo != null && _offset > start) {
+      copyTo.write(source.substring(start, _offset));
+    }
+  }
+
+  void _writeValue(
+    StringBuffer out, {
+    required int depth,
+    required bool redactValue,
+  }) {
+    if (isDone) throw const FormatException('Unexpected end of JSON.');
+    if (redactValue || depth >= _maxDepth) {
+      _skipValue();
+      out.write(_quotedMask);
+      return;
+    }
+    final code = source.codeUnitAt(_offset);
+    switch (code) {
+      case 0x7b: // {
+        _writeObject(out, depth: depth + 1);
+      case 0x5b: // [
+        _writeArray(out, depth: depth + 1);
+      case 0x22: // "
+        final start = _offset;
+        final decoded = _readString();
+        final redacted = redactor.text(decoded);
+        out.write(
+          redacted == decoded
+              ? source.substring(start, _offset)
+              : jsonEncode(redacted),
+        );
+      default:
+        final start = _offset;
+        _skipPrimitive();
+        out.write(source.substring(start, _offset));
+    }
+  }
+
+  void _writeObject(StringBuffer out, {required int depth}) {
+    _expect(0x7b);
+    out.writeCharCode(0x7b);
+    skipWhitespace(copyTo: out);
+    if (_tryConsume(0x7d)) {
+      out.writeCharCode(0x7d);
+      return;
+    }
+    while (true) {
+      skipWhitespace(copyTo: out);
+      final keyStart = _offset;
+      final key = _readString();
+      out.write(source.substring(keyStart, _offset));
+      skipWhitespace(copyTo: out);
+      _expect(0x3a); // :
+      out.writeCharCode(0x3a);
+      skipWhitespace(copyTo: out);
+      _writeValue(
+        out,
+        depth: depth,
+        redactValue: redactor.isSensitiveName(key),
+      );
+      skipWhitespace(copyTo: out);
+      if (_tryConsume(0x2c)) {
+        out.writeCharCode(0x2c);
+        continue;
+      }
+      _expect(0x7d);
+      out.writeCharCode(0x7d);
+      return;
+    }
+  }
+
+  void _writeArray(StringBuffer out, {required int depth}) {
+    _expect(0x5b);
+    out.writeCharCode(0x5b);
+    skipWhitespace(copyTo: out);
+    if (_tryConsume(0x5d)) {
+      out.writeCharCode(0x5d);
+      return;
+    }
+    while (true) {
+      skipWhitespace(copyTo: out);
+      _writeValue(out, depth: depth, redactValue: false);
+      skipWhitespace(copyTo: out);
+      if (_tryConsume(0x2c)) {
+        out.writeCharCode(0x2c);
+        continue;
+      }
+      _expect(0x5d);
+      out.writeCharCode(0x5d);
+      return;
+    }
+  }
+
+  void _skipValue() {
+    skipWhitespace();
+    if (isDone) throw const FormatException('Unexpected end of JSON.');
+    final stack = <int>[];
+    do {
+      skipWhitespace();
+      if (isDone) throw const FormatException('Unexpected end of JSON.');
+      final code = source.codeUnitAt(_offset);
+      if (code == 0x7b) {
+        _offset += 1;
+        skipWhitespace();
+        if (!_tryConsume(0x7d)) {
+          stack.add(0x7d);
+          _readString();
+          skipWhitespace();
+          _expect(0x3a);
+          continue;
+        }
+      } else if (code == 0x5b) {
+        _offset += 1;
+        skipWhitespace();
+        if (!_tryConsume(0x5d)) {
+          stack.add(0x5d);
+          continue;
+        }
+      } else if (code == 0x22) {
+        _readString();
+      } else {
+        _skipPrimitive();
+      }
+      while (stack.isNotEmpty) {
+        skipWhitespace();
+        if (_tryConsume(0x2c)) {
+          if (stack.last == 0x7d) {
+            skipWhitespace();
+            _readString();
+            skipWhitespace();
+            _expect(0x3a);
+          }
+          break;
+        }
+        _expect(stack.removeLast());
+      }
+    } while (stack.isNotEmpty);
+  }
+
+  String _readString() {
+    final start = _offset;
+    _expect(0x22);
+    while (_offset < source.length) {
+      final code = source.codeUnitAt(_offset++);
+      if (code == 0x5c) {
+        if (_offset >= source.length) {
+          throw const FormatException('Unterminated escape sequence.');
+        }
+        _offset += 1;
+      } else if (code == 0x22) {
+        return jsonDecode(source.substring(start, _offset)) as String;
+      }
+    }
+    throw const FormatException('Unterminated JSON string.');
+  }
+
+  void _skipPrimitive() {
+    final start = _offset;
+    while (_offset < source.length) {
+      switch (source.codeUnitAt(_offset)) {
+        case 0x20 || 0x09 || 0x0a || 0x0d || 0x2c || 0x5d || 0x7d:
+          final token = source.substring(start, _offset);
+          jsonDecode(token);
+          return;
+        default:
+          _offset += 1;
+      }
+    }
+    final token = source.substring(start, _offset);
+    jsonDecode(token);
+  }
+
+  bool _tryConsume(int code) {
+    if (_offset < source.length && source.codeUnitAt(_offset) == code) {
+      _offset += 1;
+      return true;
+    }
+    return false;
+  }
+
+  void _expect(int code) {
+    if (!_tryConsume(code)) {
+      throw FormatException('Unexpected JSON token at offset $_offset.');
+    }
   }
 }

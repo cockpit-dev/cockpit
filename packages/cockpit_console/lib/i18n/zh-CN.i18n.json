@@ -32,7 +32,8 @@
     "tests": "测试",
     "test_runs": "测试运行",
     "actions": "操作",
-    "ai_assistant": "AI 助手"
+    "ai_assistant": "AI 助手",
+    "settings": "设置"
   },
   "shell": {
     "offline": "离线",
@@ -257,6 +258,38 @@
   "runs": {
     "title": "测试运行",
     "subtitle": "运行测试用例或套件并跟踪结果",
+    "tabs": {
+      "events": "事件",
+      "report": "报告",
+      "visual_diff": "视觉对比"
+    },
+    "report": {
+      "total": "总计",
+      "passed": "通过",
+      "failed": "失败",
+      "blocked": "阻塞",
+      "skipped": "跳过",
+      "duration": "耗时",
+      "shard": "分片",
+      "no_cases": "此报告未包含用例结果。",
+      "attempts": {
+        "other": "{{n}} 次尝试"
+      },
+      "attempt_number": "第 {{n}} 次尝试"
+    },
+    "diff": {
+      "side_by_side": "并排对比",
+      "curtain": "卷帘对比",
+      "onion_skin": "叠层对比",
+      "diff": "像素差异",
+      "baseline": "基线图",
+      "actual": "实际图",
+      "split_position": "分割位置",
+      "opacity": "透明度",
+      "changed_pixels": "变化 {{percent}}%",
+      "need_two_images": "至少需要两张图片产物才能进行截图对比。",
+      "diff_unavailable": "无法生成此图片对的像素差异图。"
+    },
     "select_project": "选择项目",
     "select_project_description": "请先在“项目”页面选择一个项目，再开始测试运行。",
     "choose_project": "选择项目",
@@ -413,6 +446,9 @@
   "ai": {
     "title": "AI 助手",
     "settings": "Agent 设置",
+    "attach_cockpit_mcp_title": "挂载 Cockpit MCP（cockpit serve-mcp）",
+    "attach_cockpit_mcp_description": "连接 Agent 时自动提供实时 Cockpit 工具与文档能力。",
+    "attach_cockpit_mcp_short": "挂载 Cockpit MCP",
     "connect_to_start": "连接 AI Agent 后开始使用",
     "connecting": "正在连接…",
     "connecting_to_agent": "正在连接 Agent",
@@ -855,7 +891,37 @@
       "export_unmasked": "导出未脱敏内容",
       "empty": "尚未捕获到网络请求。操作应用后刷新此分区。",
       "unknown_uri": "未知地址",
-      "unknown_source": "未知"
+      "unknown_source": "未知",
+      "world_badge": "WORLD",
+      "world_matched_detail": "由 World \"{{world}}\" 命中 · 规则 {{rule}}",
+      "world_unmatched_hints": "World 近似未命中：{{hints}}"
+    },
+    "world": {
+      "title": "World",
+      "header_badge": "World：{{name}} · 命中 {{hits}} 次",
+      "active_subtitle": "当前激活：{{name}}",
+      "inactive_subtitle": "当前未激活确定性 World",
+      "clear": "清除 World",
+      "empty": "当前会话尚未应用确定性 World。",
+      "name": "激活 World",
+      "policy": "未命中策略",
+      "declared": "声明 World",
+      "unmatched_count": "未命中请求",
+      "transports": "传输层",
+      "unapplied_env": "未应用环境字段",
+      "rules_title": "规则（{{count}}）"
+    },
+    "extensions": {
+      "title": "扩展（RFC-05）",
+      "summary": "{{extensions}} 个扩展 · {{actions}} 个动作 · {{routes}} 条路由",
+      "not_loaded": "通过 describeApp 读取扩展信息",
+      "inspect": "读取",
+      "empty": "暂无已注册扩展信息，点击“读取”调用 describeApp。",
+      "registered": "已注册扩展",
+      "world_transports": "World 传输层",
+      "state_namespaces": "状态命名空间",
+      "actions": "动作",
+      "routes": "路由"
     }
   },
   "recorder": {
@@ -893,6 +959,16 @@
     "save_document": "保存用例文档",
     "document_saved": "已保存到 {{path}}",
     "save_failed": "保存失败：{{error}}",
+    "capture_world": "捕获 World",
+    "generate_assertions": "生成断言",
+    "case_yaml_tab": "用例 YAML",
+    "world_yaml_tab": "World YAML",
+    "copy_world_yaml": "复制 World YAML",
+    "world_yaml_copied": "已复制 World YAML",
+    "assertions_badge": {
+      "other": "{{n}} 条断言"
+    },
+    "verify_command": "回放：cockpit verify {{file}}",
     "phase": {
       "idle": "空闲",
       "recording": "录制中",
@@ -909,5 +985,41 @@
       "marker": "标记",
       "note": "备注"
     }
+  },
+  "settings": {
+    "title": "设置",
+    "subtitle": "配置外观、守护进程授权策略与 AI 助手默认项",
+    "appearance_title": "外观与语言",
+    "appearance_description": "自定义主题、显示语言、文字缩放和侧边栏布局。",
+    "theme_label": "主题",
+    "theme_system": "跟随系统",
+    "theme_light": "浅色",
+    "theme_dark": "深色",
+    "language_label": "语言",
+    "font_scale_label": "文字缩放（{{percent}}%）",
+    "sidebar_collapsed_title": "默认折叠侧边栏",
+    "sidebar_collapsed_description": "在宽屏桌面窗口下默认使用紧凑图标栏。",
+    "daemon_title": "守护进程与授权",
+    "daemon_description": "控制启动或重启 Cockpit 守护进程时使用的授权策略。",
+    "policy_restricted": "受限模式",
+    "policy_yolo": "完全访问（YOLO）",
+    "start_with_policy": "启动守护进程",
+    "restart_with_policy": "按当前策略重启",
+    "policy_restricted_hint": "受限模式会拦截 target.launch、command.run 和 world.apply 等高权限操作。",
+    "policy_yolo_hint": "YOLO 模式为交互调试和端到端运行开启本地设备、命令与 World 完全控制。",
+    "workspace_title": "工作区与历史",
+    "workspace_description": "查看当前工作区绑定与最近打开的测试文档。",
+    "active_workspace_label": "当前工作区",
+    "recent_documents_label": "最近文档（{{count}}）",
+    "none_recorded": "暂无记录",
+    "acp_title": "AI 助手（ACP）",
+    "acp_description": "持久化默认 Agent 预设、Cockpit MCP 自动挂载及已保存聊天记录。",
+    "auto_attach_mcp_title": "自动挂载 cockpit serve-mcp",
+    "auto_attach_mcp_description": "连接 ACP Agent 时自动包含本地 Cockpit MCP 服务。",
+    "default_agent_label": "默认 Agent 预设",
+    "last_working_dir_label": "上次工作目录",
+    "chat_history_label": "已保存消息（{{count}}）",
+    "clear_chat_history": "清空记录",
+    "chat_history_cleared": "已清空保存的聊天记录。"
   }
 }

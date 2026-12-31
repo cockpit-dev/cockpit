@@ -65,6 +65,28 @@ void main() {
 
     expect(find.text('项目'), findsWidgets);
     expect(find.text('实时会话'), findsWidgets);
+    expect(find.text('设置'), findsWidgets);
     expect(tester.takeException(), isNull);
+  });
+
+  test('covers v5 settings, diff, world, recorder, and MCP strings', () async {
+    expect(t.nav.settings, 'Settings');
+    expect(t.runs.tabs.visualDiff, 'Visual diff');
+    expect(
+      t.sessions.world.headerBadge(name: 'offline', hits: 3),
+      'World: offline · 3 hits',
+    );
+    expect(t.recorder.captureWorld, 'Capture world');
+    expect(t.ai.attachCockpitMcpShort, 'Attach Cockpit MCP');
+
+    await LocaleSettings.setLocale(AppLocale.zhCn);
+    expect(t.nav.settings, '设置');
+    expect(t.runs.tabs.visualDiff, '视觉对比');
+    expect(
+      t.sessions.world.headerBadge(name: 'offline', hits: 3),
+      'World：offline · 命中 3 次',
+    );
+    expect(t.recorder.captureWorld, '捕获 World');
+    expect(t.ai.attachCockpitMcpShort, '挂载 Cockpit MCP');
   });
 }

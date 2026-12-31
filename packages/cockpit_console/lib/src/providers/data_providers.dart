@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:cockpit/cockpit.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
@@ -1484,10 +1485,22 @@ final class RunsNotifier extends Notifier<RunsState> {
     return client.getRun(runId);
   }
 
+  /// Fetches the structured suite report for a completed run. Throws on failure.
+  Future<CockpitTestSuiteReport> report(String runId) async {
+    final client = await ref.read(supervisorProvider.notifier).ensureClient();
+    return client.report(runId);
+  }
+
   /// Lists artifacts for a run. Throws on failure.
   Future<List<CockpitArtifactResource>> artifacts(String runId) async {
     final client = await ref.read(supervisorProvider.notifier).ensureClient();
     return client.artifacts(runId);
+  }
+
+  /// Reads verified artifact bytes into memory for inline image previews.
+  Future<Uint8List> readArtifactBytes(CockpitArtifactResource artifact) async {
+    final client = await ref.read(supervisorProvider.notifier).ensureClient();
+    return client.readArtifactBytes(artifact: artifact);
   }
 
   /// Streams an artifact to a destination file via core, which verifies size

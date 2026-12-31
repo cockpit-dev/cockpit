@@ -33,6 +33,10 @@ final class CockpitTestSuiteProgram {
     Iterable<CockpitTestScenario> scenarios = const <CockpitTestScenario>[],
     Iterable<CockpitLocaleProfile> locales = const <CockpitLocaleProfile>[],
     Map<String, Object?> metadata = const <String, Object?>{},
+    this.setUp,
+    this.tearDown,
+    Iterable<String> tags = const <String>[],
+    this.retries = 0,
   }) : id = _validatedId(id),
        cases =
            List<CockpitTestCaseProgram>.unmodifiable(<CockpitTestCaseProgram>[
@@ -41,13 +45,25 @@ final class CockpitTestSuiteProgram {
                CockpitTestCaseProgram(id: scenario.id, scenario: scenario),
            ]),
        locales = List<CockpitLocaleProfile>.unmodifiable(locales),
-       metadata = freezeCockpitJson(metadata, path: r'$.metadata') {
+       metadata = freezeCockpitJson(metadata, path: r'$.metadata'),
+       tags = Set<String>.unmodifiable(
+         tags.map((tag) {
+           final normalized = tag.trim();
+           if (normalized.isEmpty) {
+             throw ArgumentError.value(tag, 'tags', 'Tags must not be empty.');
+           }
+           return normalized;
+         }),
+       ) {
     if (this.cases.isEmpty) {
       throw ArgumentError.value(
         this.cases,
         'cases',
         'A suite needs at least one case or scenario.',
       );
+    }
+    if (retries < 0) {
+      throw ArgumentError.value(retries, 'retries', 'Must be non-negative.');
     }
     _unique(this.cases.map((item) => item.id), 'case');
     _unique(this.locales.map((item) => item.toLanguageTag()), 'locale');
@@ -57,12 +73,18 @@ final class CockpitTestSuiteProgram {
   final List<CockpitTestCaseProgram> cases;
   final List<CockpitLocaleProfile> locales;
   final Map<String, Object?> metadata;
+  final Future<void> Function()? setUp;
+  final Future<void> Function()? tearDown;
+  final Set<String> tags;
+  final int retries;
 
   Map<String, Object?> toManifestJson() => <String, Object?>{
     'id': id,
     'cases': cases.map((item) => item.toManifestJson()).toList(growable: false),
     if (locales.isNotEmpty)
       'locales': locales.map((item) => item.toJson()).toList(growable: false),
+    if (tags.isNotEmpty) 'tags': (tags.toList(growable: false)..sort()),
+    if (retries > 0) 'retries': retries,
     if (metadata.isNotEmpty) 'metadata': metadata,
   };
 }

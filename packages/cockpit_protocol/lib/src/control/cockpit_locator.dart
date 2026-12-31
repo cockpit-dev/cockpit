@@ -1,6 +1,7 @@
 import 'package:collection/collection.dart';
 
 import '../foundation/cockpit_enum.dart';
+import '../foundation/cockpit_json_read.dart';
 
 enum CockpitLocatorKind {
   ref,
@@ -354,23 +355,38 @@ final class CockpitLocator {
   }
 
   /// Decodes a CockpitLocator from a JSON object.
-  factory CockpitLocator.fromJson(Map<String, Object?> json) {
+  factory CockpitLocator.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
     if (json.containsKey('kind') || json.containsKey('value')) {
       throw const FormatException(
         'CockpitLocator JSON no longer supports legacy kind/value fields.',
       );
     }
-    final fallbacks = (json['fallbacks'] as List<Object?>? ?? const <Object?>[])
-        .cast<Map<Object?, Object?>>()
-        .map((item) => CockpitLocator.fromJson(Map<String, Object?>.from(item)))
-        .toList(growable: false);
-    final ancestorJson = json['ancestor'] as Map<Object?, Object?>?;
+    final rawFallbacks = json['fallbacks'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['fallbacks'], '$path.fallbacks');
+    final fallbacks = <CockpitLocator>[
+      for (var index = 0; index < rawFallbacks.length; index += 1)
+        CockpitLocator.fromJson(
+          cockpitReadObject(rawFallbacks[index], '$path.fallbacks[$index]'),
+          path: '$path.fallbacks[$index]',
+        ),
+    ];
+    final ancestorJson = cockpitReadOptionalObject(
+      json['ancestor'],
+      '$path.ancestor',
+    );
     final matchMode = json['matchMode'] == null
         ? CockpitTextMatchMode.exact
         : CockpitTextMatchMode.fromJson(json['matchMode']);
-    final text = json['text'] as String?;
-    final semanticId = json['semanticId'] as String?;
-    final tooltip = json['tooltip'] as String?;
+    final text = cockpitReadOptionalString(json['text'], '$path.text');
+    final semanticId = cockpitReadOptionalString(
+      json['semanticId'],
+      '$path.semanticId',
+    );
+    final tooltip = cockpitReadOptionalString(json['tooltip'], '$path.tooltip');
     final rawIndex = json['index'];
     int? index;
     if (rawIndex != null) {
@@ -399,21 +415,27 @@ final class CockpitLocator {
     }
 
     return CockpitLocator(
-      ref: json['ref'] as String?,
-      cockpitId: json['cockpitId'] as String?,
+      ref: cockpitReadOptionalString(json['ref'], '$path.ref'),
+      cockpitId: cockpitReadOptionalString(
+        json['cockpitId'],
+        '$path.cockpitId',
+      ),
       semanticId: semanticId,
-      key: json['key'] as String?,
+      key: cockpitReadOptionalString(json['key'], '$path.key'),
       text: text,
       tooltip: tooltip,
-      type: json['type'] as String?,
-      route: json['route'] as String?,
-      registrationId: json['registrationId'] as String?,
-      path: json['path'] as String?,
+      type: cockpitReadOptionalString(json['type'], '$path.type'),
+      route: cockpitReadOptionalString(json['route'], '$path.route'),
+      registrationId: cockpitReadOptionalString(
+        json['registrationId'],
+        '$path.registrationId',
+      ),
+      path: cockpitReadOptionalString(json['path'], '$path.path'),
       matchMode: matchMode,
       index: index,
       ancestor: ancestorJson == null
           ? null
-          : CockpitLocator.fromJson(Map<String, Object?>.from(ancestorJson)),
+          : CockpitLocator.fromJson(ancestorJson, path: '$path.ancestor'),
       fallbacks: fallbacks,
     );
   }

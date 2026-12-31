@@ -93,6 +93,8 @@ final class MonitoredSession {
     this.errorCount = 0,
     this.networkFailureCount = 0,
     this.networkInFlightCount = 0,
+    this.worldName,
+    this.worldHitCount = 0,
     this.message,
   });
 
@@ -116,6 +118,8 @@ final class MonitoredSession {
   final int errorCount;
   final int networkFailureCount;
   final int networkInFlightCount;
+  final String? worldName;
+  final int worldHitCount;
   final SessionMonitorMessage? message;
 
   bool get healthy => state == 'ready' && bridgeReachable;
@@ -134,6 +138,8 @@ final class MonitoredSession {
     int? errorCount,
     int? networkFailureCount,
     int? networkInFlightCount,
+    Object? worldName = _unset,
+    int? worldHitCount,
     Object? message = _unset,
   }) {
     return MonitoredSession(
@@ -161,6 +167,10 @@ final class MonitoredSession {
       errorCount: errorCount ?? this.errorCount,
       networkFailureCount: networkFailureCount ?? this.networkFailureCount,
       networkInFlightCount: networkInFlightCount ?? this.networkInFlightCount,
+      worldName: identical(worldName, _unset)
+          ? this.worldName
+          : worldName as String?,
+      worldHitCount: worldHitCount ?? this.worldHitCount,
       message: identical(message, _unset)
           ? this.message
           : message as SessionMonitorMessage?,
@@ -195,6 +205,8 @@ final class SessionMonitorActivity {
 final class SessionMonitorDetail {
   const SessionMonitorDetail({
     this.identity,
+    this.world,
+    this.extensions,
     this.ui,
     this.logs,
     this.network,
@@ -211,6 +223,8 @@ final class SessionMonitorDetail {
   });
 
   final Map<String, Object?>? identity;
+  final Map<String, Object?>? world;
+  final Map<String, Object?>? extensions;
   final Map<String, Object?>? ui;
   final Map<String, Object?>? logs;
   final Map<String, Object?>? network;
@@ -230,6 +244,8 @@ final class SessionMonitorDetail {
 
   SessionMonitorDetail copyWith({
     Object? identity = _unset,
+    Object? world = _unset,
+    Object? extensions = _unset,
     Object? ui = _unset,
     Object? logs = _unset,
     Object? network = _unset,
@@ -248,6 +264,12 @@ final class SessionMonitorDetail {
       identity: identical(identity, _unset)
           ? this.identity
           : identity as Map<String, Object?>?,
+      world: identical(world, _unset)
+          ? this.world
+          : world as Map<String, Object?>?,
+      extensions: identical(extensions, _unset)
+          ? this.extensions
+          : extensions as Map<String, Object?>?,
       ui: identical(ui, _unset) ? this.ui : ui as Map<String, Object?>?,
       logs: identical(logs, _unset) ? this.logs : logs as Map<String, Object?>?,
       network: identical(network, _unset)

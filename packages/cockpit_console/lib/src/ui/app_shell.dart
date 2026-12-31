@@ -1,4 +1,5 @@
 import 'package:cockpit_console/src/providers/core_providers.dart';
+import 'package:cockpit_console/src/providers/preferences_store.dart';
 import 'package:cockpit_console/src/ui/navigation/console_nav.dart';
 import 'package:cockpit_console/src/ui/screens/ai_chat_screen.dart';
 import 'package:cockpit_console/src/ui/screens/dashboard_screen.dart';
@@ -7,6 +8,7 @@ import 'package:cockpit_console/src/ui/screens/operations_screen.dart';
 import 'package:cockpit_console/src/ui/screens/recorder_screen.dart';
 import 'package:cockpit_console/src/ui/screens/runs_screen.dart';
 import 'package:cockpit_console/src/ui/screens/session_monitor_screen.dart';
+import 'package:cockpit_console/src/ui/screens/settings_screen.dart';
 import 'package:cockpit_console/src/ui/screens/targets_screen.dart';
 import 'package:cockpit_console/src/ui/screens/workspaces_screen.dart';
 import 'package:cockpit_console/src/theme/console_shapes.dart';
@@ -30,6 +32,7 @@ final class AppShell extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final current = ref.watch(navProvider);
+    final sidebarCollapsed = ref.watch(sidebarCollapsedProvider);
     final theme = Theme.of(context);
     final collapsedOverride = useState<bool?>(null);
     final drawerOpen = useState(false);
@@ -41,8 +44,10 @@ final class AppShell extends HookConsumerWidget {
           constraints.maxWidth,
         );
         final useDrawer = navigationMode == ConsoleNavigationMode.railDrawer;
-        final defaultCollapsed = navigationMode == ConsoleNavigationMode.rail;
-        final collapsed = collapsedOverride.value ?? defaultCollapsed;
+        final isSidebarWidth = navigationMode == ConsoleNavigationMode.sidebar;
+        final collapsed = isSidebarWidth
+            ? sidebarCollapsed
+            : collapsedOverride.value ?? true;
 
         return Scaffold(
           key: scaffoldKey,
@@ -81,6 +86,10 @@ final class AppShell extends HookConsumerWidget {
                         opensDrawer: useDrawer,
                         onToggleNavigation: useDrawer
                             ? () => scaffoldKey.currentState?.openDrawer()
+                            : isSidebarWidth
+                            ? () => ref
+                                  .read(sidebarCollapsedProvider.notifier)
+                                  .set(!collapsed)
                             : () => collapsedOverride.value = !collapsed,
                       ),
                     ),
@@ -108,6 +117,7 @@ final class AppShell extends HookConsumerWidget {
       ConsoleNavDestination.runs => const RunsScreen(),
       ConsoleNavDestination.operations => const OperationsScreen(),
       ConsoleNavDestination.aiChat => const AiChatScreen(),
+      ConsoleNavDestination.settings => const SettingsScreen(),
     };
   }
 }

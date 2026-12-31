@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
@@ -201,26 +200,11 @@ final class CockpitHttpWorldRouter {
     );
   }
 
-  /// Evaluates deferred candidates at `request.close()` against [headers] and
-  /// buffered [bodyBytes].
+  /// Evaluates deferred candidates at `request.close()` against a lowercase
+  /// multi-value [headers] map and buffered [bodyBytes].
   ///
   /// Returns the winning [CockpitRoutedHttpRule] (incrementing its hit count)
   /// or null along with ranked near-miss hints.
-  ({CockpitRoutedHttpRule? matched, List<CockpitWorldUnmatchedHint> hints})
-  evaluateDeferred({
-    required List<CockpitRoutedHttpRule> candidates,
-    required HttpHeaders headers,
-    required List<int> bodyBytes,
-    required String? contentType,
-  }) => _evaluateDeferred(
-    candidates: candidates,
-    headerValues: (name) => headers[name],
-    bodyBytes: bodyBytes,
-    contentType: contentType,
-  );
-
-  /// Evaluates deferred candidates against a lowercase multi-value [headers]
-  /// map for non-`dart:io` HTTP adapters.
   ({CockpitRoutedHttpRule? matched, List<CockpitWorldUnmatchedHint> hints})
   evaluateDeferredHeaders({
     required List<CockpitRoutedHttpRule> candidates,

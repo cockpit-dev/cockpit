@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../foundation/cockpit_foundation_value_reader.dart';
+
 final class CockpitTestValueReader {
   const CockpitTestValueReader._();
 
@@ -150,38 +152,8 @@ final class CockpitTestValueReader {
     );
   }
 
-  static Object? jsonValue(Object? value, String path) {
-    if (value == null || value is String || value is bool || value is int) {
-      return value;
-    }
-    if (value is double) {
-      if (!value.isFinite) {
-        throw FormatException('Expected a finite JSON number at $path.');
-      }
-      return value;
-    }
-    if (value is num) {
-      final converted = value.toDouble();
-      if (!converted.isFinite) {
-        throw FormatException('Expected a finite JSON number at $path.');
-      }
-      return converted;
-    }
-    if (value is List<Object?>) {
-      return List<Object?>.unmodifiable(<Object?>[
-        for (var index = 0; index < value.length; index += 1)
-          jsonValue(value[index], '$path[$index]'),
-      ]);
-    }
-    if (value is Map<Object?, Object?>) {
-      final map = object(value, path);
-      return Map<String, Object?>.unmodifiable(<String, Object?>{
-        for (final entry in map.entries)
-          entry.key: jsonValue(entry.value, '$path.${entry.key}'),
-      });
-    }
-    throw FormatException('Expected a JSON value at $path.');
-  }
+  static Object? jsonValue(Object? value, String path) =>
+      CockpitFoundationValueReader.jsonValue(value, path);
 
   static Map<String, Object?> extensions(
     Map<String, Object?> value,

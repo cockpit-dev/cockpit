@@ -1,5 +1,6 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_json_read.dart';
 import 'cockpit_runtime_event.dart';
 import 'cockpit_runtime_query.dart';
 
@@ -38,24 +39,45 @@ final class CockpitRuntimeSnapshot {
   };
 
   /// Decodes a CockpitRuntimeSnapshot from a JSON object.
-  factory CockpitRuntimeSnapshot.fromJson(Map<String, Object?> json) {
-    final queryJson = json['query'] as Map<Object?, Object?>?;
+  factory CockpitRuntimeSnapshot.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
+    final queryJson = cockpitReadOptionalObject(json['query'], '$path.query');
+    final rawEntries = json['entries'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['entries'], '$path.entries');
     return CockpitRuntimeSnapshot(
-      totalEntryCount: json['totalEntryCount'] as int? ?? 0,
-      errorCount: json['errorCount'] as int? ?? 0,
-      warningCount: json['warningCount'] as int? ?? 0,
-      entries: (json['entries'] as List<Object?>? ?? const <Object?>[])
-          .map(
-            (entry) => CockpitRuntimeEvent.fromJson(
-              Map<String, Object?>.from(entry! as Map<Object?, Object?>),
-            ),
-          )
-          .toList(growable: false),
-      capturedEntryCount: json['capturedEntryCount'] as int? ?? 0,
+      totalEntryCount:
+          cockpitReadOptionalInt(
+            json['totalEntryCount'],
+            '$path.totalEntryCount',
+          ) ??
+          0,
+      errorCount:
+          cockpitReadOptionalInt(json['errorCount'], '$path.errorCount') ?? 0,
+      warningCount:
+          cockpitReadOptionalInt(json['warningCount'], '$path.warningCount') ??
+          0,
+      entries: <CockpitRuntimeEvent>[
+        for (var index = 0; index < rawEntries.length; index += 1)
+          CockpitRuntimeEvent.fromJson(
+            cockpitReadObject(rawEntries[index], '$path.entries[$index]'),
+            path: '$path.entries[$index]',
+          ),
+      ],
+      capturedEntryCount:
+          cockpitReadOptionalInt(
+            json['capturedEntryCount'],
+            '$path.capturedEntryCount',
+          ) ??
+          0,
       query: queryJson == null
           ? const CockpitRuntimeQuery()
-          : CockpitRuntimeQuery.fromJson(Map<String, Object?>.from(queryJson)),
-      truncated: json['truncated'] as bool? ?? false,
+          : CockpitRuntimeQuery.fromJson(queryJson),
+      truncated:
+          cockpitReadOptionalBool(json['truncated'], '$path.truncated') ??
+          false,
     );
   }
 

@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import '../foundation/cockpit_json_read.dart';
 import '../gesture/cockpit_gesture_anchor.dart';
 
 final class CockpitTargetGeometry {
@@ -123,17 +124,29 @@ final class CockpitTargetGeometry {
   };
 
   /// Decodes a CockpitTargetGeometry from a JSON object.
-  factory CockpitTargetGeometry.fromJson(Map<String, Object?> json) {
+  factory CockpitTargetGeometry.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
     return CockpitTargetGeometry(
-      left: (json['left'] as num).toDouble(),
-      top: (json['top'] as num).toDouble(),
-      width: (json['width'] as num).toDouble(),
-      height: (json['height'] as num).toDouble(),
-      viewportLeft: (json['viewportLeft'] as num).toDouble(),
-      viewportTop: (json['viewportTop'] as num).toDouble(),
-      viewportWidth: (json['viewportWidth'] as num).toDouble(),
-      viewportHeight: (json['viewportHeight'] as num).toDouble(),
-      viewId: json['viewId']! as int,
+      left: cockpitReadDouble(json['left'], '$path.left'),
+      top: cockpitReadDouble(json['top'], '$path.top'),
+      width: cockpitReadDouble(json['width'], '$path.width'),
+      height: cockpitReadDouble(json['height'], '$path.height'),
+      viewportLeft: cockpitReadDouble(
+        json['viewportLeft'],
+        '$path.viewportLeft',
+      ),
+      viewportTop: cockpitReadDouble(json['viewportTop'], '$path.viewportTop'),
+      viewportWidth: cockpitReadDouble(
+        json['viewportWidth'],
+        '$path.viewportWidth',
+      ),
+      viewportHeight: cockpitReadDouble(
+        json['viewportHeight'],
+        '$path.viewportHeight',
+      ),
+      viewId: cockpitReadInt(json['viewId'], '$path.viewId'),
     );
   }
 

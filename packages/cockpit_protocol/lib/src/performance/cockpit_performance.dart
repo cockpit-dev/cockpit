@@ -1295,7 +1295,7 @@ DateTime _date(Object? value, String path) {
   if (parsed == null || !parsed.isUtc) {
     throw FormatException('$path must be an ISO timestamp with a timezone.');
   }
-  return parsed;
+  return parsed.toUtc();
 }
 
 CockpitPerformancePhaseSummary _phaseSummary(

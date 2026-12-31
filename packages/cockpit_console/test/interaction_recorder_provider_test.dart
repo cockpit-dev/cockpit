@@ -121,14 +121,23 @@ void main() {
     },
   );
 
-  test('export stores the case YAML for the preview pane', () async {
+  test('export stores Recorder 2.0 case, world, and assertion count', () async {
     final (container, client) = _container();
     final notifier = container.read(interactionRecorderProvider.notifier);
     notifier.select(_key);
     await pumpEventQueue();
 
+    notifier.setCaptureWorld(true);
+    notifier.setGenerateAssertions(true);
     await notifier.export();
-    expect(container.read(interactionRecorderProvider).document, _caseYaml);
+
+    final state = container.read(interactionRecorderProvider);
+    expect(state.document, _caseYaml);
+    expect(state.worldDocument, contains('world: recorded-r1'));
+    expect(state.worldPath, 'recorded-r1.world.yaml');
+    expect(state.generatedAssertionCount, 1);
+    expect(client.lastExportCaptureWorld, isTrue);
+    expect(client.lastExportGenerateAssertions, isTrue);
   });
 
   test(
@@ -836,6 +845,8 @@ final class _FakeRecorderClient implements InteractionRecorderClient {
   final List<int> stepCursors = <int>[];
   int statusCalls = 0;
   int exportCalls = 0;
+  bool? lastExportCaptureWorld;
+  bool? lastExportGenerateAssertions;
 
   void setSession({
     required CockpitRecorderPhase phase,
@@ -853,8 +864,10 @@ final class _FakeRecorderClient implements InteractionRecorderClient {
   }
 
   @override
-  Future<Map<String, Object?>> start({String? name}) async =>
-      _run('start:${name ?? ''}');
+  Future<Map<String, Object?>> start({
+    String? name,
+    bool captureWorld = false,
+  }) async => _run('start:${name ?? ''}');
 
   @override
   Future<Map<String, Object?>> pause() async => _run('pause');
@@ -896,12 +909,24 @@ final class _FakeRecorderClient implements InteractionRecorderClient {
   }
 
   @override
-  Future<String> exportCaseYaml() async {
+  Future<RecordedFlowExport> exportFlow({
+    bool? captureWorld,
+    bool generateAssertions = false,
+  }) async {
     exportCalls++;
+    lastExportCaptureWorld = captureWorld;
+    lastExportGenerateAssertions = generateAssertions;
     final gate = exportGate;
     if (gate != null) await gate.future;
     final failure = exportFailure;
     if (failure != null) throw failure;
-    return exportYaml;
+    return RecordedFlowExport(
+      caseYaml: exportYaml,
+      worldPath: captureWorld == true ? 'recorded-r1.world.yaml' : null,
+      worldYaml: captureWorld == true
+          ? 'schemaVersion: cockpit.world/v1\nworld: recorded-r1\n'
+          : null,
+      generatedAssertionCount: generateAssertions ? 1 : 0,
+    );
   }
 }

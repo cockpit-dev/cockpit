@@ -55,6 +55,7 @@ class Translations with BaseTranslations<AppLocale, Translations> {
 	late final Translations$ai$en ai = Translations$ai$en.internal(_root);
 	late final Translations$sessions$en sessions = Translations$sessions$en.internal(_root);
 	late final Translations$recorder$en recorder = Translations$recorder$en.internal(_root);
+	late final Translations$settings$en settings = Translations$settings$en.internal(_root);
 }
 
 // Path: app
@@ -172,6 +173,9 @@ class Translations$nav$en {
 
 	/// en: 'AI Assistant'
 	String get aiAssistant => 'AI Assistant';
+
+	/// en: 'Settings'
+	String get settings => 'Settings';
 }
 
 // Path: shell
@@ -804,6 +808,10 @@ class Translations$runs$en {
 	/// en: 'Run a test case or suite and follow its result'
 	String get subtitle => 'Run a test case or suite and follow its result';
 
+	late final Translations$runs$tabs$en tabs = Translations$runs$tabs$en.internal(_root);
+	late final Translations$runs$report$en report = Translations$runs$report$en.internal(_root);
+	late final Translations$runs$diff$en diff = Translations$runs$diff$en.internal(_root);
+
 	/// en: 'Select a project'
 	String get selectProject => 'Select a project';
 
@@ -1173,6 +1181,15 @@ class Translations$ai$en {
 	/// en: 'Agent settings'
 	String get settings => 'Agent settings';
 
+	/// en: 'Attach Cockpit MCP (cockpit serve-mcp)'
+	String get attachCockpitMcpTitle => 'Attach Cockpit MCP (cockpit serve-mcp)';
+
+	/// en: 'Expose live Cockpit tools and docs automatically when connecting the agent.'
+	String get attachCockpitMcpDescription => 'Expose live Cockpit tools and docs automatically when connecting the agent.';
+
+	/// en: 'Attach Cockpit MCP'
+	String get attachCockpitMcpShort => 'Attach Cockpit MCP';
+
 	/// en: 'Connect an AI agent to start'
 	String get connectToStart => 'Connect an AI agent to start';
 
@@ -1412,6 +1429,8 @@ class Translations$sessions$en {
 	late final Translations$sessions$timeline$en timeline = Translations$sessions$timeline$en.internal(_root);
 	late final Translations$sessions$diagnostics$en diagnostics = Translations$sessions$diagnostics$en.internal(_root);
 	late final Translations$sessions$network$en network = Translations$sessions$network$en.internal(_root);
+	late final Translations$sessions$world$en world = Translations$sessions$world$en.internal(_root);
+	late final Translations$sessions$extensions$en extensions = Translations$sessions$extensions$en.internal(_root);
 }
 
 // Path: recorder
@@ -1518,8 +1537,146 @@ class Translations$recorder$en {
 	/// en: 'Could not save: {{error}}'
 	String saveFailed({required Object error}) => 'Could not save: ${error}';
 
+	/// en: 'Capture world'
+	String get captureWorld => 'Capture world';
+
+	/// en: 'Generate assertions'
+	String get generateAssertions => 'Generate assertions';
+
+	/// en: 'Case YAML'
+	String get caseYamlTab => 'Case YAML';
+
+	/// en: 'World YAML'
+	String get worldYamlTab => 'World YAML';
+
+	/// en: 'Copy world YAML'
+	String get copyWorldYaml => 'Copy world YAML';
+
+	/// en: 'World YAML copied'
+	String get worldYamlCopied => 'World YAML copied';
+
+	/// en: '(one) {{{n}} assertion} (other) {{{n}} assertions}'
+	String assertionsBadge({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n,
+		one: '${n} assertion',
+		other: '${n} assertions',
+	);
+
+	/// en: 'Replay: cockpit verify {{file}}'
+	String verifyCommand({required Object file}) => 'Replay: cockpit verify ${file}';
+
 	late final Translations$recorder$phase$en phase = Translations$recorder$phase$en.internal(_root);
 	late final Translations$recorder$kind$en kind = Translations$recorder$kind$en.internal(_root);
+}
+
+// Path: settings
+class Translations$settings$en {
+	Translations$settings$en.internal(this._root);
+
+	final Translations _root; // ignore: unused_field
+
+	// Translations
+
+	/// en: 'Settings'
+	String get title => 'Settings';
+
+	/// en: 'Configure appearance, daemon authorization policy, and assistant defaults'
+	String get subtitle => 'Configure appearance, daemon authorization policy, and assistant defaults';
+
+	/// en: 'Appearance & language'
+	String get appearanceTitle => 'Appearance & language';
+
+	/// en: 'Customize theme, display language, text scale, and sidebar layout.'
+	String get appearanceDescription => 'Customize theme, display language, text scale, and sidebar layout.';
+
+	/// en: 'Theme'
+	String get themeLabel => 'Theme';
+
+	/// en: 'System'
+	String get themeSystem => 'System';
+
+	/// en: 'Light'
+	String get themeLight => 'Light';
+
+	/// en: 'Dark'
+	String get themeDark => 'Dark';
+
+	/// en: 'Language'
+	String get languageLabel => 'Language';
+
+	/// en: 'Text scale ({{percent}}%)'
+	String fontScaleLabel({required Object percent}) => 'Text scale (${percent}%)';
+
+	/// en: 'Collapse sidebar by default'
+	String get sidebarCollapsedTitle => 'Collapse sidebar by default';
+
+	/// en: 'Start wide desktop windows with the compact icon rail.'
+	String get sidebarCollapsedDescription => 'Start wide desktop windows with the compact icon rail.';
+
+	/// en: 'Daemon & authorization'
+	String get daemonTitle => 'Daemon & authorization';
+
+	/// en: 'Control which authorization policy is used when starting or restarting the Cockpit daemon.'
+	String get daemonDescription => 'Control which authorization policy is used when starting or restarting the Cockpit daemon.';
+
+	/// en: 'Restricted'
+	String get policyRestricted => 'Restricted';
+
+	/// en: 'Full access (YOLO)'
+	String get policyYolo => 'Full access (YOLO)';
+
+	/// en: 'Start daemon'
+	String get startWithPolicy => 'Start daemon';
+
+	/// en: 'Restart with policy'
+	String get restartWithPolicy => 'Restart with policy';
+
+	/// en: 'Restricted mode blocks privileged operations such as target.launch, command.run, and world.apply.'
+	String get policyRestrictedHint => 'Restricted mode blocks privileged operations such as target.launch, command.run, and world.apply.';
+
+	/// en: 'YOLO mode enables full local device, command, and world control for interactive debugging and E2E runs.'
+	String get policyYoloHint => 'YOLO mode enables full local device, command, and world control for interactive debugging and E2E runs.';
+
+	/// en: 'Workspace & history'
+	String get workspaceTitle => 'Workspace & history';
+
+	/// en: 'Review active workspace binding and recently opened test documents.'
+	String get workspaceDescription => 'Review active workspace binding and recently opened test documents.';
+
+	/// en: 'Active workspace'
+	String get activeWorkspaceLabel => 'Active workspace';
+
+	/// en: 'Recent documents ({{count}})'
+	String recentDocumentsLabel({required Object count}) => 'Recent documents (${count})';
+
+	/// en: 'None recorded yet'
+	String get noneRecorded => 'None recorded yet';
+
+	/// en: 'AI Assistant (ACP)'
+	String get acpTitle => 'AI Assistant (ACP)';
+
+	/// en: 'Persist default agent selection, Cockpit MCP auto-attach, and saved chat history.'
+	String get acpDescription => 'Persist default agent selection, Cockpit MCP auto-attach, and saved chat history.';
+
+	/// en: 'Auto-attach cockpit serve-mcp'
+	String get autoAttachMcpTitle => 'Auto-attach cockpit serve-mcp';
+
+	/// en: 'Include the local Cockpit MCP server whenever connecting an ACP agent.'
+	String get autoAttachMcpDescription => 'Include the local Cockpit MCP server whenever connecting an ACP agent.';
+
+	/// en: 'Default agent preset'
+	String get defaultAgentLabel => 'Default agent preset';
+
+	/// en: 'Last working directory'
+	String get lastWorkingDirLabel => 'Last working directory';
+
+	/// en: 'Saved chat messages ({{count}})'
+	String chatHistoryLabel({required Object count}) => 'Saved chat messages (${count})';
+
+	/// en: 'Clear history'
+	String get clearChatHistory => 'Clear history';
+
+	/// en: 'Saved chat history cleared.'
+	String get chatHistoryCleared => 'Saved chat history cleared.';
 }
 
 // Path: targets.kind
@@ -1589,6 +1746,108 @@ class Translations$targets$environment$en {
 
 	/// en: 'Unknown'
 	String get unknown => 'Unknown';
+}
+
+// Path: runs.tabs
+class Translations$runs$tabs$en {
+	Translations$runs$tabs$en.internal(this._root);
+
+	final Translations _root; // ignore: unused_field
+
+	// Translations
+
+	/// en: 'Events'
+	String get events => 'Events';
+
+	/// en: 'Report'
+	String get report => 'Report';
+
+	/// en: 'Visual diff'
+	String get visualDiff => 'Visual diff';
+}
+
+// Path: runs.report
+class Translations$runs$report$en {
+	Translations$runs$report$en.internal(this._root);
+
+	final Translations _root; // ignore: unused_field
+
+	// Translations
+
+	/// en: 'Total'
+	String get total => 'Total';
+
+	/// en: 'Passed'
+	String get passed => 'Passed';
+
+	/// en: 'Failed'
+	String get failed => 'Failed';
+
+	/// en: 'Blocked'
+	String get blocked => 'Blocked';
+
+	/// en: 'Skipped'
+	String get skipped => 'Skipped';
+
+	/// en: 'Duration'
+	String get duration => 'Duration';
+
+	/// en: 'Shard'
+	String get shard => 'Shard';
+
+	/// en: 'No case results were recorded in this report.'
+	String get noCases => 'No case results were recorded in this report.';
+
+	/// en: '(one) {{{n}} attempt} (other) {{{n}} attempts}'
+	String attempts({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n,
+		one: '${n} attempt',
+		other: '${n} attempts',
+	);
+
+	/// en: 'Attempt {{n}}'
+	String attemptNumber({required Object n}) => 'Attempt ${n}';
+}
+
+// Path: runs.diff
+class Translations$runs$diff$en {
+	Translations$runs$diff$en.internal(this._root);
+
+	final Translations _root; // ignore: unused_field
+
+	// Translations
+
+	/// en: 'Side by side'
+	String get sideBySide => 'Side by side';
+
+	/// en: 'Curtain'
+	String get curtain => 'Curtain';
+
+	/// en: 'Onion skin'
+	String get onionSkin => 'Onion skin';
+
+	/// en: 'Diff'
+	String get diff => 'Diff';
+
+	/// en: 'Baseline'
+	String get baseline => 'Baseline';
+
+	/// en: 'Actual'
+	String get actual => 'Actual';
+
+	/// en: 'Split'
+	String get splitPosition => 'Split';
+
+	/// en: 'Opacity'
+	String get opacity => 'Opacity';
+
+	/// en: '{{percent}}% changed'
+	String changedPixels({required Object percent}) => '${percent}% changed';
+
+	/// en: 'At least two image artifacts are required to compare screenshots.'
+	String get needTwoImages => 'At least two image artifacts are required to compare screenshots.';
+
+	/// en: 'Pixel diff is unavailable for this image pair.'
+	String get diffUnavailable => 'Pixel diff is unavailable for this image pair.';
 }
 
 // Path: runs.state
@@ -2760,6 +3019,102 @@ class Translations$sessions$network$en {
 
 	/// en: 'Unknown'
 	String get unknownSource => 'Unknown';
+
+	/// en: 'WORLD'
+	String get worldBadge => 'WORLD';
+
+	/// en: 'Answered by World "{{world}}" · rule {{rule}}'
+	String worldMatchedDetail({required Object world, required Object rule}) => 'Answered by World "${world}" · rule ${rule}';
+
+	/// en: 'World near-miss: {{hints}}'
+	String worldUnmatchedHints({required Object hints}) => 'World near-miss: ${hints}';
+}
+
+// Path: sessions.world
+class Translations$sessions$world$en {
+	Translations$sessions$world$en.internal(this._root);
+
+	final Translations _root; // ignore: unused_field
+
+	// Translations
+
+	/// en: 'World'
+	String get title => 'World';
+
+	/// en: 'World: {{name}} · {{hits}} hits'
+	String headerBadge({required Object name, required Object hits}) => 'World: ${name} · ${hits} hits';
+
+	/// en: 'Active world: {{name}}'
+	String activeSubtitle({required Object name}) => 'Active world: ${name}';
+
+	/// en: 'No deterministic world active'
+	String get inactiveSubtitle => 'No deterministic world active';
+
+	/// en: 'Clear world'
+	String get clear => 'Clear world';
+
+	/// en: 'No deterministic world is currently applied to this session.'
+	String get empty => 'No deterministic world is currently applied to this session.';
+
+	/// en: 'Active world'
+	String get name => 'Active world';
+
+	/// en: 'Unmatched policy'
+	String get policy => 'Unmatched policy';
+
+	/// en: 'Declared world'
+	String get declared => 'Declared world';
+
+	/// en: 'Unmatched requests'
+	String get unmatchedCount => 'Unmatched requests';
+
+	/// en: 'Transports'
+	String get transports => 'Transports';
+
+	/// en: 'Unapplied env'
+	String get unappliedEnv => 'Unapplied env';
+
+	/// en: 'Rules ({{count}})'
+	String rulesTitle({required Object count}) => 'Rules (${count})';
+}
+
+// Path: sessions.extensions
+class Translations$sessions$extensions$en {
+	Translations$sessions$extensions$en.internal(this._root);
+
+	final Translations _root; // ignore: unused_field
+
+	// Translations
+
+	/// en: 'Extensions (RFC-05)'
+	String get title => 'Extensions (RFC-05)';
+
+	/// en: '{{extensions}} extensions · {{actions}} actions · {{routes}} routes'
+	String summary({required Object extensions, required Object actions, required Object routes}) => '${extensions} extensions · ${actions} actions · ${routes} routes';
+
+	/// en: 'Load app metadata via describeApp'
+	String get notLoaded => 'Load app metadata via describeApp';
+
+	/// en: 'Inspect'
+	String get inspect => 'Inspect';
+
+	/// en: 'No registered extensions reported yet. Select Inspect to query describeApp.'
+	String get empty => 'No registered extensions reported yet. Select Inspect to query describeApp.';
+
+	/// en: 'Extensions'
+	String get registered => 'Extensions';
+
+	/// en: 'World transports'
+	String get worldTransports => 'World transports';
+
+	/// en: 'State namespaces'
+	String get stateNamespaces => 'State namespaces';
+
+	/// en: 'Actions'
+	String get actions => 'Actions';
+
+	/// en: 'Routes'
+	String get routes => 'Routes';
 }
 
 // Path: recorder.phase
@@ -2890,6 +3245,7 @@ extension on Translations {
 			'nav.testRuns' => 'Test runs',
 			'nav.actions' => 'Actions',
 			'nav.aiAssistant' => 'AI Assistant',
+			'nav.settings' => 'Settings',
 			'shell.offline' => 'Offline',
 			'shell.connected' => 'Connected',
 			'shell.degraded' => 'Degraded',
@@ -3091,6 +3447,30 @@ extension on Translations {
 			'tests.warnings' => ({required Object count}) => 'Warnings: ${count}',
 			'runs.title' => 'Test runs',
 			'runs.subtitle' => 'Run a test case or suite and follow its result',
+			'runs.tabs.events' => 'Events',
+			'runs.tabs.report' => 'Report',
+			'runs.tabs.visualDiff' => 'Visual diff',
+			'runs.report.total' => 'Total',
+			'runs.report.passed' => 'Passed',
+			'runs.report.failed' => 'Failed',
+			'runs.report.blocked' => 'Blocked',
+			'runs.report.skipped' => 'Skipped',
+			'runs.report.duration' => 'Duration',
+			'runs.report.shard' => 'Shard',
+			'runs.report.noCases' => 'No case results were recorded in this report.',
+			'runs.report.attempts' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n, one: '${n} attempt', other: '${n} attempts', ), 
+			'runs.report.attemptNumber' => ({required Object n}) => 'Attempt ${n}',
+			'runs.diff.sideBySide' => 'Side by side',
+			'runs.diff.curtain' => 'Curtain',
+			'runs.diff.onionSkin' => 'Onion skin',
+			'runs.diff.diff' => 'Diff',
+			'runs.diff.baseline' => 'Baseline',
+			'runs.diff.actual' => 'Actual',
+			'runs.diff.splitPosition' => 'Split',
+			'runs.diff.opacity' => 'Opacity',
+			'runs.diff.changedPixels' => ({required Object percent}) => '${percent}% changed',
+			'runs.diff.needTwoImages' => 'At least two image artifacts are required to compare screenshots.',
+			'runs.diff.diffUnavailable' => 'Pixel diff is unavailable for this image pair.',
 			'runs.selectProject' => 'Select a project',
 			'runs.selectProjectDescription' => 'Choose a project from the Projects page to start a test run.',
 			'runs.chooseProject' => 'Choose project',
@@ -3228,6 +3608,9 @@ extension on Translations {
 			'actions.executionValue.job' => 'Job',
 			'ai.title' => 'AI Assistant',
 			'ai.settings' => 'Agent settings',
+			'ai.attachCockpitMcpTitle' => 'Attach Cockpit MCP (cockpit serve-mcp)',
+			'ai.attachCockpitMcpDescription' => 'Expose live Cockpit tools and docs automatically when connecting the agent.',
+			'ai.attachCockpitMcpShort' => 'Attach Cockpit MCP',
 			'ai.connectToStart' => 'Connect an AI agent to start',
 			'ai.connecting' => 'Connecting…',
 			'ai.connectingToAgent' => 'Connecting to agent',
@@ -3347,6 +3730,8 @@ extension on Translations {
 			'ai.mcp.headerSyntax' => ({required Object line}) => 'Header line ${line} must use Name: value.',
 			'ai.mcp.headerName' => ({required Object line}) => 'Header line ${line} has an invalid name.',
 			'ai.mcp.headerDuplicate' => ({required Object name}) => 'Header “${name}” is duplicated.',
+			_ => null,
+		} ?? switch (path) {
 			'ai.mcp.stdioDescription' => 'Supported by every ACP agent.',
 			'ai.mcp.httpDescription' => 'Requires the agent HTTP MCP capability.',
 			'ai.mcp.sseDescription' => 'Requires the agent SSE MCP capability.',
@@ -3375,8 +3760,6 @@ extension on Translations {
 			'ai.session.settings' => 'Agent settings',
 			'ai.session.mode' => 'Mode',
 			'ai.session.noSettings' => 'This agent did not advertise session settings.',
-			_ => null,
-		} ?? switch (path) {
 			'ai.session.currentContext' => 'Current context',
 			'ai.session.usage' => 'Usage',
 			'ai.session.tokensUsed' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n, one: '${n} token used', other: '${n} tokens used', ), 
@@ -3596,6 +3979,32 @@ extension on Translations {
 			'sessions.network.empty' => 'No network requests were captured. Use the app, then refresh this section.',
 			'sessions.network.unknownUri' => 'Unknown URI',
 			'sessions.network.unknownSource' => 'Unknown',
+			'sessions.network.worldBadge' => 'WORLD',
+			'sessions.network.worldMatchedDetail' => ({required Object world, required Object rule}) => 'Answered by World "${world}" · rule ${rule}',
+			'sessions.network.worldUnmatchedHints' => ({required Object hints}) => 'World near-miss: ${hints}',
+			'sessions.world.title' => 'World',
+			'sessions.world.headerBadge' => ({required Object name, required Object hits}) => 'World: ${name} · ${hits} hits',
+			'sessions.world.activeSubtitle' => ({required Object name}) => 'Active world: ${name}',
+			'sessions.world.inactiveSubtitle' => 'No deterministic world active',
+			'sessions.world.clear' => 'Clear world',
+			'sessions.world.empty' => 'No deterministic world is currently applied to this session.',
+			'sessions.world.name' => 'Active world',
+			'sessions.world.policy' => 'Unmatched policy',
+			'sessions.world.declared' => 'Declared world',
+			'sessions.world.unmatchedCount' => 'Unmatched requests',
+			'sessions.world.transports' => 'Transports',
+			'sessions.world.unappliedEnv' => 'Unapplied env',
+			'sessions.world.rulesTitle' => ({required Object count}) => 'Rules (${count})',
+			'sessions.extensions.title' => 'Extensions (RFC-05)',
+			'sessions.extensions.summary' => ({required Object extensions, required Object actions, required Object routes}) => '${extensions} extensions · ${actions} actions · ${routes} routes',
+			'sessions.extensions.notLoaded' => 'Load app metadata via describeApp',
+			'sessions.extensions.inspect' => 'Inspect',
+			'sessions.extensions.empty' => 'No registered extensions reported yet. Select Inspect to query describeApp.',
+			'sessions.extensions.registered' => 'Extensions',
+			'sessions.extensions.worldTransports' => 'World transports',
+			'sessions.extensions.stateNamespaces' => 'State namespaces',
+			'sessions.extensions.actions' => 'Actions',
+			'sessions.extensions.routes' => 'Routes',
 			'recorder.title' => 'Interaction recorder',
 			'recorder.subtitle' => 'Record live app interactions into a replayable test case',
 			'recorder.noSessionsTitle' => 'No live sessions',
@@ -3626,6 +4035,14 @@ extension on Translations {
 			'recorder.saveDocument' => 'Save case document',
 			'recorder.documentSaved' => ({required Object path}) => 'Saved ${path}',
 			'recorder.saveFailed' => ({required Object error}) => 'Could not save: ${error}',
+			'recorder.captureWorld' => 'Capture world',
+			'recorder.generateAssertions' => 'Generate assertions',
+			'recorder.caseYamlTab' => 'Case YAML',
+			'recorder.worldYamlTab' => 'World YAML',
+			'recorder.copyWorldYaml' => 'Copy world YAML',
+			'recorder.worldYamlCopied' => 'World YAML copied',
+			'recorder.assertionsBadge' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n, one: '${n} assertion', other: '${n} assertions', ), 
+			'recorder.verifyCommand' => ({required Object file}) => 'Replay: cockpit verify ${file}',
 			'recorder.phase.idle' => 'Idle',
 			'recorder.phase.recording' => 'Recording',
 			'recorder.phase.paused' => 'Paused',
@@ -3638,6 +4055,40 @@ extension on Translations {
 			'recorder.kind.back' => 'Back',
 			'recorder.kind.marker' => 'Marker',
 			'recorder.kind.note' => 'Note',
+			'settings.title' => 'Settings',
+			'settings.subtitle' => 'Configure appearance, daemon authorization policy, and assistant defaults',
+			'settings.appearanceTitle' => 'Appearance & language',
+			'settings.appearanceDescription' => 'Customize theme, display language, text scale, and sidebar layout.',
+			'settings.themeLabel' => 'Theme',
+			'settings.themeSystem' => 'System',
+			'settings.themeLight' => 'Light',
+			'settings.themeDark' => 'Dark',
+			'settings.languageLabel' => 'Language',
+			'settings.fontScaleLabel' => ({required Object percent}) => 'Text scale (${percent}%)',
+			'settings.sidebarCollapsedTitle' => 'Collapse sidebar by default',
+			'settings.sidebarCollapsedDescription' => 'Start wide desktop windows with the compact icon rail.',
+			'settings.daemonTitle' => 'Daemon & authorization',
+			'settings.daemonDescription' => 'Control which authorization policy is used when starting or restarting the Cockpit daemon.',
+			'settings.policyRestricted' => 'Restricted',
+			'settings.policyYolo' => 'Full access (YOLO)',
+			'settings.startWithPolicy' => 'Start daemon',
+			'settings.restartWithPolicy' => 'Restart with policy',
+			'settings.policyRestrictedHint' => 'Restricted mode blocks privileged operations such as target.launch, command.run, and world.apply.',
+			'settings.policyYoloHint' => 'YOLO mode enables full local device, command, and world control for interactive debugging and E2E runs.',
+			'settings.workspaceTitle' => 'Workspace & history',
+			'settings.workspaceDescription' => 'Review active workspace binding and recently opened test documents.',
+			'settings.activeWorkspaceLabel' => 'Active workspace',
+			'settings.recentDocumentsLabel' => ({required Object count}) => 'Recent documents (${count})',
+			'settings.noneRecorded' => 'None recorded yet',
+			'settings.acpTitle' => 'AI Assistant (ACP)',
+			'settings.acpDescription' => 'Persist default agent selection, Cockpit MCP auto-attach, and saved chat history.',
+			'settings.autoAttachMcpTitle' => 'Auto-attach cockpit serve-mcp',
+			'settings.autoAttachMcpDescription' => 'Include the local Cockpit MCP server whenever connecting an ACP agent.',
+			'settings.defaultAgentLabel' => 'Default agent preset',
+			'settings.lastWorkingDirLabel' => 'Last working directory',
+			'settings.chatHistoryLabel' => ({required Object count}) => 'Saved chat messages (${count})',
+			'settings.clearChatHistory' => 'Clear history',
+			'settings.chatHistoryCleared' => 'Saved chat history cleared.',
 			_ => null,
 		};
 	}

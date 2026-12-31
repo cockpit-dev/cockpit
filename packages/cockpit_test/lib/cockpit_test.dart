@@ -10,14 +10,19 @@ export 'package:cockpit_protocol/cockpit_protocol.dart'
         CockpitCommandType,
         CockpitLocator,
         CockpitLocatorKind,
+        CockpitNetworkSnapshot,
         CockpitPerformanceReport,
+        CockpitRuntimeEvent,
         CockpitSelector,
         CockpitSnapshot,
         CockpitSnapshotOptions,
+        CockpitStyleSnapshot,
         CockpitTestError,
         CockpitTestErrorCode,
         CockpitTextMatchMode,
-        CockpitTextInputAction;
+        CockpitTextInputAction,
+        CockpitWorld,
+        CockpitWorldResult;
 
 export 'src/cockpit_catalog.dart';
 export 'src/cockpit_errors.dart';

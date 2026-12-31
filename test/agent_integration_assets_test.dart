@@ -41,10 +41,37 @@ void main() {
 
   void expectSkillCopyMatchesCanonical(String path) {
     final canonicalPath = 'skills/cockpit';
+    expect(
+      Directory('$root/$canonicalPath').existsSync(),
+      isTrue,
+      reason: '$canonicalPath must exist.',
+    );
+    expect(
+      Directory('$root/$path').existsSync(),
+      isTrue,
+      reason: '$path must exist.',
+    );
     final canonicalFiles = listFiles(canonicalPath);
+    expect(
+      canonicalFiles,
+      containsAll(<String>[
+        'SKILL.md',
+        'INSTALL.md',
+        'references/cockpit.test.v2.schema.json',
+        'references/cockpit.world.v1.schema.json',
+      ]),
+      reason: '$canonicalPath is missing expected skill files.',
+    );
     final copyFiles = listFiles(path);
 
     expect(copyFiles, canonicalFiles, reason: path);
+    expect(
+      Directory(
+        '$root/$path',
+      ).listSync(recursive: true, followLinks: false).whereType<Link>(),
+      isEmpty,
+      reason: '$path must not contain symlinks.',
+    );
     for (final file in canonicalFiles) {
       expect(
         readBytes('$path/$file'),

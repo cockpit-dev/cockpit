@@ -38,10 +38,22 @@ jobs:
           dart format --output=none --set-exit-if-changed
           packages/cockpit_protocol packages/flutter_cockpit packages/cockpit
           packages/cockpit_test packages/flutter_cockpit_test packages/cockpit_console
-          examples/cockpit_demo test
+          examples/cockpit_demo test tool
 
       - name: Analyze workspace
         run: dart analyze
+
+      - name: Verify protocol contracts and skill mirrors
+        run: |
+          dart run tool/sync_skills.dart --check
+          (cd packages/cockpit_protocol && dart run tool/generate_protocol_contracts.dart)
+          git diff --exit-code
+
+      - name: Verify AOT CLI installation
+        run: |
+          dart run tool/install_cockpit.dart --output /tmp/cockpit-ci-bin
+          /tmp/cockpit-ci-bin --version
+          /tmp/cockpit-ci-bin doctor --format json
 
   minimum_flutter:
     name: minimum Flutter compatibility
@@ -214,6 +226,59 @@ jobs:
           --driver=integration_test/driver.dart
           --target=integration_test/performance_plugin_modes_test.dart
           -d macos
+
+      - name: Exercise perf compare and perf merge
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import copy, json
+          with open('performance-artifacts/report.json', encoding='utf-8') as f:
+              base = json.load(f)['cockpit.performance.complex-task-flow']
+          with open('performance-artifacts/plugin-modes.json', encoding='utf-8') as f:
+              plugin_modes = json.load(f)
+          first_plugin = next(iter(plugin_modes.values()))
+          with open('performance-artifacts/base-single.json', 'w', encoding='utf-8') as f:
+              json.dump(base, f)
+          with open('performance-artifacts/plugin-single.json', 'w', encoding='utf-8') as f:
+              json.dump(first_plugin, f)
+          regressed = copy.deepcopy(base)
+          summary = regressed.setdefault('summary', {})
+          for bucket_name in ('build', 'raster', 'total'):
+              bucket = summary.get(bucket_name)
+              if isinstance(bucket, dict):
+                  for key in ('avg', 'p50', 'p90', 'p99', 'max'):
+                      if isinstance(bucket.get(key), (int, float)):
+                          bucket[key] = int(bucket[key] * 10) + 50000
+                  bucket['miss'] = max(int(bucket.get('miss', 0)) + 10, 10)
+          summary['jank'] = max(int(summary.get('jank', 0)) + 10, 10)
+          with open('performance-artifacts/regressed-single.json', 'w', encoding='utf-8') as f:
+              json.dump(regressed, f)
+          with open('performance-artifacts/ci-budget.yaml', 'w', encoding='utf-8') as f:
+              f.write('maxP95RegressionRatio: 0.1\nmaxP99RegressionRatio: 0.1\n')
+          PY
+          dart run cockpit perf compare \
+            --baseline performance-artifacts/base-single.json \
+            --current performance-artifacts/base-single.json \
+            --budget performance-artifacts/ci-budget.yaml \
+            --out performance-artifacts/perf-self-diff
+          test -s performance-artifacts/perf-self-diff/perf-diff.json
+          test -s performance-artifacts/perf-self-diff/perf-trend.html
+          set +e
+          dart run cockpit perf compare \
+            --baseline performance-artifacts/base-single.json \
+            --current performance-artifacts/regressed-single.json \
+            --budget performance-artifacts/ci-budget.yaml \
+            --out performance-artifacts/perf-reg-diff
+          REG_EXIT=$?
+          set -e
+          if [[ "$REG_EXIT" -ne 1 ]]; then
+            echo "Expected perf compare regression exit code 1, got $REG_EXIT" >&2
+            exit 1
+          fi
+          dart run cockpit perf merge \
+            --inputs performance-artifacts/base-single.json,performance-artifacts/plugin-single.json \
+            --out performance-artifacts/perf-merged.json
+          test -s performance-artifacts/perf-merged.json
 
       - name: Validate performance plugin report
         run: >-
@@ -885,6 +950,310 @@ jobs:
             ${{ env.ACCEPTANCE_OUTPUT }}
             ${{ env.COCKPIT_HOME }}/daemon.log
 
+  web_wasm_and_native_units:
+    name: Web Wasm & native units (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v5
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v5
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          gradle-version: '8.14'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.CURRENT_FLUTTER_VERSION }}
+          channel: stable
+
+      - name: Bootstrap workspace
+        run: flutter pub get
+
+      - name: Build demo apps for WebAssembly
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          (cd examples/cockpit_demo && flutter build web --wasm --no-pub)
+          (cd examples/cockpit_demo/cockpit && flutter build web --wasm --no-pub -t main.dart)
+
+      - name: Run Android Kotlin unit tests and compile black-box driver
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > examples/cockpit_demo/cockpit/android/local.properties
+          (cd examples/cockpit_demo/cockpit/android && ./gradlew :flutter_cockpit:testDebugUnitTest --no-daemon)
+          gradle -p packages/cockpit/tool/android_driver compileDebugAndroidTestJavaWithJavac --no-daemon
+
+      - name: Verify Linux C++17 recording path sandbox
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          python3 - <<'PY'
+          src = open('packages/flutter_cockpit/linux/flutter_cockpit_plugin.cc', encoding='utf-8').read()
+          start = src.index('std::optional<std::filesystem::path> BuildTemporaryArtifactPath(')
+          end = src.index('\nbool HasUsableRecordingEncoder', start) if '\nbool HasUsableRecordingEncoder' in src[start:] else src.index('\n}\n', start) + 3
+          snippet = src[start:end]
+          harness = f'''
+          #include <cassert>
+          #include <filesystem>
+          #include <optional>
+          #include <string>
+          {snippet}
+          int main() {{
+            std::string reason;
+            assert(!BuildTemporaryArtifactPath("", &reason).has_value());
+            assert(!BuildTemporaryArtifactPath("/etc/passwd", &reason).has_value());
+            assert(!BuildTemporaryArtifactPath("../escape.mp4", &reason).has_value());
+            assert(!BuildTemporaryArtifactPath("clips/../escape.mp4", &reason).has_value());
+            assert(!BuildTemporaryArtifactPath("clips\\\\bad.mp4", &reason).has_value());
+            assert(!BuildTemporaryArtifactPath(".", &reason).has_value());
+            assert(!BuildTemporaryArtifactPath("..", &reason).has_value());
+            assert(BuildTemporaryArtifactPath("clips/smoke.mp4", &reason).has_value());
+            return 0;
+          }}
+          '''
+          open('/tmp/cockpit_linux_sandbox_test.cc', 'w', encoding='utf-8').write(harness)
+          PY
+          g++ -std=c++17 -Wall -Wextra -Werror /tmp/cockpit_linux_sandbox_test.cc -o /tmp/cockpit_linux_sandbox_test
+          /tmp/cockpit_linux_sandbox_test
+
+      - name: Lint Darwin privacy manifests and typecheck macOS plugin
+        if: matrix.os == 'macos-latest'
+        run: |
+          set -euo pipefail
+          plutil -lint \
+            packages/flutter_cockpit/ios/flutter_cockpit/Sources/flutter_cockpit/PrivacyInfo.xcprivacy \
+            packages/flutter_cockpit/macos/flutter_cockpit/Sources/flutter_cockpit/PrivacyInfo.xcprivacy
+          FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(which flutter)" 2>/dev/null || which flutter)")")"
+          FRAMEWORK_DIR="$FLUTTER_ROOT/bin/cache/artifacts/engine/darwin-x64/FlutterMacOS.xcframework/macos-arm64_x86_64"
+          swiftc -typecheck -F "$FRAMEWORK_DIR" \
+            packages/flutter_cockpit/macos/flutter_cockpit/Sources/flutter_cockpit/FlutterCockpitPlugin.swift \
+            packages/flutter_cockpit/macos/flutter_cockpit/Sources/flutter_cockpit/FlutterCockpitRecordingManager.swift
+
+  stateless_verify_and_sharding:
+    name: stateless verify & sharding (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-latest
+          - platform: macos
+            os: macos-latest
+    env:
+      COCKPIT_HOME: ${{ runner.temp }}/cockpit-stateless-home
+      COCKPIT_CI_CANARY_SECRET: cockpit-canary-do-not-leak-98765
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.CURRENT_FLUTTER_VERSION }}
+          channel: stable
+
+      - name: Install Linux runtime dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb x11-utils xdotool imagemagick ffmpeg clang cmake ninja-build \
+            pkg-config libgtk-3-dev liblzma-dev
+
+      - name: Start Linux display server
+        if: matrix.platform == 'linux'
+        run: |
+          Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >"$RUNNER_TEMP/xvfb.log" 2>&1 &
+          echo "XVFB_PID=$!" >> "$GITHUB_ENV"
+          echo 'DISPLAY=:99' >> "$GITHUB_ENV"
+          for _ in $(seq 1 30); do
+            if DISPLAY=:99 xdpyinfo >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/xvfb.log" >&2
+          exit 1
+
+      - name: Enable desktop target
+        run: flutter config --enable-${{ matrix.platform }}-desktop
+
+      - name: Bootstrap workspace
+        run: flutter pub get
+
+      - name: Install AOT cockpit CLI
+        run: |
+          mkdir -p "$RUNNER_TEMP/cockpit-bin" "$COCKPIT_HOME"
+          dart run tool/install_cockpit.dart --output "$RUNNER_TEMP/cockpit-bin/cockpit"
+          echo "$RUNNER_TEMP/cockpit-bin" >> "$GITHUB_PATH"
+
+      - name: Run stateless module-mode verify and DAG sharding
+        working-directory: examples/cockpit_demo
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/stateless-demo-reports"
+          mkdir -p "$OUT"
+          cockpit verify \
+            --config cockpit/cockpit.yaml \
+            --profile smoke \
+            --platform "${{ matrix.platform }}" \
+            --isolated \
+            --output-dir "$OUT/full"
+          for idx in 1 2 3; do
+            cockpit verify \
+              --config cockpit/cockpit.yaml \
+              --profile smoke \
+              --platform "${{ matrix.platform }}" \
+              --isolated \
+              --shard "${idx}/3" \
+              --output-dir "$OUT/shard-${idx}"
+          done
+          cockpit report merge \
+            --inputs "$OUT/shard-1,$OUT/shard-2,$OUT/shard-3" \
+            --out "$OUT/merged" \
+            --github-summary
+
+      - name: Run stateless direct-mode verify on cockpit_console
+        working-directory: packages/cockpit_console
+        run: |
+          cockpit verify \
+            --suite cockpit/e2e/suites/console_regression.suite.yaml \
+            --platform "${{ matrix.platform }}" \
+            --isolated \
+            --output-dir "$RUNNER_TEMP/stateless-console-reports"
+
+      - name: Validate merged JUnit XML and canary secret redaction
+        run: |
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+
+          canary = os.environ['COCKPIT_CI_CANARY_SECRET']
+          roots = [
+              os.path.join(os.environ['RUNNER_TEMP'], 'stateless-demo-reports'),
+              os.path.join(os.environ['RUNNER_TEMP'], 'stateless-console-reports'),
+          ]
+          merged_junit = os.path.join(roots[0], 'merged', 'junit.xml')
+          ET.parse(merged_junit)
+
+          for root in roots:
+              for dirpath, _, filenames in os.walk(root):
+                  for name in filenames:
+                      path = os.path.join(dirpath, name)
+                      try:
+                          content = open(path, encoding='utf-8', errors='ignore').read()
+                      except OSError:
+                          continue
+                      if canary in content:
+                          raise SystemExit(f'Canary secret leaked into {path}')
+          print('JUnit XML valid and canary secret absent from all reports.')
+          PY
+
+      - name: Smoke-check cockpit init and doctor on a temporary project
+        run: |
+          set -euo pipefail
+          TMP_APP="$RUNNER_TEMP/cockpit-init-smoke"
+          mkdir -p "$TMP_APP"
+          printf 'name: cockpit_init_smoke\nversion: 1.0.0\nenvironment:\n  sdk: ^3.8.0\n' > "$TMP_APP/pubspec.yaml"
+          cockpit init --dir "$TMP_APP"
+          cockpit doctor --dir "$TMP_APP" --format json
+
+      - name: Stop Linux display server
+        if: always() && matrix.platform == 'linux'
+        run: |
+          if [[ -n "${XVFB_PID:-}" ]]; then kill "$XVFB_PID" 2>/dev/null || true; fi
+
+      - name: Upload stateless verify artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cockpit-stateless-verify-${{ matrix.platform }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/stateless-demo-reports
+            ${{ runner.temp }}/stateless-console-reports
+
+  console_e2e:
+    name: Cockpit Console E2E (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-latest
+          - platform: macos
+            os: macos-latest
+    env:
+      COCKPIT_HOME: ${{ runner.temp }}/cockpit-console-e2e-home
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.CURRENT_FLUTTER_VERSION }}
+          channel: stable
+
+      - name: Install Linux runtime dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb x11-utils xdotool imagemagick ffmpeg clang cmake ninja-build \
+            pkg-config libgtk-3-dev liblzma-dev
+
+      - name: Start Linux display server
+        if: matrix.platform == 'linux'
+        run: |
+          Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >"$RUNNER_TEMP/xvfb.log" 2>&1 &
+          echo "XVFB_PID=$!" >> "$GITHUB_ENV"
+          echo 'DISPLAY=:99' >> "$GITHUB_ENV"
+          for _ in $(seq 1 30); do
+            if DISPLAY=:99 xdpyinfo >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/xvfb.log" >&2
+          exit 1
+
+      - name: Enable desktop target
+        run: flutter config --enable-${{ matrix.platform }}-desktop
+
+      - name: Bootstrap workspace
+        run: flutter pub get
+
+      - name: Run Console regression suite via cockpit verify
+        working-directory: packages/cockpit_console
+        run: |
+          mkdir -p "$COCKPIT_HOME"
+          dart run cockpit verify \
+            --suite cockpit/e2e/suites/console_regression.suite.yaml \
+            --platform "${{ matrix.platform }}" \
+            --isolated \
+            --output-dir "$RUNNER_TEMP/console-e2e-reports"
+
+      - name: Stop Linux display server
+        if: always() && matrix.platform == 'linux'
+        run: |
+          if [[ -n "${XVFB_PID:-}" ]]; then kill "$XVFB_PID" 2>/dev/null || true; fi
+
+      - name: Upload Console E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cockpit-console-e2e-${{ matrix.platform }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/console-e2e-reports
+
   release_gate:
     name: release gate
     if: always()
@@ -893,7 +1262,10 @@ jobs:
       - minimum_flutter
       - dart_tests
       - flutter_tests
+      - web_wasm_and_native_units
+      - stateless_verify_and_sharding
       - performance_reports
+      - console_e2e
       - publication
       - darwin_packaging
       - regression
@@ -905,7 +1277,10 @@ jobs:
           MINIMUM_FLUTTER: ${{ needs.minimum_flutter.result }}
           DART_TESTS: ${{ needs.dart_tests.result }}
           FLUTTER_TESTS: ${{ needs.flutter_tests.result }}
+          WEB_WASM_AND_NATIVE_UNITS: ${{ needs.web_wasm_and_native_units.result }}
+          STATELESS_VERIFY_AND_SHARDING: ${{ needs.stateless_verify_and_sharding.result }}
           PERFORMANCE_REPORTS: ${{ needs.performance_reports.result }}
+          CONSOLE_E2E: ${{ needs.console_e2e.result }}
           PUBLICATION: ${{ needs.publication.result }}
           DARWIN_PACKAGING: ${{ needs.darwin_packaging.result }}
           REGRESSION: ${{ needs.regression.result }}
@@ -915,7 +1290,10 @@ jobs:
             "$MINIMUM_FLUTTER" \
             "$DART_TESTS" \
             "$FLUTTER_TESTS" \
+            "$WEB_WASM_AND_NATIVE_UNITS" \
+            "$STATELESS_VERIFY_AND_SHARDING" \
             "$PERFORMANCE_REPORTS" \
+            "$CONSOLE_E2E" \
             "$PUBLICATION" \
             "$DARWIN_PACKAGING" \
             "$REGRESSION"; do

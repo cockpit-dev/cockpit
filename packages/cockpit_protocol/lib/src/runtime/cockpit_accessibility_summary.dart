@@ -1,5 +1,7 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_json_read.dart';
+
 final class CockpitAccessibilityEntry {
   /// Creates a CockpitAccessibilityEntry.
   const CockpitAccessibilityEntry({
@@ -33,14 +35,20 @@ final class CockpitAccessibilityEntry {
   };
 
   /// Decodes a CockpitAccessibilityEntry from a JSON object.
-  factory CockpitAccessibilityEntry.fromJson(Map<String, Object?> json) {
+  factory CockpitAccessibilityEntry.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
     return CockpitAccessibilityEntry(
-      nodeId: json['nodeId']! as int,
-      label: json['label'] as String?,
-      identifier: json['identifier'] as String?,
-      value: json['value'] as String?,
-      hint: json['hint'] as String?,
-      tooltip: json['tooltip'] as String?,
+      nodeId: cockpitReadInt(json['nodeId'], '$path.nodeId'),
+      label: cockpitReadOptionalString(json['label'], '$path.label'),
+      identifier: cockpitReadOptionalString(
+        json['identifier'],
+        '$path.identifier',
+      ),
+      value: cockpitReadOptionalString(json['value'], '$path.value'),
+      hint: cockpitReadOptionalString(json['hint'], '$path.hint'),
+      tooltip: cockpitReadOptionalString(json['tooltip'], '$path.tooltip'),
     );
   }
 
@@ -86,20 +94,33 @@ final class CockpitAccessibilitySummary {
   };
 
   /// Decodes a CockpitAccessibilitySummary from a JSON object.
-  factory CockpitAccessibilitySummary.fromJson(Map<String, Object?> json) {
+  factory CockpitAccessibilitySummary.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
+    final rawEntries = json['traversalEntries'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['traversalEntries'], '$path.traversalEntries');
     return CockpitAccessibilitySummary(
       totalAccessibleTargetCount:
-          json['totalAccessibleTargetCount'] as int? ?? 0,
-      traversalEntries:
-          (json['traversalEntries'] as List<Object?>? ?? const <Object?>[])
-              .cast<Map<Object?, Object?>>()
-              .map(
-                (entry) => CockpitAccessibilityEntry.fromJson(
-                  Map<String, Object?>.from(entry),
-                ),
-              )
-              .toList(growable: false),
-      truncated: json['truncated'] as bool? ?? false,
+          cockpitReadOptionalInt(
+            json['totalAccessibleTargetCount'],
+            '$path.totalAccessibleTargetCount',
+          ) ??
+          0,
+      traversalEntries: <CockpitAccessibilityEntry>[
+        for (var index = 0; index < rawEntries.length; index += 1)
+          CockpitAccessibilityEntry.fromJson(
+            cockpitReadObject(
+              rawEntries[index],
+              '$path.traversalEntries[$index]',
+            ),
+            path: '$path.traversalEntries[$index]',
+          ),
+      ],
+      truncated:
+          cockpitReadOptionalBool(json['truncated'], '$path.truncated') ??
+          false,
     );
   }
 

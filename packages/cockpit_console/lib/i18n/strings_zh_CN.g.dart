@@ -54,6 +54,7 @@ class TranslationsZhCn extends Translations with BaseTranslations<AppLocale, Tra
 	@override late final _Translations$ai$zh_CN ai = _Translations$ai$zh_CN._(_root);
 	@override late final _Translations$sessions$zh_CN sessions = _Translations$sessions$zh_CN._(_root);
 	@override late final _Translations$recorder$zh_CN recorder = _Translations$recorder$zh_CN._(_root);
+	@override late final _Translations$settings$zh_CN settings = _Translations$settings$zh_CN._(_root);
 }
 
 // Path: app
@@ -117,6 +118,7 @@ class _Translations$nav$zh_CN extends Translations$nav$en {
 	@override String get testRuns => '测试运行';
 	@override String get actions => '操作';
 	@override String get aiAssistant => 'AI 助手';
+	@override String get settings => '设置';
 }
 
 // Path: shell
@@ -373,6 +375,9 @@ class _Translations$runs$zh_CN extends Translations$runs$en {
 	// Translations
 	@override String get title => '测试运行';
 	@override String get subtitle => '运行测试用例或套件并跟踪结果';
+	@override late final _Translations$runs$tabs$zh_CN tabs = _Translations$runs$tabs$zh_CN._(_root);
+	@override late final _Translations$runs$report$zh_CN report = _Translations$runs$report$zh_CN._(_root);
+	@override late final _Translations$runs$diff$zh_CN diff = _Translations$runs$diff$zh_CN._(_root);
 	@override String get selectProject => '选择项目';
 	@override String get selectProjectDescription => '请先在“项目”页面选择一个项目，再开始测试运行。';
 	@override String get chooseProject => '选择项目';
@@ -513,6 +518,9 @@ class _Translations$ai$zh_CN extends Translations$ai$en {
 	// Translations
 	@override String get title => 'AI 助手';
 	@override String get settings => 'Agent 设置';
+	@override String get attachCockpitMcpTitle => '挂载 Cockpit MCP（cockpit serve-mcp）';
+	@override String get attachCockpitMcpDescription => '连接 Agent 时自动提供实时 Cockpit 工具与文档能力。';
+	@override String get attachCockpitMcpShort => '挂载 Cockpit MCP';
 	@override String get connectToStart => '连接 AI Agent 后开始使用';
 	@override String get connecting => '正在连接…';
 	@override String get connectingToAgent => '正在连接 Agent';
@@ -610,6 +618,8 @@ class _Translations$sessions$zh_CN extends Translations$sessions$en {
 	@override late final _Translations$sessions$timeline$zh_CN timeline = _Translations$sessions$timeline$zh_CN._(_root);
 	@override late final _Translations$sessions$diagnostics$zh_CN diagnostics = _Translations$sessions$diagnostics$zh_CN._(_root);
 	@override late final _Translations$sessions$network$zh_CN network = _Translations$sessions$network$zh_CN._(_root);
+	@override late final _Translations$sessions$world$zh_CN world = _Translations$sessions$world$zh_CN._(_root);
+	@override late final _Translations$sessions$extensions$zh_CN extensions = _Translations$sessions$extensions$zh_CN._(_root);
 }
 
 // Path: recorder
@@ -653,8 +663,61 @@ class _Translations$recorder$zh_CN extends Translations$recorder$en {
 	@override String get saveDocument => '保存用例文档';
 	@override String documentSaved({required Object path}) => '已保存到 ${path}';
 	@override String saveFailed({required Object error}) => '保存失败：${error}';
+	@override String get captureWorld => '捕获 World';
+	@override String get generateAssertions => '生成断言';
+	@override String get caseYamlTab => '用例 YAML';
+	@override String get worldYamlTab => 'World YAML';
+	@override String get copyWorldYaml => '复制 World YAML';
+	@override String get worldYamlCopied => '已复制 World YAML';
+	@override String assertionsBadge({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('zh'))(n,
+		other: '${n} 条断言',
+	);
+	@override String verifyCommand({required Object file}) => '回放：cockpit verify ${file}';
 	@override late final _Translations$recorder$phase$zh_CN phase = _Translations$recorder$phase$zh_CN._(_root);
 	@override late final _Translations$recorder$kind$zh_CN kind = _Translations$recorder$kind$zh_CN._(_root);
+}
+
+// Path: settings
+class _Translations$settings$zh_CN extends Translations$settings$en {
+	_Translations$settings$zh_CN._(TranslationsZhCn root) : this._root = root, super.internal(root);
+
+	final TranslationsZhCn _root; // ignore: unused_field
+
+	// Translations
+	@override String get title => '设置';
+	@override String get subtitle => '配置外观、守护进程授权策略与 AI 助手默认项';
+	@override String get appearanceTitle => '外观与语言';
+	@override String get appearanceDescription => '自定义主题、显示语言、文字缩放和侧边栏布局。';
+	@override String get themeLabel => '主题';
+	@override String get themeSystem => '跟随系统';
+	@override String get themeLight => '浅色';
+	@override String get themeDark => '深色';
+	@override String get languageLabel => '语言';
+	@override String fontScaleLabel({required Object percent}) => '文字缩放（${percent}%）';
+	@override String get sidebarCollapsedTitle => '默认折叠侧边栏';
+	@override String get sidebarCollapsedDescription => '在宽屏桌面窗口下默认使用紧凑图标栏。';
+	@override String get daemonTitle => '守护进程与授权';
+	@override String get daemonDescription => '控制启动或重启 Cockpit 守护进程时使用的授权策略。';
+	@override String get policyRestricted => '受限模式';
+	@override String get policyYolo => '完全访问（YOLO）';
+	@override String get startWithPolicy => '启动守护进程';
+	@override String get restartWithPolicy => '按当前策略重启';
+	@override String get policyRestrictedHint => '受限模式会拦截 target.launch、command.run 和 world.apply 等高权限操作。';
+	@override String get policyYoloHint => 'YOLO 模式为交互调试和端到端运行开启本地设备、命令与 World 完全控制。';
+	@override String get workspaceTitle => '工作区与历史';
+	@override String get workspaceDescription => '查看当前工作区绑定与最近打开的测试文档。';
+	@override String get activeWorkspaceLabel => '当前工作区';
+	@override String recentDocumentsLabel({required Object count}) => '最近文档（${count}）';
+	@override String get noneRecorded => '暂无记录';
+	@override String get acpTitle => 'AI 助手（ACP）';
+	@override String get acpDescription => '持久化默认 Agent 预设、Cockpit MCP 自动挂载及已保存聊天记录。';
+	@override String get autoAttachMcpTitle => '自动挂载 cockpit serve-mcp';
+	@override String get autoAttachMcpDescription => '连接 ACP Agent 时自动包含本地 Cockpit MCP 服务。';
+	@override String get defaultAgentLabel => '默认 Agent 预设';
+	@override String get lastWorkingDirLabel => '上次工作目录';
+	@override String chatHistoryLabel({required Object count}) => '已保存消息（${count}）';
+	@override String get clearChatHistory => '清空记录';
+	@override String get chatHistoryCleared => '已清空保存的聊天记录。';
 }
 
 // Path: targets.kind
@@ -696,6 +759,59 @@ class _Translations$targets$environment$zh_CN extends Translations$targets$envir
 	@override String get staging => '预发布';
 	@override String get production => '生产';
 	@override String get unknown => '未知';
+}
+
+// Path: runs.tabs
+class _Translations$runs$tabs$zh_CN extends Translations$runs$tabs$en {
+	_Translations$runs$tabs$zh_CN._(TranslationsZhCn root) : this._root = root, super.internal(root);
+
+	final TranslationsZhCn _root; // ignore: unused_field
+
+	// Translations
+	@override String get events => '事件';
+	@override String get report => '报告';
+	@override String get visualDiff => '视觉对比';
+}
+
+// Path: runs.report
+class _Translations$runs$report$zh_CN extends Translations$runs$report$en {
+	_Translations$runs$report$zh_CN._(TranslationsZhCn root) : this._root = root, super.internal(root);
+
+	final TranslationsZhCn _root; // ignore: unused_field
+
+	// Translations
+	@override String get total => '总计';
+	@override String get passed => '通过';
+	@override String get failed => '失败';
+	@override String get blocked => '阻塞';
+	@override String get skipped => '跳过';
+	@override String get duration => '耗时';
+	@override String get shard => '分片';
+	@override String get noCases => '此报告未包含用例结果。';
+	@override String attempts({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('zh'))(n,
+		other: '${n} 次尝试',
+	);
+	@override String attemptNumber({required Object n}) => '第 ${n} 次尝试';
+}
+
+// Path: runs.diff
+class _Translations$runs$diff$zh_CN extends Translations$runs$diff$en {
+	_Translations$runs$diff$zh_CN._(TranslationsZhCn root) : this._root = root, super.internal(root);
+
+	final TranslationsZhCn _root; // ignore: unused_field
+
+	// Translations
+	@override String get sideBySide => '并排对比';
+	@override String get curtain => '卷帘对比';
+	@override String get onionSkin => '叠层对比';
+	@override String get diff => '像素差异';
+	@override String get baseline => '基线图';
+	@override String get actual => '实际图';
+	@override String get splitPosition => '分割位置';
+	@override String get opacity => '透明度';
+	@override String changedPixels({required Object percent}) => '变化 ${percent}%';
+	@override String get needTwoImages => '至少需要两张图片产物才能进行截图对比。';
+	@override String get diffUnavailable => '无法生成此图片对的像素差异图。';
 }
 
 // Path: runs.state
@@ -1239,6 +1355,50 @@ class _Translations$sessions$network$zh_CN extends Translations$sessions$network
 	@override String get empty => '尚未捕获到网络请求。操作应用后刷新此分区。';
 	@override String get unknownUri => '未知地址';
 	@override String get unknownSource => '未知';
+	@override String get worldBadge => 'WORLD';
+	@override String worldMatchedDetail({required Object world, required Object rule}) => '由 World "${world}" 命中 · 规则 ${rule}';
+	@override String worldUnmatchedHints({required Object hints}) => 'World 近似未命中：${hints}';
+}
+
+// Path: sessions.world
+class _Translations$sessions$world$zh_CN extends Translations$sessions$world$en {
+	_Translations$sessions$world$zh_CN._(TranslationsZhCn root) : this._root = root, super.internal(root);
+
+	final TranslationsZhCn _root; // ignore: unused_field
+
+	// Translations
+	@override String get title => 'World';
+	@override String headerBadge({required Object name, required Object hits}) => 'World：${name} · 命中 ${hits} 次';
+	@override String activeSubtitle({required Object name}) => '当前激活：${name}';
+	@override String get inactiveSubtitle => '当前未激活确定性 World';
+	@override String get clear => '清除 World';
+	@override String get empty => '当前会话尚未应用确定性 World。';
+	@override String get name => '激活 World';
+	@override String get policy => '未命中策略';
+	@override String get declared => '声明 World';
+	@override String get unmatchedCount => '未命中请求';
+	@override String get transports => '传输层';
+	@override String get unappliedEnv => '未应用环境字段';
+	@override String rulesTitle({required Object count}) => '规则（${count}）';
+}
+
+// Path: sessions.extensions
+class _Translations$sessions$extensions$zh_CN extends Translations$sessions$extensions$en {
+	_Translations$sessions$extensions$zh_CN._(TranslationsZhCn root) : this._root = root, super.internal(root);
+
+	final TranslationsZhCn _root; // ignore: unused_field
+
+	// Translations
+	@override String get title => '扩展（RFC-05）';
+	@override String summary({required Object extensions, required Object actions, required Object routes}) => '${extensions} 个扩展 · ${actions} 个动作 · ${routes} 条路由';
+	@override String get notLoaded => '通过 describeApp 读取扩展信息';
+	@override String get inspect => '读取';
+	@override String get empty => '暂无已注册扩展信息，点击“读取”调用 describeApp。';
+	@override String get registered => '已注册扩展';
+	@override String get worldTransports => 'World 传输层';
+	@override String get stateNamespaces => '状态命名空间';
+	@override String get actions => '动作';
+	@override String get routes => '路由';
 }
 
 // Path: recorder.phase
@@ -1331,6 +1491,7 @@ extension on TranslationsZhCn {
 			'nav.testRuns' => '测试运行',
 			'nav.actions' => '操作',
 			'nav.aiAssistant' => 'AI 助手',
+			'nav.settings' => '设置',
 			'shell.offline' => '离线',
 			'shell.connected' => '已连接',
 			'shell.degraded' => '连接异常',
@@ -1532,6 +1693,30 @@ extension on TranslationsZhCn {
 			'tests.warnings' => ({required Object count}) => '警告：${count}',
 			'runs.title' => '测试运行',
 			'runs.subtitle' => '运行测试用例或套件并跟踪结果',
+			'runs.tabs.events' => '事件',
+			'runs.tabs.report' => '报告',
+			'runs.tabs.visualDiff' => '视觉对比',
+			'runs.report.total' => '总计',
+			'runs.report.passed' => '通过',
+			'runs.report.failed' => '失败',
+			'runs.report.blocked' => '阻塞',
+			'runs.report.skipped' => '跳过',
+			'runs.report.duration' => '耗时',
+			'runs.report.shard' => '分片',
+			'runs.report.noCases' => '此报告未包含用例结果。',
+			'runs.report.attempts' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('zh'))(n, other: '${n} 次尝试', ), 
+			'runs.report.attemptNumber' => ({required Object n}) => '第 ${n} 次尝试',
+			'runs.diff.sideBySide' => '并排对比',
+			'runs.diff.curtain' => '卷帘对比',
+			'runs.diff.onionSkin' => '叠层对比',
+			'runs.diff.diff' => '像素差异',
+			'runs.diff.baseline' => '基线图',
+			'runs.diff.actual' => '实际图',
+			'runs.diff.splitPosition' => '分割位置',
+			'runs.diff.opacity' => '透明度',
+			'runs.diff.changedPixels' => ({required Object percent}) => '变化 ${percent}%',
+			'runs.diff.needTwoImages' => '至少需要两张图片产物才能进行截图对比。',
+			'runs.diff.diffUnavailable' => '无法生成此图片对的像素差异图。',
 			'runs.selectProject' => '选择项目',
 			'runs.selectProjectDescription' => '请先在“项目”页面选择一个项目，再开始测试运行。',
 			'runs.chooseProject' => '选择项目',
@@ -1669,6 +1854,9 @@ extension on TranslationsZhCn {
 			'actions.executionValue.job' => '任务',
 			'ai.title' => 'AI 助手',
 			'ai.settings' => 'Agent 设置',
+			'ai.attachCockpitMcpTitle' => '挂载 Cockpit MCP（cockpit serve-mcp）',
+			'ai.attachCockpitMcpDescription' => '连接 Agent 时自动提供实时 Cockpit 工具与文档能力。',
+			'ai.attachCockpitMcpShort' => '挂载 Cockpit MCP',
 			'ai.connectToStart' => '连接 AI Agent 后开始使用',
 			'ai.connecting' => '正在连接…',
 			'ai.connectingToAgent' => '正在连接 Agent',
@@ -1788,6 +1976,8 @@ extension on TranslationsZhCn {
 			'ai.mcp.headerSyntax' => ({required Object line}) => '请求头第 ${line} 行必须使用 Name: value 格式。',
 			'ai.mcp.headerName' => ({required Object line}) => '请求头第 ${line} 行的名称无效。',
 			'ai.mcp.headerDuplicate' => ({required Object name}) => '请求头“${name}”重复。',
+			_ => null,
+		} ?? switch (path) {
 			'ai.mcp.stdioDescription' => '所有 ACP Agent 均支持。',
 			'ai.mcp.httpDescription' => '需要 Agent 支持 HTTP MCP。',
 			'ai.mcp.sseDescription' => '需要 Agent 支持 SSE MCP。',
@@ -1816,8 +2006,6 @@ extension on TranslationsZhCn {
 			'ai.session.settings' => 'Agent 设置',
 			'ai.session.mode' => '模式',
 			'ai.session.noSettings' => '此 Agent 没有提供会话设置。',
-			_ => null,
-		} ?? switch (path) {
 			'ai.session.currentContext' => '当前上下文',
 			'ai.session.usage' => '用量',
 			'ai.session.tokensUsed' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('zh'))(n, one: '已使用 ${n} 个 Token', other: '已使用 ${n} 个 Token', ), 
@@ -2037,6 +2225,32 @@ extension on TranslationsZhCn {
 			'sessions.network.empty' => '尚未捕获到网络请求。操作应用后刷新此分区。',
 			'sessions.network.unknownUri' => '未知地址',
 			'sessions.network.unknownSource' => '未知',
+			'sessions.network.worldBadge' => 'WORLD',
+			'sessions.network.worldMatchedDetail' => ({required Object world, required Object rule}) => '由 World "${world}" 命中 · 规则 ${rule}',
+			'sessions.network.worldUnmatchedHints' => ({required Object hints}) => 'World 近似未命中：${hints}',
+			'sessions.world.title' => 'World',
+			'sessions.world.headerBadge' => ({required Object name, required Object hits}) => 'World：${name} · 命中 ${hits} 次',
+			'sessions.world.activeSubtitle' => ({required Object name}) => '当前激活：${name}',
+			'sessions.world.inactiveSubtitle' => '当前未激活确定性 World',
+			'sessions.world.clear' => '清除 World',
+			'sessions.world.empty' => '当前会话尚未应用确定性 World。',
+			'sessions.world.name' => '激活 World',
+			'sessions.world.policy' => '未命中策略',
+			'sessions.world.declared' => '声明 World',
+			'sessions.world.unmatchedCount' => '未命中请求',
+			'sessions.world.transports' => '传输层',
+			'sessions.world.unappliedEnv' => '未应用环境字段',
+			'sessions.world.rulesTitle' => ({required Object count}) => '规则（${count}）',
+			'sessions.extensions.title' => '扩展（RFC-05）',
+			'sessions.extensions.summary' => ({required Object extensions, required Object actions, required Object routes}) => '${extensions} 个扩展 · ${actions} 个动作 · ${routes} 条路由',
+			'sessions.extensions.notLoaded' => '通过 describeApp 读取扩展信息',
+			'sessions.extensions.inspect' => '读取',
+			'sessions.extensions.empty' => '暂无已注册扩展信息，点击“读取”调用 describeApp。',
+			'sessions.extensions.registered' => '已注册扩展',
+			'sessions.extensions.worldTransports' => 'World 传输层',
+			'sessions.extensions.stateNamespaces' => '状态命名空间',
+			'sessions.extensions.actions' => '动作',
+			'sessions.extensions.routes' => '路由',
 			'recorder.title' => '交互录制',
 			'recorder.subtitle' => '将实时应用交互录制为可回放的测试用例',
 			'recorder.noSessionsTitle' => '没有实时会话',
@@ -2067,6 +2281,14 @@ extension on TranslationsZhCn {
 			'recorder.saveDocument' => '保存用例文档',
 			'recorder.documentSaved' => ({required Object path}) => '已保存到 ${path}',
 			'recorder.saveFailed' => ({required Object error}) => '保存失败：${error}',
+			'recorder.captureWorld' => '捕获 World',
+			'recorder.generateAssertions' => '生成断言',
+			'recorder.caseYamlTab' => '用例 YAML',
+			'recorder.worldYamlTab' => 'World YAML',
+			'recorder.copyWorldYaml' => '复制 World YAML',
+			'recorder.worldYamlCopied' => '已复制 World YAML',
+			'recorder.assertionsBadge' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('zh'))(n, other: '${n} 条断言', ), 
+			'recorder.verifyCommand' => ({required Object file}) => '回放：cockpit verify ${file}',
 			'recorder.phase.idle' => '空闲',
 			'recorder.phase.recording' => '录制中',
 			'recorder.phase.paused' => '已暂停',
@@ -2079,6 +2301,40 @@ extension on TranslationsZhCn {
 			'recorder.kind.back' => '返回',
 			'recorder.kind.marker' => '标记',
 			'recorder.kind.note' => '备注',
+			'settings.title' => '设置',
+			'settings.subtitle' => '配置外观、守护进程授权策略与 AI 助手默认项',
+			'settings.appearanceTitle' => '外观与语言',
+			'settings.appearanceDescription' => '自定义主题、显示语言、文字缩放和侧边栏布局。',
+			'settings.themeLabel' => '主题',
+			'settings.themeSystem' => '跟随系统',
+			'settings.themeLight' => '浅色',
+			'settings.themeDark' => '深色',
+			'settings.languageLabel' => '语言',
+			'settings.fontScaleLabel' => ({required Object percent}) => '文字缩放（${percent}%）',
+			'settings.sidebarCollapsedTitle' => '默认折叠侧边栏',
+			'settings.sidebarCollapsedDescription' => '在宽屏桌面窗口下默认使用紧凑图标栏。',
+			'settings.daemonTitle' => '守护进程与授权',
+			'settings.daemonDescription' => '控制启动或重启 Cockpit 守护进程时使用的授权策略。',
+			'settings.policyRestricted' => '受限模式',
+			'settings.policyYolo' => '完全访问（YOLO）',
+			'settings.startWithPolicy' => '启动守护进程',
+			'settings.restartWithPolicy' => '按当前策略重启',
+			'settings.policyRestrictedHint' => '受限模式会拦截 target.launch、command.run 和 world.apply 等高权限操作。',
+			'settings.policyYoloHint' => 'YOLO 模式为交互调试和端到端运行开启本地设备、命令与 World 完全控制。',
+			'settings.workspaceTitle' => '工作区与历史',
+			'settings.workspaceDescription' => '查看当前工作区绑定与最近打开的测试文档。',
+			'settings.activeWorkspaceLabel' => '当前工作区',
+			'settings.recentDocumentsLabel' => ({required Object count}) => '最近文档（${count}）',
+			'settings.noneRecorded' => '暂无记录',
+			'settings.acpTitle' => 'AI 助手（ACP）',
+			'settings.acpDescription' => '持久化默认 Agent 预设、Cockpit MCP 自动挂载及已保存聊天记录。',
+			'settings.autoAttachMcpTitle' => '自动挂载 cockpit serve-mcp',
+			'settings.autoAttachMcpDescription' => '连接 ACP Agent 时自动包含本地 Cockpit MCP 服务。',
+			'settings.defaultAgentLabel' => '默认 Agent 预设',
+			'settings.lastWorkingDirLabel' => '上次工作目录',
+			'settings.chatHistoryLabel' => ({required Object count}) => '已保存消息（${count}）',
+			'settings.clearChatHistory' => '清空记录',
+			'settings.chatHistoryCleared' => '已清空保存的聊天记录。',
 			_ => null,
 		};
 	}

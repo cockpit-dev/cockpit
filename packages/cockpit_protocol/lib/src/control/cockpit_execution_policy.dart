@@ -1,3 +1,5 @@
+import '../foundation/cockpit_enum.dart';
+
 enum CockpitExecutionPolicy {
   auto,
   preferFlutter,
@@ -6,7 +8,8 @@ enum CockpitExecutionPolicy {
   forcePlane,
   noFallback;
 
-  static CockpitExecutionPolicy fromJson(Object? json) {
-    return values.byName(json! as String);
-  }
+  static CockpitExecutionPolicy fromJson(
+    Object? json, {
+    String path = r'$.executionPolicy',
+  }) => cockpitEnumFromJson(json, values, path);
 }

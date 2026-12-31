@@ -74,7 +74,19 @@ final class CockpitSelector {
           'A live target ref cannot be combined with other selector signals.',
         );
       }
-      return ':${locator.ref}';
+      final ref = locator.ref!.trim().toLowerCase();
+      if (ref.length < cockpitTargetRefMinimumLength ||
+          !RegExp(r'^[a-z0-9]+$').hasMatch(ref)) {
+        throw const FormatException(
+          'Live target refs use at least '
+          '$cockpitTargetRefMinimumLength letters or digits.',
+        );
+      }
+      final formatted = ':$ref';
+      if (formatted.length > maxLength) {
+        throw const FormatException('Selector is too long.');
+      }
+      return formatted;
     }
     final chain = <CockpitLocator>[];
     CockpitLocator? current = locator;
@@ -95,12 +107,16 @@ final class CockpitSelector {
       chain.add(current);
       current = current.ancestor;
     }
-    return chain.reversed.indexed
+    final formatted = chain.reversed.indexed
         .map(
           (entry) =>
               _formatSegment(entry.$2, ancestor: entry.$1 < chain.length - 1),
         )
         .join(' >> ');
+    if (formatted.length > maxLength) {
+      throw const FormatException('Selector is too long.');
+    }
+    return formatted;
   }
 
   static List<String> _split(String source) {

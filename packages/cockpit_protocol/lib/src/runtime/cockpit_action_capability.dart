@@ -1,3 +1,5 @@
+import '../foundation/cockpit_enum.dart';
+
 enum CockpitActionCapability {
   launchApp,
   stopApp,
@@ -23,7 +25,8 @@ enum CockpitActionCapability {
   pullFile,
   runShell;
 
-  static CockpitActionCapability fromJson(Object? json) {
-    return values.byName(json! as String);
-  }
+  static CockpitActionCapability fromJson(
+    Object? json, {
+    String path = r'$.actionCapability',
+  }) => cockpitEnumFromJson(json, values, path);
 }

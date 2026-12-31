@@ -29,7 +29,8 @@ export 'package:cockpit_test/cockpit_test.dart'
         CockpitTestRunStatus,
         CockpitTestScenario,
         CockpitTestScenarioBody,
-        CockpitTestSuiteProgram;
+        CockpitTestSuiteProgram,
+        CockpitWorldTestSurface;
 export 'package:cockpit_protocol/cockpit_protocol.dart'
     show
         CockpitCapabilities,
@@ -61,9 +62,16 @@ export 'package:cockpit_protocol/cockpit_protocol.dart'
         CockpitRecordingRequest,
         CockpitRecordingResult,
         CockpitRecordingSession,
-        CockpitRecordingState;
+        CockpitRecordingState,
+        CockpitStyleSnapshot,
+        CockpitWorld,
+        CockpitWorldResult,
+        CockpitWorldState;
 export 'package:flutter_cockpit/flutter_cockpit_flutter.dart'
-    show FlutterCockpitConfig, FlutterCockpitConfiguration;
+    show
+        CockpitNavigationMode,
+        FlutterCockpitConfig,
+        FlutterCockpitConfiguration;
 export 'package:flutter_cockpit/flutter_cockpit.dart'
     show
         CockpitPerformancePlugin,

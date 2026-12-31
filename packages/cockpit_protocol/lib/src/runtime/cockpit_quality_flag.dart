@@ -1,3 +1,5 @@
+import '../foundation/cockpit_enum.dart';
+
 enum CockpitQualityFlag {
   experimental,
   simulatorOnly,
@@ -7,7 +9,8 @@ enum CockpitQualityFlag {
   requiresBrowserDriver,
   requiresForegroundWindow;
 
-  static CockpitQualityFlag fromJson(Object? json) {
-    return values.byName(json! as String);
-  }
+  static CockpitQualityFlag fromJson(
+    Object? json, {
+    String path = r'$.qualityFlag',
+  }) => cockpitEnumFromJson(json, values, path);
 }

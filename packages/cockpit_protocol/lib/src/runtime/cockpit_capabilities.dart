@@ -2,6 +2,7 @@ import 'package:collection/collection.dart';
 
 import '../control/cockpit_command_type.dart';
 import '../control/cockpit_locator.dart';
+import '../foundation/cockpit_json_read.dart';
 import 'cockpit_capability_profile.dart';
 
 final class CockpitCapabilities {
@@ -67,22 +68,51 @@ final class CockpitCapabilities {
     Map<String, Object?> json, {
     String path = r'$',
   }) {
-    final capabilityProfileJson =
-        json['capabilityProfile'] as Map<Object?, Object?>?;
-    final rawCommands =
-        json['supportedCommands'] as List<Object?>? ?? const <Object?>[];
-    final rawLocators =
-        json['supportedLocatorStrategies'] as List<Object?>? ??
-        const <Object?>[];
+    final capabilityProfileJson = cockpitReadOptionalObject(
+      json['capabilityProfile'],
+      '$path.capabilityProfile',
+    );
+    final rawCommands = json['supportedCommands'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['supportedCommands'], '$path.supportedCommands');
+    final rawLocators = json['supportedLocatorStrategies'] == null
+        ? const <Object?>[]
+        : cockpitReadList(
+            json['supportedLocatorStrategies'],
+            '$path.supportedLocatorStrategies',
+          );
     return CockpitCapabilities(
-      platform: json['platform']! as String,
-      transportType: json['transportType']! as String,
-      supportsInAppControl: json['supportsInAppControl']! as bool,
-      supportsFlutterViewCapture: json['supportsFlutterViewCapture']! as bool,
-      supportsNativeScreenCapture: json['supportsNativeScreenCapture']! as bool,
-      supportsHostAutomation: json['supportsHostAutomation']! as bool,
-      supportsViewportResize: json['supportsViewportResize'] as bool? ?? false,
-      viewportResizeAlternative: json['viewportResizeAlternative'] as String?,
+      platform: cockpitReadString(json['platform'], '$path.platform'),
+      transportType: cockpitReadString(
+        json['transportType'],
+        '$path.transportType',
+      ),
+      supportsInAppControl: cockpitReadBool(
+        json['supportsInAppControl'],
+        '$path.supportsInAppControl',
+      ),
+      supportsFlutterViewCapture: cockpitReadBool(
+        json['supportsFlutterViewCapture'],
+        '$path.supportsFlutterViewCapture',
+      ),
+      supportsNativeScreenCapture: cockpitReadBool(
+        json['supportsNativeScreenCapture'],
+        '$path.supportsNativeScreenCapture',
+      ),
+      supportsHostAutomation: cockpitReadBool(
+        json['supportsHostAutomation'],
+        '$path.supportsHostAutomation',
+      ),
+      supportsViewportResize:
+          cockpitReadOptionalBool(
+            json['supportsViewportResize'],
+            '$path.supportsViewportResize',
+          ) ??
+          false,
+      viewportResizeAlternative: cockpitReadOptionalString(
+        json['viewportResizeAlternative'],
+        '$path.viewportResizeAlternative',
+      ),
       supportedCommands: <CockpitCommandType>[
         for (var index = 0; index < rawCommands.length; index += 1)
           CockpitCommandType.fromJson(
@@ -99,9 +129,7 @@ final class CockpitCapabilities {
       ],
       capabilityProfile: capabilityProfileJson == null
           ? null
-          : CockpitCapabilityProfile.fromJson(
-              Map<String, Object?>.from(capabilityProfileJson),
-            ),
+          : CockpitCapabilityProfile.fromJson(capabilityProfileJson),
     );
   }
 

@@ -1,5 +1,6 @@
 import '../control/cockpit_command_execution.dart';
 import '../control/cockpit_command_result.dart';
+import '../foundation/cockpit_json_read.dart';
 import '../model/cockpit_step_record.dart';
 import 'cockpit_remote_artifact_download.dart';
 import 'cockpit_remote_artifact_payload.dart';
@@ -76,44 +77,49 @@ final class CockpitRemoteCommandResponse {
     Map<String, Object?> json, {
     String path = r'$',
   }) {
-    final resultJson = json['result'] as Map<Object?, Object?>;
-    final payloadJson =
-        json['artifactPayloads'] as List<Object?>? ?? const <Object?>[];
-    final runtimeStepsJson =
-        json['runtimeSteps'] as List<Object?>? ?? const <Object?>[];
-    final downloadsJson =
-        json['artifactDownloads'] as List<Object?>? ?? const <Object?>[];
+    final resultJson = cockpitReadObject(json['result'], '$path.result');
+    final payloadJson = json['artifactPayloads'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['artifactPayloads'], '$path.artifactPayloads');
+    final runtimeStepsJson = json['runtimeSteps'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['runtimeSteps'], '$path.runtimeSteps');
+    final downloadsJson = json['artifactDownloads'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['artifactDownloads'], '$path.artifactDownloads');
 
     return CockpitRemoteCommandResponse(
-      result: CockpitCommandResult.fromJson(
-        Map<String, Object?>.from(resultJson),
-        path: '$path.result',
-      ),
-      artifactPayloads: payloadJson
-          .cast<Map<Object?, Object?>>()
-          .map(
-            (payload) => CockpitRemoteArtifactPayload.fromJson(
-              Map<String, Object?>.from(payload),
+      result: CockpitCommandResult.fromJson(resultJson, path: '$path.result'),
+      artifactPayloads: <CockpitRemoteArtifactPayload>[
+        for (var index = 0; index < payloadJson.length; index += 1)
+          CockpitRemoteArtifactPayload.fromJson(
+            cockpitReadObject(
+              payloadJson[index],
+              '$path.artifactPayloads[$index]',
             ),
-          )
-          .toList(growable: false),
+            path: '$path.artifactPayloads[$index]',
+          ),
+      ],
       runtimeSteps: <CockpitStepRecord>[
         for (var index = 0; index < runtimeStepsJson.length; index += 1)
           CockpitStepRecord.fromJson(
-            Map<String, Object?>.from(
-              runtimeStepsJson[index] as Map<Object?, Object?>,
+            cockpitReadObject(
+              runtimeStepsJson[index],
+              '$path.runtimeSteps[$index]',
             ),
             path: '$path.runtimeSteps[$index]',
           ),
       ],
-      artifactDownloads: downloadsJson
-          .cast<Map<Object?, Object?>>()
-          .map(
-            (download) => CockpitRemoteArtifactDownload.fromJson(
-              Map<String, Object?>.from(download),
+      artifactDownloads: <CockpitRemoteArtifactDownload>[
+        for (var index = 0; index < downloadsJson.length; index += 1)
+          CockpitRemoteArtifactDownload.fromJson(
+            cockpitReadObject(
+              downloadsJson[index],
+              '$path.artifactDownloads[$index]',
             ),
-          )
-          .toList(growable: false),
+            path: '$path.artifactDownloads[$index]',
+          ),
+      ],
     );
   }
 

@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:args/command_runner.dart';
 import 'package:cockpit/src/cli/cockpit_cli_runtime.dart';
 import 'package:cockpit/src/cli/cockpit_command_runner.dart';
+import 'package:cockpit/src/cli/commands/daemon_commands.dart';
 import 'package:cockpit/src/foundation/cockpit_home.dart';
 import 'package:cockpit/src/foundation/cockpit_locked_json_store.dart';
 import 'package:cockpit/src/foundation/cockpit_permissions.dart';
@@ -110,6 +113,111 @@ void main() {
         expect(exitCode, cockpitDataExitCode, reason: '--lines $raw');
         expect(stderr, contains('--lines must be an integer from 1 to 2000.'));
       }
+    },
+  );
+
+  test(
+    'daemon logs --follow streams appended lines, handles rotation, and stops cleanly',
+    () async {
+      final logFile = File('${home.path}${Platform.pathSeparator}daemon.log');
+      await logFile.writeAsString('boot-1\nboot-2\n');
+      final stdout = StringBuffer();
+      final stderr = StringBuffer();
+      final stop = Completer<void>();
+      final runner = CommandRunner<int>('cockpit', 'test')
+        ..addCommand(
+          CockpitDaemonCommand(
+            CockpitCliRuntime(
+              stdoutSink: stdout,
+              stderrSink: stderr,
+              clientProvider: () async => client,
+            ),
+            followStopSignal: () => stop.future,
+            followPollInterval: const Duration(milliseconds: 10),
+          ),
+        );
+
+      final future = runner.run(const <String>[
+        'daemon',
+        'logs',
+        '--lines',
+        '1',
+        '--follow',
+      ]);
+
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      await logFile.writeAsString('part-', mode: FileMode.append, flush: true);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      await logFile.writeAsString(
+        'done\nnext\n',
+        mode: FileMode.append,
+        flush: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      // Simulate truncation/rotation.
+      await logFile.writeAsString('rotated\n', flush: true);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      stop.complete();
+
+      expect(await future, cockpitSuccessExitCode);
+      expect(stderr.toString(), isEmpty);
+      expect(const LineSplitter().convert(stdout.toString()), <String>[
+        'boot-2',
+        'part-done',
+        'next',
+        'rotated',
+      ]);
+    },
+  );
+
+  test(
+    'daemon logs -f emits jsonl records and rejects --format json',
+    () async {
+      final logFile = File('${home.path}${Platform.pathSeparator}daemon.log');
+      await logFile.writeAsString('hello\n');
+      final jsonlStdout = StringBuffer();
+      final stop = Completer<void>();
+      final jsonlRunner = CommandRunner<int>('cockpit', 'test')
+        ..addCommand(
+          CockpitDaemonCommand(
+            CockpitCliRuntime(
+              stdoutSink: jsonlStdout,
+              stderrSink: StringBuffer(),
+              clientProvider: () async => client,
+            ),
+            followStopSignal: () => stop.future,
+            followPollInterval: const Duration(milliseconds: 10),
+          ),
+        );
+      final future = jsonlRunner.run(const <String>[
+        'daemon',
+        'logs',
+        '-f',
+        '--lines',
+        '1',
+        '--format=jsonl',
+      ]);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await logFile.writeAsString(
+        'world\n',
+        mode: FileMode.append,
+        flush: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      stop.complete();
+      expect(await future, cockpitSuccessExitCode);
+      final lines = const LineSplitter()
+          .convert(jsonlStdout.toString())
+          .map((line) => jsonDecode(line) as Map<Object?, Object?>)
+          .toList();
+      expect(lines.map((entry) => entry['line']).toList(), <String>[
+        'hello',
+        'world',
+      ]);
+
+      final (exitCode, _, stderr) = await runLogs(const <String>['--follow']);
+      expect(exitCode, cockpitDataExitCode);
+      expect(stderr, contains('--follow requires --format jsonl'));
     },
   );
 }

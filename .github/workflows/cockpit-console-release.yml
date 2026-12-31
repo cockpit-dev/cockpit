@@ -54,6 +54,9 @@ jobs:
           echo "version=${RELEASE_TAG#cockpit-console-v}" >> "$GITHUB_OUTPUT"
         working-directory: packages/cockpit_console
 
+      - name: Verify formatting
+        run: dart format --output=none --set-exit-if-changed packages/cockpit_console
+
       - name: Analyze Console
         run: flutter analyze
         working-directory: packages/cockpit_console
@@ -61,6 +64,82 @@ jobs:
       - name: Test Console
         run: flutter test
         working-directory: packages/cockpit_console
+
+  console_e2e:
+    name: Verify Console E2E (${{ matrix.platform }})
+    needs: validate
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-latest
+          - platform: macos
+            os: macos-latest
+    env:
+      COCKPIT_HOME: ${{ runner.temp }}/cockpit-console-release-e2e-home
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+
+      - name: Install Linux runtime dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb x11-utils xdotool imagemagick ffmpeg clang cmake ninja-build \
+            pkg-config libgtk-3-dev liblzma-dev
+
+      - name: Start Linux display server
+        if: matrix.platform == 'linux'
+        run: |
+          Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >"$RUNNER_TEMP/xvfb.log" 2>&1 &
+          echo "XVFB_PID=$!" >> "$GITHUB_ENV"
+          echo 'DISPLAY=:99' >> "$GITHUB_ENV"
+          for _ in $(seq 1 30); do
+            if DISPLAY=:99 xdpyinfo >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/xvfb.log" >&2
+          exit 1
+
+      - name: Enable desktop target
+        run: flutter config --enable-${{ matrix.platform }}-desktop
+
+      - name: Bootstrap workspace
+        run: flutter pub get
+
+      - name: Run Console regression suite via cockpit verify
+        working-directory: packages/cockpit_console
+        run: |
+          mkdir -p "$COCKPIT_HOME"
+          dart run cockpit verify \
+            --suite cockpit/e2e/suites/console_regression.suite.yaml \
+            --platform "${{ matrix.platform }}" \
+            --isolated \
+            --output-dir "$RUNNER_TEMP/console-release-e2e-reports"
+
+      - name: Stop Linux display server
+        if: always() && matrix.platform == 'linux'
+        run: |
+          if [[ -n "${XVFB_PID:-}" ]]; then kill "$XVFB_PID" 2>/dev/null || true; fi
+
+      - name: Upload Console E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cockpit-console-release-e2e-${{ matrix.platform }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/console-release-e2e-reports
 
   build:
     name: Build ${{ matrix.platform }} package
@@ -160,6 +239,7 @@ jobs:
     name: Publish GitHub Release
     needs:
       - validate
+      - console_e2e
       - build
     runs-on: ubuntu-latest
     timeout-minutes: 10

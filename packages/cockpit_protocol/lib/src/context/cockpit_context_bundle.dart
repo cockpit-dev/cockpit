@@ -1,5 +1,6 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_json_read.dart';
 import '../model/cockpit_environment.dart';
 import '../model/cockpit_observation.dart';
 import '../model/cockpit_run_manifest.dart';
@@ -53,43 +54,54 @@ final class CockpitContextBundle {
     Map<String, Object?> json, {
     String path = r'$',
   }) {
-    final manifestJson = Map<String, Object?>.from(
-      json['manifest']! as Map<Object?, Object?>,
+    final manifestJson = cockpitReadObject(json['manifest'], '$path.manifest');
+    final environmentJson = cockpitReadObject(
+      json['environment'],
+      '$path.environment',
     );
-    final environmentJson = Map<String, Object?>.from(
-      json['environment']! as Map<Object?, Object?>,
-    );
-    final stepJson = (json['steps'] as List<Object?>? ?? const <Object?>[])
-        .cast<Map<Object?, Object?>>();
-    final observationJson =
-        (json['observations'] as List<Object?>? ?? const <Object?>[])
-            .cast<Map<Object?, Object?>>();
+    final rawSteps = json['steps'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['steps'], '$path.steps');
+    final rawObservations = json['observations'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['observations'], '$path.observations');
 
     return CockpitContextBundle(
-      manifest: CockpitRunManifest.fromJson(manifestJson),
-      environment: CockpitEnvironment.fromJson(environmentJson),
+      manifest: CockpitRunManifest.fromJson(
+        manifestJson,
+        path: '$path.manifest',
+      ),
+      environment: CockpitEnvironment.fromJson(
+        environmentJson,
+        path: '$path.environment',
+      ),
       steps: <CockpitStepRecord>[
-        for (var index = 0; index < stepJson.length; index += 1)
+        for (var index = 0; index < rawSteps.length; index += 1)
           CockpitStepRecord.fromJson(
-            Map<String, Object?>.from(stepJson.elementAt(index)),
+            cockpitReadObject(rawSteps[index], '$path.steps[$index]'),
             path: '$path.steps[$index]',
           ),
       ],
-      observations: observationJson
-          .map(
-            (item) =>
-                CockpitObservation.fromJson(Map<String, Object?>.from(item)),
-          )
-          .toList(),
-      acceptanceMarkdown: json['acceptanceMarkdown']! as String,
-      handoff: Map<String, Object?>.from(
-        (json['handoff'] as Map<Object?, Object?>?) ??
-            const <Object?, Object?>{},
+      observations: <CockpitObservation>[
+        for (var index = 0; index < rawObservations.length; index += 1)
+          CockpitObservation.fromJson(
+            cockpitReadObject(
+              rawObservations[index],
+              '$path.observations[$index]',
+            ),
+            path: '$path.observations[$index]',
+          ),
+      ],
+      acceptanceMarkdown: cockpitReadString(
+        json['acceptanceMarkdown'],
+        '$path.acceptanceMarkdown',
       ),
-      delivery: Map<String, Object?>.from(
-        (json['delivery'] as Map<Object?, Object?>?) ??
-            const <Object?, Object?>{},
-      ),
+      handoff:
+          cockpitReadOptionalObject(json['handoff'], '$path.handoff') ??
+          const <String, Object?>{},
+      delivery:
+          cockpitReadOptionalObject(json['delivery'], '$path.delivery') ??
+          const <String, Object?>{},
     );
   }
 

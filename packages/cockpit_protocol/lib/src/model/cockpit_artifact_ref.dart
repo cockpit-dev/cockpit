@@ -1,3 +1,5 @@
+import '../foundation/cockpit_json_read.dart';
+
 final class CockpitArtifactRef {
   /// Creates a CockpitArtifactRef.
   const CockpitArtifactRef({required this.role, required this.relativePath});
@@ -9,10 +11,16 @@ final class CockpitArtifactRef {
   Map<String, Object?> toJson() => {'role': role, 'relativePath': relativePath};
 
   /// Decodes a CockpitArtifactRef from a JSON object.
-  factory CockpitArtifactRef.fromJson(Map<String, Object?> json) {
+  factory CockpitArtifactRef.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
     return CockpitArtifactRef(
-      role: json['role']! as String,
-      relativePath: json['relativePath']! as String,
+      role: cockpitReadString(json['role'], '$path.role'),
+      relativePath: cockpitReadString(
+        json['relativePath'],
+        '$path.relativePath',
+      ),
     );
   }
 

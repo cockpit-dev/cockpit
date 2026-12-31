@@ -1,3 +1,4 @@
+import '../foundation/cockpit_json_read.dart';
 import '../model/cockpit_artifact_ref.dart';
 
 final class CockpitRemoteArtifactDownload {
@@ -17,13 +18,20 @@ final class CockpitRemoteArtifactDownload {
   };
 
   /// Decodes a CockpitRemoteArtifactDownload from a JSON object.
-  factory CockpitRemoteArtifactDownload.fromJson(Map<String, Object?> json) {
-    final artifactJson = json['artifact'] as Map<Object?, Object?>;
+  factory CockpitRemoteArtifactDownload.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
+    final artifactJson = cockpitReadObject(json['artifact'], '$path.artifact');
     return CockpitRemoteArtifactDownload(
       artifact: CockpitArtifactRef.fromJson(
-        Map<String, Object?>.from(artifactJson),
+        artifactJson,
+        path: '$path.artifact',
       ),
-      downloadPath: json['downloadPath']! as String,
+      downloadPath: cockpitReadString(
+        json['downloadPath'],
+        '$path.downloadPath',
+      ),
     );
   }
 

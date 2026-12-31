@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:cockpit/cockpit.dart';
 import 'package:cockpit_console/i18n/strings.g.dart';
@@ -12,6 +13,7 @@ import 'package:cockpit_console/src/theme/console_shapes.dart';
 import 'package:cockpit_console/src/ui/navigation/console_nav.dart';
 import 'package:cockpit_console/src/ui/widgets/console_form_controls.dart';
 import 'package:cockpit_console/src/ui/widgets/empty_state.dart';
+import 'package:cockpit_console/src/ui/widgets/run_report_and_diff_view.dart';
 import 'package:cockpit_console/src/ui/widgets/screen_scaffold.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:file_picker/file_picker.dart';
@@ -168,6 +170,7 @@ final class RunsScreen extends HookConsumerWidget {
     final timeoutCtrl = useTextEditingController();
     final streamSub = useRef<StreamSubscription<String>?>(null);
     final artifacts = useState<List<CockpitArtifactResource>>(const []);
+    final suiteReport = useState<CockpitTestSuiteReport?>(null);
     final runResource = useState<Map<String, Object?>?>(null);
     final canceling = useState(false);
     final downloadingId = useState<String?>(null);
@@ -191,6 +194,7 @@ final class RunsScreen extends HookConsumerWidget {
         streamSub.value = null;
         if (previous != null) unawaited(previous.cancel());
         artifacts.value = const [];
+        suiteReport.value = null;
         runResource.value = null;
         selectedDocId.value = null;
         selectedCaseId.value = null;
@@ -229,7 +233,21 @@ final class RunsScreen extends HookConsumerWidget {
           }
           runResource.value = resource;
           if (resource['lifecycle'] == 'completed') {
-            artifacts.value = await notifier.artifacts(runId);
+            final loadedArtifacts = await notifier.artifacts(runId);
+            if (canceled || !context.mounted || !notifier.isCurrentRun(runId)) {
+              return;
+            }
+            artifacts.value = loadedArtifacts;
+            try {
+              final loadedReport = await notifier.report(runId);
+              if (!canceled &&
+                  context.mounted &&
+                  notifier.isCurrentRun(runId)) {
+                suiteReport.value = loadedReport;
+              }
+            } on Object {
+              // Single-case or legacy runs may not expose a suite report.
+            }
           }
         } on Object catch (error) {
           if (!canceled && context.mounted && notifier.isCurrentRun(runId)) {
@@ -347,14 +365,15 @@ final class RunsScreen extends HookConsumerWidget {
         return;
       }
 
+      final t = context.t;
       late final Map<String, Object?> inputs;
       late final int? timeoutMs;
       try {
-        inputs = parseRunInputs(inputsCtrl.text, translations: context.t);
+        inputs = parseRunInputs(inputsCtrl.text, translations: t);
         timeoutMs = parseRunTimeout(
           timeoutCtrl.text,
           isSuite: document.kind == CockpitIndexedDocumentKind.suite,
-          translations: context.t,
+          translations: t,
         );
       } on FormatException catch (error) {
         ScaffoldMessenger.of(
@@ -364,8 +383,10 @@ final class RunsScreen extends HookConsumerWidget {
       }
 
       await streamSub.value?.cancel();
+      if (!context.mounted) return;
       streamSub.value = null;
       runResource.value = null;
+      suiteReport.value = null;
       artifacts.value = const [];
 
       final notifier = ref.read(runsProvider.notifier);
@@ -429,7 +450,7 @@ final class RunsScreen extends HookConsumerWidget {
           );
         }
       } finally {
-        canceling.value = false;
+        if (context.mounted) canceling.value = false;
       }
     }
 
@@ -444,8 +465,18 @@ final class RunsScreen extends HookConsumerWidget {
             ? await notifier.artifacts(runId)
             : const <CockpitArtifactResource>[];
         if (!context.mounted || !notifier.isCurrentRun(runId)) return;
+        CockpitTestSuiteReport? refreshedReport;
+        if (resource['lifecycle'] == 'completed') {
+          try {
+            refreshedReport = await notifier.report(runId);
+          } on Object {
+            refreshedReport = null;
+          }
+        }
+        if (!context.mounted || !notifier.isCurrentRun(runId)) return;
         runResource.value = resource;
         artifacts.value = refreshedArtifacts;
+        suiteReport.value = refreshedReport;
         ref.invalidate(recentRunsForWorkspaceProvider(workspaceId!));
       } on Object catch (e) {
         if (context.mounted) {
@@ -479,6 +510,7 @@ final class RunsScreen extends HookConsumerWidget {
       }
       streamSub.value = null;
       artifacts.value = const [];
+      suiteReport.value = null;
       runResource.value = null;
       ref
           .read(runsProvider.notifier)
@@ -497,6 +529,7 @@ final class RunsScreen extends HookConsumerWidget {
       }
       streamSub.value = null;
       artifacts.value = const [];
+      suiteReport.value = null;
       runResource.value = null;
       ref
           .read(runsProvider.notifier)
@@ -559,6 +592,7 @@ final class RunsScreen extends HookConsumerWidget {
       runId: runId!,
       events: runsState.events,
       runResource: runResource.value,
+      suiteReport: suiteReport.value,
       artifacts: artifacts.value,
       canceling: canceling.value,
       downloadingId: downloadingId.value,
@@ -569,6 +603,8 @@ final class RunsScreen extends HookConsumerWidget {
       recentRunsError: recentRunsAsync.hasError,
       onSelectRun: selectRun,
       onRefresh: refreshRun,
+      loadArtifactBytes: (artifact) =>
+          ref.read(runsProvider.notifier).readArtifactBytes(artifact),
       onDownload: (artifact) => _downloadArtifact(
         context: context,
         ref: ref,
@@ -614,7 +650,7 @@ final class RunsScreen extends HookConsumerWidget {
       dialogTitle: context.t.runs.saveArtifact,
       fileName: artifact.relativePath.split('/').last,
     );
-    if (destination == null) return;
+    if (destination == null || !context.mounted) return;
     downloadingId.value = artifact.artifactId;
     try {
       await ref
@@ -636,7 +672,7 @@ final class RunsScreen extends HookConsumerWidget {
         );
       }
     } finally {
-      downloadingId.value = null;
+      if (context.mounted) downloadingId.value = null;
     }
   }
 
@@ -651,6 +687,7 @@ final class RunsScreen extends HookConsumerWidget {
     await subRef.value?.cancel();
     if (!context.mounted) return;
 
+    final t = context.t;
     final notifier = ref.read(runsProvider.notifier);
     bool isActive() => context.mounted && notifier.isCurrentRun(runId);
 
@@ -675,7 +712,7 @@ final class RunsScreen extends HookConsumerWidget {
       record(
         RunEvent(
           kind: 'error',
-          message: context.t.runs.observeFailed(error: error.toString()),
+          message: t.runs.observeFailed(error: error.toString()),
           timestamp: DateTime.now(),
         ),
       );
@@ -690,7 +727,7 @@ final class RunsScreen extends HookConsumerWidget {
         try {
           final json = jsonDecode(data);
           if (json is! Map<String, Object?>) {
-            throw FormatException(context.t.runs.jsonEventError);
+            throw FormatException(t.runs.jsonEventError);
           }
           final kind = json['kind'] as String? ?? 'event';
           if (kind == 'terminal' || kind == 'gap' || kind == 'disconnected') {
@@ -700,8 +737,8 @@ final class RunsScreen extends HookConsumerWidget {
               RunEvent(
                 kind: kind,
                 message: kind == 'terminal'
-                    ? context.t.runs.completed
-                    : context.t.runs.streamEvent(kind: kind),
+                    ? t.runs.completed
+                    : t.runs.streamEvent(kind: kind),
                 timestamp: DateTime.now(),
               ),
             );
@@ -733,7 +770,7 @@ final class RunsScreen extends HookConsumerWidget {
           record(
             RunEvent(
               kind: 'error',
-              message: context.t.runs.malformedEvent(error: error.toString()),
+              message: t.runs.malformedEvent(error: error.toString()),
               timestamp: DateTime.now(),
             ),
           );
@@ -748,7 +785,7 @@ final class RunsScreen extends HookConsumerWidget {
           record(
             RunEvent(
               kind: 'error',
-              message: context.t.runs.statusLoadFailed(error: error.toString()),
+              message: t.runs.statusLoadFailed(error: error.toString()),
               timestamp: DateTime.now(),
             ),
           );
@@ -757,7 +794,7 @@ final class RunsScreen extends HookConsumerWidget {
           record(
             RunEvent(
               kind: 'disconnected',
-              message: context.t.runs.streamEnded,
+              message: t.runs.streamEnded,
               timestamp: DateTime.now(),
             ),
           );
@@ -1207,11 +1244,14 @@ final class _InlineRunNotice extends StatelessWidget {
   }
 }
 
+enum _RunDetailTab { events, report, visualDiff }
+
 final class _RunDetail extends HookWidget {
   const _RunDetail({
     required this.runId,
     required this.events,
     required this.runResource,
+    required this.suiteReport,
     required this.artifacts,
     required this.canceling,
     required this.downloadingId,
@@ -1222,12 +1262,14 @@ final class _RunDetail extends HookWidget {
     required this.recentRunsError,
     required this.onSelectRun,
     required this.onRefresh,
+    required this.loadArtifactBytes,
     required this.onDownload,
   });
 
   final String runId;
   final List<RunEvent> events;
   final Map<String, Object?>? runResource;
+  final CockpitTestSuiteReport? suiteReport;
   final List<CockpitArtifactResource> artifacts;
   final bool canceling;
   final String? downloadingId;
@@ -1238,17 +1280,30 @@ final class _RunDetail extends HookWidget {
   final bool recentRunsError;
   final Future<void> Function(String runId) onSelectRun;
   final Future<void> Function() onRefresh;
+  final Future<Uint8List> Function(CockpitArtifactResource) loadArtifactBytes;
   final Future<void> Function(CockpitArtifactResource) onDownload;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scrollCtrl = useScrollController();
+    final activeTab = useState(_RunDetailTab.events);
     final loading = runResource == null;
     final terminal = runResource?['lifecycle'] == 'completed';
     final failure = runResource?['failure'];
     final failureMessage = _runFailureMessage(failure);
     final failureCode = _runFailureCode(failure);
+    final imageArtifacts = artifacts
+        .where(isImageArtifact)
+        .toList(growable: false);
+    final comparisonPairs = findScreenshotComparisonPairs(artifacts);
+    final hasReport = suiteReport != null;
+    final hasDiff = imageArtifacts.length >= 2;
+    final effectiveTab = switch (activeTab.value) {
+      _RunDetailTab.report when !hasReport => _RunDetailTab.events,
+      _RunDetailTab.visualDiff when !hasDiff => _RunDetailTab.events,
+      final tab => tab,
+    };
 
     useEffect(() {
       if (scrollCtrl.hasClients) {
@@ -1353,47 +1408,86 @@ final class _RunDetail extends HookWidget {
         ),
         if (failureMessage != null)
           _RunFailureBanner(message: failureMessage, code: failureCode),
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final eventList = Container(
-                color: theme.colorScheme.surfaceContainerLowest,
-                child: ListView.builder(
-                  controller: scrollCtrl,
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  itemCount: events.length,
-                  itemBuilder: (context, index) =>
-                      _EventRow(event: events[index]),
+        if (hasReport || hasDiff)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerLow,
+              border: Border(bottom: BorderSide(color: theme.dividerColor)),
+            ),
+            child: SegmentedButton<_RunDetailTab>(
+              key: const ValueKey('run-detail-tabs'),
+              showSelectedIcon: false,
+              segments: [
+                ButtonSegment(
+                  value: _RunDetailTab.events,
+                  label: Text(context.t.runs.tabs.events),
                 ),
-              );
-              final artifactList = _ArtifactList(
-                artifacts: artifacts,
-                downloadingId: downloadingId,
-                onDownload: onDownload,
-              );
-              if (constraints.maxWidth < 720) {
-                return Column(
+                if (hasReport)
+                  ButtonSegment(
+                    value: _RunDetailTab.report,
+                    label: Text(context.t.runs.tabs.report),
+                  ),
+                if (hasDiff)
+                  ButtonSegment(
+                    value: _RunDetailTab.visualDiff,
+                    label: Text(context.t.runs.tabs.visualDiff),
+                  ),
+              ],
+              selected: {effectiveTab},
+              onSelectionChanged: (selection) =>
+                  activeTab.value = selection.first,
+            ),
+          ),
+        Expanded(
+          child: switch (effectiveTab) {
+            _RunDetailTab.report => RunReportPanel(report: suiteReport!),
+            _RunDetailTab.visualDiff => DualImageDiffView(
+              imageArtifacts: imageArtifacts,
+              initialPairs: comparisonPairs,
+              loadBytes: loadArtifactBytes,
+            ),
+            _RunDetailTab.events => LayoutBuilder(
+              builder: (context, constraints) {
+                final eventList = Container(
+                  color: theme.colorScheme.surfaceContainerLowest,
+                  child: ListView.builder(
+                    controller: scrollCtrl,
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    itemCount: events.length,
+                    itemBuilder: (context, index) =>
+                        _EventRow(event: events[index]),
+                  ),
+                );
+                final artifactList = _ArtifactList(
+                  artifacts: artifacts,
+                  downloadingId: downloadingId,
+                  onDownload: onDownload,
+                );
+                if (constraints.maxWidth < 720) {
+                  return Column(
+                    children: [
+                      Expanded(flex: 3, child: eventList),
+                      if (artifacts.isNotEmpty) ...[
+                        Container(height: 1, color: theme.dividerColor),
+                        Expanded(flex: 2, child: artifactList),
+                      ],
+                    ],
+                  );
+                }
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(flex: 3, child: eventList),
+                    Expanded(child: eventList),
                     if (artifacts.isNotEmpty) ...[
-                      Container(height: 1, color: theme.dividerColor),
-                      Expanded(flex: 2, child: artifactList),
+                      Container(width: 1, color: theme.dividerColor),
+                      SizedBox(width: 280, child: artifactList),
                     ],
                   ],
                 );
-              }
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(child: eventList),
-                  if (artifacts.isNotEmpty) ...[
-                    Container(width: 1, color: theme.dividerColor),
-                    SizedBox(width: 280, child: artifactList),
-                  ],
-                ],
-              );
-            },
-          ),
+              },
+            ),
+          },
         ),
       ],
     );

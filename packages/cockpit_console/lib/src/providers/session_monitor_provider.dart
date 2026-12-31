@@ -141,6 +141,8 @@ base class SessionMonitorNotifier extends Notifier<SessionMonitorState> {
             errorCount: previous?.errorCount ?? 0,
             networkFailureCount: previous?.networkFailureCount ?? 0,
             networkInFlightCount: previous?.networkInFlightCount ?? 0,
+            worldName: previous?.worldName,
+            worldHitCount: previous?.worldHitCount ?? 0,
             message: previous?.message,
           );
           discovered.add(next);
@@ -490,6 +492,8 @@ base class SessionMonitorNotifier extends Notifier<SessionMonitorState> {
           errorCount: session.errorCount,
           networkFailureCount: session.networkFailureCount,
           networkInFlightCount: session.networkInFlightCount,
+          worldName: session.worldName,
+          worldHitCount: session.worldHitCount,
           message: runtimeMessage == null
               ? const SessionMonitorMessage.bridgeReconnecting()
               : SessionMonitorMessage.raw(runtimeMessage),
@@ -507,6 +511,8 @@ base class SessionMonitorNotifier extends Notifier<SessionMonitorState> {
           errorCount: session.errorCount,
           networkFailureCount: session.networkFailureCount,
           networkInFlightCount: session.networkInFlightCount,
+          worldName: session.worldName,
+          worldHitCount: session.worldHitCount,
           message: null,
         );
       }
@@ -522,6 +528,13 @@ base class SessionMonitorNotifier extends Notifier<SessionMonitorState> {
       final snapshot = _map(remoteStatus?['snapshot']);
       final runtime = _map(snapshot?['runtime']);
       final network = _map(snapshot?['network']);
+      final world = _map(remoteStatus?['world']);
+      final worldActive = world?['active'] == true;
+      final worldRules = _mapList(world?['rules']);
+      final worldHits = worldRules.fold<int>(
+        0,
+        (total, rule) => total + _integer(rule['hits']),
+      );
       return _SessionSummary(
         key: session.key,
         state: lifecycle,
@@ -542,6 +555,16 @@ base class SessionMonitorNotifier extends Notifier<SessionMonitorState> {
         networkInFlightCount: network == null
             ? session.networkInFlightCount
             : _integer(network['inFlightCount']),
+        worldName: world == null
+            ? session.worldName
+            : worldActive
+            ? _string(world['world'])
+            : null,
+        worldHitCount: world == null
+            ? session.worldHitCount
+            : worldActive
+            ? worldHits
+            : 0,
         message: remoteStatusRead.error == null
             ? null
             : SessionMonitorMessage.raw(remoteStatusRead.error!),
@@ -558,6 +581,8 @@ base class SessionMonitorNotifier extends Notifier<SessionMonitorState> {
         errorCount: session.errorCount,
         networkFailureCount: session.networkFailureCount,
         networkInFlightCount: session.networkInFlightCount,
+        worldName: session.worldName,
+        worldHitCount: session.worldHitCount,
         message: SessionMonitorMessage.raw(_friendlyError(error)),
       );
     }
@@ -591,6 +616,8 @@ base class SessionMonitorNotifier extends Notifier<SessionMonitorState> {
               errorCount: summary.errorCount,
               networkFailureCount: summary.networkFailureCount,
               networkInFlightCount: summary.networkInFlightCount,
+              worldName: summary.worldName,
+              worldHitCount: summary.worldHitCount,
               message: summary.message,
             );
       updated.add(next);
@@ -627,9 +654,126 @@ base class SessionMonitorNotifier extends Notifier<SessionMonitorState> {
   Future<_DetailUpdate> _loadOverview(
     ConsoleSupervisorClient client,
     SessionMonitorKey key,
-  ) async => _DetailUpdate(
-    identity: await _operation(client, 'session.development.get', key),
-  );
+  ) async {
+    final identityFuture = _operation(client, 'session.development.get', key);
+    final worldFuture = _tryOperation(
+      client,
+      'world.status',
+      key,
+      timeout: _summaryOperationTimeout,
+    );
+    final remoteStatusFuture = _tryOperation(
+      client,
+      'session.remote.status',
+      key,
+      input: const <String, Object?>{'profile': 'minimal'},
+      timeout: _remoteStatusTimeout,
+    );
+    final identity = await identityFuture;
+    final worldRead = await worldFuture;
+    final remoteStatusRead = await remoteStatusFuture;
+    final remoteWorld = _map(remoteStatusRead.output?['world']);
+    final worldTransports =
+        remoteStatusRead.output?['worldTransports'] is List<Object?>
+        ? (remoteStatusRead.output!['worldTransports']! as List<Object?>)
+              .whereType<String>()
+              .toList(growable: false)
+        : const <String>[];
+    final appState = _map(identity['appState']) ?? _map(identity['extensions']);
+    final extensions = <String, Object?>{
+      if (worldTransports.isNotEmpty) 'worldTransports': worldTransports,
+      if (appState != null) ..._extractExtensionMetadata(appState),
+    };
+    return _DetailUpdate(
+      identity: identity,
+      world: worldRead.output ?? remoteWorld,
+      extensions: extensions.isEmpty ? null : extensions,
+    );
+  }
+
+  /// Queries `describeApp` via `command.run` on explicit user request so
+  /// overview polling never triggers mutating operations or lease checks.
+  Future<void> loadExtensions(SessionMonitorKey key) async {
+    final current = state.detail(key);
+    if (current.loading(SessionMonitorSection.overview)) return;
+    _setDetail(
+      key,
+      current.copyWith(
+        loadingSections: {
+          ...current.loadingSections,
+          SessionMonitorSection.overview,
+        },
+      ),
+    );
+    try {
+      final client = await ref.read(supervisorProvider.notifier).ensureClient();
+      final command = CockpitCommand(
+        commandId: 'console-describe-${DateTime.now().microsecondsSinceEpoch}',
+        commandType: CockpitCommandType.describeApp,
+      ).toJson();
+      final output = await _operation(
+        client,
+        'command.run',
+        key,
+        input: <String, Object?>{'command': command, 'timeoutMs': 5000},
+        timeout: _summaryOperationTimeout,
+      );
+      if (state.selected != key) return;
+      final appState = _map(output['appState']);
+      final latest = state.detail(key);
+      final extracted = appState == null
+          ? const <String, Object?>{}
+          : _extractExtensionMetadata(appState);
+      _setDetail(
+        key,
+        latest.copyWith(
+          extensions: <String, Object?>{...?latest.extensions, ...extracted},
+          loadingSections: {...latest.loadingSections}
+            ..remove(SessionMonitorSection.overview),
+          updatedAt: DateTime.now().toUtc(),
+        ),
+      );
+    } on Object catch (error) {
+      if (state.selected != key) return;
+      final latest = state.detail(key);
+      _setDetail(
+        key,
+        latest.copyWith(
+          loadingSections: {...latest.loadingSections}
+            ..remove(SessionMonitorSection.overview),
+          sectionErrors: {
+            ...latest.sectionErrors,
+            SessionMonitorSection.overview: _friendlyError(error),
+          },
+        ),
+      );
+    }
+  }
+
+  /// Clears the active world for [key] and refreshes its world status card.
+  Future<void> clearWorld(SessionMonitorKey key) async {
+    try {
+      final client = await ref.read(supervisorProvider.notifier).ensureClient();
+      await client.worldClear(
+        workspaceId: key.workspaceId,
+        sessionId: key.sessionId,
+      );
+      if (state.selected != key) return;
+      await loadSection(key, SessionMonitorSection.overview);
+    } on Object catch (error) {
+      if (state.selected != key) return;
+      final latest = state.detail(key);
+      _setDetail(
+        key,
+        latest.copyWith(
+          sectionErrors: {
+            ...latest.sectionErrors,
+            SessionMonitorSection.overview: _friendlyError(error),
+          },
+        ),
+      );
+    }
+  }
 
   Future<_DetailUpdate> _loadUi(
     ConsoleSupervisorClient client,
@@ -885,6 +1029,8 @@ final class _SessionSummary {
     required this.errorCount,
     required this.networkFailureCount,
     required this.networkInFlightCount,
+    required this.worldName,
+    required this.worldHitCount,
     required this.message,
   });
 
@@ -898,6 +1044,8 @@ final class _SessionSummary {
   final int errorCount;
   final int networkFailureCount;
   final int networkInFlightCount;
+  final String? worldName;
+  final int worldHitCount;
   final SessionMonitorMessage? message;
 }
 
@@ -949,6 +1097,8 @@ final class _WorkspaceTargetRead {
 final class _DetailUpdate {
   const _DetailUpdate({
     this.identity,
+    this.world,
+    this.extensions,
     this.ui,
     this.logs,
     this.network,
@@ -957,6 +1107,8 @@ final class _DetailUpdate {
   });
 
   final Map<String, Object?>? identity;
+  final Map<String, Object?>? world;
+  final Map<String, Object?>? extensions;
   final Map<String, Object?>? ui;
   final Map<String, Object?>? logs;
   final Map<String, Object?>? network;
@@ -966,6 +1118,9 @@ final class _DetailUpdate {
   bool changes(SessionMonitorDetail detail) =>
       (identity != null &&
           !_detailEquality.equals(identity, detail.identity)) ||
+      (world != null && !_detailEquality.equals(world, detail.world)) ||
+      (extensions != null &&
+          !_detailEquality.equals(extensions, detail.extensions)) ||
       (ui != null && !_detailEquality.equals(ui, detail.ui)) ||
       (logs != null && !_detailEquality.equals(logs, detail.logs)) ||
       (network != null && !_detailEquality.equals(network, detail.network)) ||
@@ -975,6 +1130,8 @@ final class _DetailUpdate {
 
   SessionMonitorDetail apply(SessionMonitorDetail detail) => detail.copyWith(
     identity: identity ?? detail.identity,
+    world: world ?? detail.world,
+    extensions: extensions ?? detail.extensions,
     ui: ui ?? detail.ui,
     logs: logs ?? detail.logs,
     network: network ?? detail.network,
@@ -1175,6 +1332,8 @@ SessionMonitorDetail _summaryDetail(SessionMonitorDetail detail) {
   }
   return SessionMonitorDetail(
     identity: detail.identity,
+    world: detail.world,
+    extensions: detail.extensions,
     activity: detail.activity,
     activityDropped: detail.activityDropped,
     updatedAt: detail.updatedAt,
@@ -1194,6 +1353,8 @@ bool _sessionMatchesSummary(
     session.errorCount == summary.errorCount &&
     session.networkFailureCount == summary.networkFailureCount &&
     session.networkInFlightCount == summary.networkInFlightCount &&
+    session.worldName == summary.worldName &&
+    session.worldHitCount == summary.worldHitCount &&
     _sameMessage(session.message, summary.message);
 
 bool _sameSessions(List<MonitoredSession> left, List<MonitoredSession> right) {
@@ -1225,6 +1386,8 @@ bool _sameSession(MonitoredSession left, MonitoredSession right) =>
     left.errorCount == right.errorCount &&
     left.networkFailureCount == right.networkFailureCount &&
     left.networkInFlightCount == right.networkInFlightCount &&
+    left.worldName == right.worldName &&
+    left.worldHitCount == right.worldHitCount &&
     _sameMessage(left.message, right.message);
 
 bool _sameMessage(SessionMonitorMessage? left, SessionMonitorMessage? right) =>
@@ -1263,6 +1426,24 @@ String _operationFailure(Map<String, Object?> result) {
 String _friendlyError(Object error) {
   final text = '$error';
   return text.startsWith('Bad state: ') ? text.substring(11) : text;
+}
+
+Map<String, Object?> _extractExtensionMetadata(Map<String, Object?> appState) {
+  const keys = <String>[
+    'extensions',
+    'stateNamespaces',
+    'actions',
+    'actionDescriptors',
+    'routes',
+    'worldTransports',
+    'widgetAdapters',
+    'idleContributors',
+    'commandInterceptors',
+  ];
+  return <String, Object?>{
+    for (final key in keys)
+      if (appState[key] != null) key: appState[key],
+  };
 }
 
 String? _string(Object? value) =>

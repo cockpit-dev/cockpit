@@ -2,6 +2,7 @@ import 'package:cockpit_console/i18n/strings.g.dart';
 import 'package:cockpit_console/src/providers/core_providers.dart';
 import 'package:cockpit_console/src/theme/console_colors.dart';
 import 'package:cockpit_console/src/theme/console_shapes.dart';
+import 'package:cockpit_console/src/ui/navigation/console_nav.dart';
 import 'package:cockpit_console/src/ui/widgets/empty_state.dart';
 import 'package:cockpit_console/src/ui/widgets/screen_scaffold.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
@@ -66,6 +67,10 @@ final class DashboardScreen extends ConsumerWidget {
                   daemonRunning: daemon.running,
                   daemonHealthy: daemon.healthy,
                   supervisorConnected: supervisor is SupervisorConnected,
+                  authorizationMode: daemon.authorizationMode,
+                  onConfigurePolicy: () => ref
+                      .read(navProvider.notifier)
+                      .go(ConsoleNavDestination.settings),
                   errorMessage: supervisor is SupervisorDisconnected
                       ? supervisor.message
                       : daemon.error,
@@ -101,28 +106,36 @@ final class _ConnectionBanner extends StatelessWidget {
     required this.daemonRunning,
     required this.daemonHealthy,
     required this.supervisorConnected,
+    required this.authorizationMode,
+    required this.onConfigurePolicy,
     this.errorMessage,
   });
 
   final bool daemonRunning;
   final bool daemonHealthy;
   final bool supervisorConnected;
+  final CockpitAuthorizationMode authorizationMode;
+  final VoidCallback onConfigurePolicy;
   final String? errorMessage;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = context.consoleColors;
     final connected = daemonRunning && daemonHealthy && supervisorConnected;
     final color = connected
-        ? context.consoleColors.success
+        ? colors.success
         : daemonRunning
-        ? context.consoleColors.warning
+        ? colors.warning
         : theme.colorScheme.error;
     final label = connected
         ? context.t.dashboard.systemOperational
         : daemonRunning
         ? context.t.dashboard.daemonApiDisconnected
         : context.t.dashboard.daemonOffline;
+    final isYolo = authorizationMode == CockpitAuthorizationMode.yolo;
+    final policyColor = isYolo ? colors.warningFg : colors.inkSecondary;
+    final policyBg = isYolo ? colors.warningSubtle : colors.surface2;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -163,6 +176,24 @@ final class _ConnectionBanner extends StatelessWidget {
                 ],
               ],
             ),
+          ),
+          const SizedBox(width: 8),
+          ActionChip(
+            key: const ValueKey('dashboard-policy-chip'),
+            avatar: Icon(
+              isYolo ? LucideIcons.shieldAlert : LucideIcons.shieldCheck,
+              size: 13,
+              color: policyColor,
+            ),
+            backgroundColor: policyBg,
+            side: BorderSide(color: theme.dividerColor),
+            label: Text(
+              isYolo
+                  ? context.t.settings.policyYolo
+                  : context.t.settings.policyRestricted,
+              style: theme.textTheme.labelSmall?.copyWith(color: policyColor),
+            ),
+            onPressed: onConfigurePolicy,
           ),
         ],
       ),
@@ -240,7 +271,9 @@ final class _StatsGrid extends StatelessWidget {
   }
 
   String _truncateVersion(String version) {
-    if (version.length > 20) return '${version.substring(0, 20)}…';
+    if (version.characters.length > 20) {
+      return '${version.characters.take(20)}…';
+    }
     return version;
   }
 

@@ -1,3 +1,5 @@
+import '../foundation/cockpit_enum.dart';
+
 enum CockpitSurfaceKind {
   flutterSemantic,
   nativeUi,
@@ -7,7 +9,8 @@ enum CockpitSurfaceKind {
   deviceShell,
   hostShell;
 
-  static CockpitSurfaceKind fromJson(Object? json) {
-    return values.byName(json! as String);
-  }
+  static CockpitSurfaceKind fromJson(
+    Object? json, {
+    String path = r'$.surfaceKind',
+  }) => cockpitEnumFromJson(json, values, path);
 }

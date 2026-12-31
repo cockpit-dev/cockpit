@@ -24,9 +24,43 @@ void main() {
   String read(String path) => File('$repositoryRoot/$path').readAsStringSync();
 
   test('all distributed skills are exact minimal mirrors', () {
+    final canonicalRoot = Directory('$repositoryRoot/${_skillRoots.first}');
+    expect(
+      canonicalRoot.existsSync(),
+      isTrue,
+      reason: 'Canonical skill root ${_skillRoots.first} must exist.',
+    );
     final canonicalFiles = _relativeFiles(repositoryRoot, _skillRoots.first);
+    expect(
+      canonicalFiles,
+      isNotEmpty,
+      reason: 'Canonical skill root must not be empty.',
+    );
+    expect(
+      canonicalFiles,
+      containsAll(<String>[
+        'SKILL.md',
+        'INSTALL.md',
+        'references/cockpit.test.v2.schema.json',
+        'references/cockpit.world.v1.schema.json',
+      ]),
+      reason: 'Canonical skill root is missing expected core files.',
+    );
 
     for (final root in _skillRoots) {
+      final mirrorDir = Directory('$repositoryRoot/$root');
+      expect(
+        mirrorDir.existsSync(),
+        isTrue,
+        reason: '$root must exist as a directory.',
+      );
+      expect(
+        mirrorDir
+            .listSync(recursive: true, followLinks: false)
+            .whereType<Link>(),
+        isEmpty,
+        reason: '$root must not contain symlinks.',
+      );
       expect(
         _relativeFiles(repositoryRoot, root),
         canonicalFiles,

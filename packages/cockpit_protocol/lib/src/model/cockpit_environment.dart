@@ -1,3 +1,5 @@
+import '../foundation/cockpit_json_read.dart';
+
 final class CockpitEnvironment {
   /// Creates a CockpitEnvironment.
   const CockpitEnvironment({
@@ -18,11 +20,17 @@ final class CockpitEnvironment {
   };
 
   /// Decodes a CockpitEnvironment from a JSON object.
-  factory CockpitEnvironment.fromJson(Map<String, Object?> json) {
+  factory CockpitEnvironment.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
     return CockpitEnvironment(
-      platform: json['platform']! as String,
-      flutterVersion: json['flutterVersion']! as String,
-      dartVersion: json['dartVersion']! as String,
+      platform: cockpitReadString(json['platform'], '$path.platform'),
+      flutterVersion: cockpitReadString(
+        json['flutterVersion'],
+        '$path.flutterVersion',
+      ),
+      dartVersion: cockpitReadString(json['dartVersion'], '$path.dartVersion'),
     );
   }
 

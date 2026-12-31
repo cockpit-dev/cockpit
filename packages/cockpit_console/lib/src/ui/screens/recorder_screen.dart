@@ -109,6 +109,9 @@ final class _RecorderScreenState extends ConsumerState<RecorderScreen> {
     final timeline = InteractionRecorderTimeline(steps: state.steps);
     final exportPane = InteractionRecorderExportPane(
       document: state.document,
+      worldDocument: state.worldDocument,
+      worldFileName: state.worldPath,
+      generatedAssertionCount: state.generatedAssertionCount,
       canExport: state.canExport,
       exporting: state.exporting,
       fileName: state.sessionId == null
@@ -131,6 +134,8 @@ final class _RecorderScreenState extends ConsumerState<RecorderScreen> {
           onPause: () => _recorder.pause(),
           onResume: () => _recorder.resume(),
           onStop: () => _recorder.stop(),
+          onCaptureWorldChanged: _recorder.setCaptureWorld,
+          onGenerateAssertionsChanged: _recorder.setGenerateAssertions,
         ),
         Divider(height: 1, color: Theme.of(context).dividerColor),
         Expanded(

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../foundation/cockpit_json_read.dart';
 import '../model/cockpit_artifact_ref.dart';
 
 final class CockpitRemoteArtifactPayload {
@@ -19,13 +20,21 @@ final class CockpitRemoteArtifactPayload {
   };
 
   /// Decodes a CockpitRemoteArtifactPayload from a JSON object.
-  factory CockpitRemoteArtifactPayload.fromJson(Map<String, Object?> json) {
-    final artifactJson = json['artifact'] as Map<Object?, Object?>;
+  factory CockpitRemoteArtifactPayload.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
+    final artifactJson = cockpitReadObject(json['artifact'], '$path.artifact');
+    final bytesBase64 = cockpitReadString(
+      json['bytesBase64'],
+      '$path.bytesBase64',
+    );
     return CockpitRemoteArtifactPayload(
       artifact: CockpitArtifactRef.fromJson(
-        Map<String, Object?>.from(artifactJson),
+        artifactJson,
+        path: '$path.artifact',
       ),
-      bytes: base64Decode(json['bytesBase64']! as String),
+      bytes: base64Decode(bytesBase64),
     );
   }
 

@@ -3,6 +3,7 @@ import 'package:collection/collection.dart';
 import '../control/cockpit_command_type.dart';
 import '../control/cockpit_locator.dart';
 import '../foundation/cockpit_foundation_value_reader.dart';
+import '../foundation/cockpit_json_read.dart';
 
 enum CockpitWidgetTreeProfile {
   minimal('minimal'),
@@ -235,10 +236,13 @@ final class CockpitWidgetProperty {
   };
 
   /// Decodes a Widget diagnostic property from a JSON object.
-  factory CockpitWidgetProperty.fromJson(Map<String, Object?> json) {
+  factory CockpitWidgetProperty.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
     return CockpitWidgetProperty(
-      name: json['name']! as String,
-      value: json['value']! as String,
+      name: cockpitReadString(json['name'], '$path.name'),
+      value: cockpitReadString(json['value'], '$path.value'),
     );
   }
 
@@ -378,29 +382,45 @@ final class CockpitWidgetNode {
     Map<String, Object?> json, {
     String path = r'$',
   }) {
-    final boundsJson = json['bounds'] as Map<Object?, Object?>?;
-    final rawActions = json['actions'] as List<Object?>? ?? const <Object?>[];
+    final boundsJson = cockpitReadOptionalObject(
+      json['bounds'],
+      '$path.bounds',
+    );
+    final rawActions = json['actions'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['actions'], '$path.actions');
+    final rawProps = json['props'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['props'], '$path.props');
     return CockpitWidgetNode(
-      node: json['node']! as int,
-      loc: json['loc'] as String?,
-      parent: json['parent'] as int?,
-      depth: json['depth']! as int,
-      type: json['type']! as String,
-      element: json['element'] as String?,
-      state: json['state'] as String?,
-      render: json['render'] as String?,
-      cockpitId: json['cockpitId'] as String?,
-      semanticId: json['semanticId'] as String?,
-      key: json['key'] as String?,
-      text: json['text'] as String?,
-      tip: json['tip'] as String?,
-      route: json['route'] as String?,
-      visible: json['visible'] as bool? ?? false,
-      offstage: json['offstage'] as bool? ?? false,
+      node: cockpitReadInt(json['node'], '$path.node'),
+      loc: cockpitReadOptionalString(json['loc'], '$path.loc'),
+      parent: cockpitReadOptionalInt(json['parent'], '$path.parent'),
+      depth: cockpitReadInt(json['depth'], '$path.depth'),
+      type: cockpitReadString(json['type'], '$path.type'),
+      element: cockpitReadOptionalString(json['element'], '$path.element'),
+      state: cockpitReadOptionalString(json['state'], '$path.state'),
+      render: cockpitReadOptionalString(json['render'], '$path.render'),
+      cockpitId: cockpitReadOptionalString(
+        json['cockpitId'],
+        '$path.cockpitId',
+      ),
+      semanticId: cockpitReadOptionalString(
+        json['semanticId'],
+        '$path.semanticId',
+      ),
+      key: cockpitReadOptionalString(json['key'], '$path.key'),
+      text: cockpitReadOptionalString(json['text'], '$path.text'),
+      tip: cockpitReadOptionalString(json['tip'], '$path.tip'),
+      route: cockpitReadOptionalString(json['route'], '$path.route'),
+      visible:
+          cockpitReadOptionalBool(json['visible'], '$path.visible') ?? false,
+      offstage:
+          cockpitReadOptionalBool(json['offstage'], '$path.offstage') ?? false,
       bounds: boundsJson == null
           ? null
-          : CockpitWidgetBounds.fromJson(Map<String, Object?>.from(boundsJson)),
-      scroll: json['scroll'] as int?,
+          : CockpitWidgetBounds.fromJson(boundsJson),
+      scroll: cockpitReadOptionalInt(json['scroll'], '$path.scroll'),
       actions: <CockpitCommandType>[
         for (var index = 0; index < rawActions.length; index += 1)
           CockpitCommandType.fromJson(
@@ -408,14 +428,13 @@ final class CockpitWidgetNode {
             path: '$path.actions[$index]',
           ),
       ],
-      props: (json['props'] as List<Object?>? ?? const <Object?>[])
-          .cast<Map<Object?, Object?>>()
-          .map(
-            (property) => CockpitWidgetProperty.fromJson(
-              Map<String, Object?>.from(property),
-            ),
-          )
-          .toList(growable: false),
+      props: <CockpitWidgetProperty>[
+        for (var index = 0; index < rawProps.length; index += 1)
+          CockpitWidgetProperty.fromJson(
+            cockpitReadObject(rawProps[index], '$path.props[$index]'),
+            path: '$path.props[$index]',
+          ),
+      ],
     );
   }
 
@@ -528,22 +547,26 @@ final class CockpitWidgetTree {
     Map<String, Object?> json, {
     String path = r'$',
   }) {
-    final underJson = json['under'] as Map<Object?, Object?>?;
-    final rawNodes = json['nodes'] as List<Object?>? ?? const <Object?>[];
+    final underJson = cockpitReadOptionalObject(json['under'], '$path.under');
+    final rawNodes = json['nodes'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['nodes'], '$path.nodes');
     return CockpitWidgetTree(
       profile: CockpitWidgetTreeProfile.fromJson(json['profile']),
-      total: json['total']! as int,
-      visible: json['visible']! as int,
-      truncated: json['truncated'] as bool? ?? false,
+      total: cockpitReadInt(json['total'], '$path.total'),
+      visible: cockpitReadInt(json['visible'], '$path.visible'),
+      truncated:
+          cockpitReadOptionalBool(json['truncated'], '$path.truncated') ??
+          false,
       under: underJson == null
           ? null
-          : CockpitLocator.fromJson(Map<String, Object?>.from(underJson)),
-      depth: json['depth'] as int?,
-      emitted: json['emitted'] as int?,
+          : CockpitLocator.fromJson(underJson, path: '$path.under'),
+      depth: cockpitReadOptionalInt(json['depth'], '$path.depth'),
+      emitted: cockpitReadOptionalInt(json['emitted'], '$path.emitted'),
       nodes: <CockpitWidgetNode>[
         for (var index = 0; index < rawNodes.length; index += 1)
           CockpitWidgetNode.fromJson(
-            Map<String, Object?>.from(rawNodes[index] as Map<Object?, Object?>),
+            cockpitReadObject(rawNodes[index], '$path.nodes[$index]'),
             path: '$path.nodes[$index]',
           ),
       ],

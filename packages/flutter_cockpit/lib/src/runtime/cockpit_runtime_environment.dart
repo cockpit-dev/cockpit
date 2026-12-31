@@ -1,8 +1,8 @@
 // ignore_for_file: deprecated_member_use
 
-import 'dart:io';
-
 import '../model/cockpit_environment.dart';
+import 'cockpit_runtime_environment_version_web.dart'
+    if (dart.library.io) 'cockpit_runtime_environment_version_io.dart';
 
 const String _flutterCockpitFlutterVersionFromEnvironment =
     String.fromEnvironment('FLUTTER_COCKPIT_FLUTTER_VERSION');
@@ -30,13 +30,7 @@ CockpitEnvironment? resolveCockpitRuntimeEnvironment({
   );
 }
 
-String? _readRuntimeVersion() {
-  try {
-    return Platform.version;
-  } on UnsupportedError {
-    return null;
-  }
-}
+String? _readRuntimeVersion() => readCockpitRuntimeVersion();
 
 String? _readRuntimeVersionFrom(String? Function()? reader) {
   final effectiveReader = reader ?? _readRuntimeVersion;

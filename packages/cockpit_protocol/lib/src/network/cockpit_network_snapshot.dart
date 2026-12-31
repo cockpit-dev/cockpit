@@ -1,5 +1,6 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_json_read.dart';
 import 'cockpit_network_entry.dart';
 import 'cockpit_network_endpoint_summary.dart';
 import '../world/cockpit_world_state.dart';
@@ -54,36 +55,66 @@ final class CockpitNetworkSnapshot {
   };
 
   /// Decodes a CockpitNetworkSnapshot from a JSON object.
-  factory CockpitNetworkSnapshot.fromJson(Map<String, Object?> json) {
-    final queryJson = json['query'] as Map<Object?, Object?>?;
-    final worldJson = json['world'] as Map<Object?, Object?>?;
+  factory CockpitNetworkSnapshot.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
+    final queryJson = cockpitReadOptionalObject(json['query'], '$path.query');
+    final worldJson = cockpitReadOptionalObject(json['world'], '$path.world');
+    final rawEntries = json['entries'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['entries'], '$path.entries');
+    final rawSummaries = json['endpointSummaries'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['endpointSummaries'], '$path.endpointSummaries');
     return CockpitNetworkSnapshot(
-      totalEntryCount: json['totalEntryCount'] as int? ?? 0,
-      failureCount: json['failureCount'] as int? ?? 0,
-      entries: (json['entries'] as List<Object?>? ?? const <Object?>[])
-          .map(
-            (entry) => CockpitNetworkEntry.fromJson(
-              Map<String, Object?>.from(entry! as Map<Object?, Object?>),
+      totalEntryCount:
+          cockpitReadOptionalInt(
+            json['totalEntryCount'],
+            '$path.totalEntryCount',
+          ) ??
+          0,
+      failureCount:
+          cockpitReadOptionalInt(json['failureCount'], '$path.failureCount') ??
+          0,
+      entries: <CockpitNetworkEntry>[
+        for (var index = 0; index < rawEntries.length; index += 1)
+          CockpitNetworkEntry.fromJson(
+            cockpitReadObject(rawEntries[index], '$path.entries[$index]'),
+            path: '$path.entries[$index]',
+          ),
+      ],
+      endpointSummaries: <CockpitNetworkEndpointSummary>[
+        for (var index = 0; index < rawSummaries.length; index += 1)
+          CockpitNetworkEndpointSummary.fromJson(
+            cockpitReadObject(
+              rawSummaries[index],
+              '$path.endpointSummaries[$index]',
             ),
-          )
-          .toList(growable: false),
-      endpointSummaries:
-          (json['endpointSummaries'] as List<Object?>? ?? const <Object?>[])
-              .map(
-                (summary) => CockpitNetworkEndpointSummary.fromJson(
-                  Map<String, Object?>.from(summary! as Map<Object?, Object?>),
-                ),
-              )
-              .toList(growable: false),
-      capturedEntryCount: json['capturedEntryCount'] as int? ?? 0,
-      inFlightCount: json['inFlightCount'] as int? ?? 0,
+            path: '$path.endpointSummaries[$index]',
+          ),
+      ],
+      capturedEntryCount:
+          cockpitReadOptionalInt(
+            json['capturedEntryCount'],
+            '$path.capturedEntryCount',
+          ) ??
+          0,
+      inFlightCount:
+          cockpitReadOptionalInt(
+            json['inFlightCount'],
+            '$path.inFlightCount',
+          ) ??
+          0,
       query: queryJson == null
           ? const CockpitNetworkQuery()
-          : CockpitNetworkQuery.fromJson(Map<String, Object?>.from(queryJson)),
-      truncated: json['truncated'] as bool? ?? false,
+          : CockpitNetworkQuery.fromJson(queryJson),
+      truncated:
+          cockpitReadOptionalBool(json['truncated'], '$path.truncated') ??
+          false,
       world: worldJson == null
           ? null
-          : CockpitWorldState.fromJson(Map<String, Object?>.from(worldJson)),
+          : CockpitWorldState.fromJson(worldJson, path: '$path.world'),
     );
   }
 

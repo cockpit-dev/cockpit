@@ -1,5 +1,6 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_json_read.dart';
 import '../recording/cockpit_recording_capabilities.dart';
 import '../recording/cockpit_recording_session.dart';
 import '../model/cockpit_environment.dart';
@@ -88,76 +89,89 @@ final class CockpitRemoteSessionStatus {
     Map<String, Object?> json, {
     String path = r'$',
   }) {
-    final capabilitiesJson = json['capabilities'] as Map<Object?, Object?>;
-    final recordingCapabilitiesJson =
-        json['recordingCapabilities'] as Map<Object?, Object?>;
-    final snapshotJson = json['snapshot'] as Map<Object?, Object?>;
-    final environmentJson = json['environment'];
-    final activeRecordingJson = json['activeRecording'];
-    final activePerformanceJson = json['activePerformance'];
-    final worldJson = json['world'];
-    final rawTransports = json['worldTransports'];
-    final phase = json['phase'];
+    final capabilitiesJson = cockpitReadObject(
+      json['capabilities'],
+      '$path.capabilities',
+    );
+    final recordingCapabilitiesJson = cockpitReadObject(
+      json['recordingCapabilities'],
+      '$path.recordingCapabilities',
+    );
+    final snapshotJson = cockpitReadObject(json['snapshot'], '$path.snapshot');
+    final environmentJson = cockpitReadOptionalObject(
+      json['environment'],
+      '$path.environment',
+    );
+    final activeRecordingJson = cockpitReadOptionalObject(
+      json['activeRecording'],
+      '$path.activeRecording',
+    );
+    final activePerformanceJson = cockpitReadOptionalObject(
+      json['activePerformance'],
+      '$path.activePerformance',
+    );
+    final worldJson = cockpitReadOptionalObject(json['world'], '$path.world');
+    final phase = cockpitReadOptionalString(json['phase'], '$path.phase');
     if (phase != null && phase != 'bootstrapping' && phase != 'ready') {
       throw FormatException(
         'Unsupported session phase "$phase" at $path.phase.',
       );
     }
-    final worldTransports = rawTransports == null
+    final worldTransports = json['worldTransports'] == null
         ? const <String>{}
-        : (rawTransports as List<Object?>)
-              .map((item) => item! as String)
-              .toSet();
-    final buildMode = json['build'];
+        : cockpitReadStringList(
+            json['worldTransports'],
+            '$path.worldTransports',
+          ).toSet();
+    final buildMode = cockpitReadOptionalString(json['build'], '$path.build');
 
     return CockpitRemoteSessionStatus(
-      sessionId: json['sessionId']! as String,
-      platform: json['platform']! as String,
-      transportType: json['transportType']! as String,
-      currentRouteName: json['currentRouteName'] as String?,
+      sessionId: cockpitReadString(json['sessionId'], '$path.sessionId'),
+      platform: cockpitReadString(json['platform'], '$path.platform'),
+      transportType: cockpitReadString(
+        json['transportType'],
+        '$path.transportType',
+      ),
+      currentRouteName: cockpitReadOptionalString(
+        json['currentRouteName'],
+        '$path.currentRouteName',
+      ),
       capabilities: CockpitCapabilities.fromJson(
-        Map<String, Object?>.from(capabilitiesJson),
+        capabilitiesJson,
         path: '$path.capabilities',
       ),
       recordingCapabilities: CockpitRecordingCapabilities.fromJson(
-        Map<String, Object?>.from(recordingCapabilitiesJson),
+        recordingCapabilitiesJson,
       ),
-      snapshot: CockpitSnapshot.fromJson(
-        Map<String, Object?>.from(snapshotJson),
-        path: '$path.snapshot',
-      ),
+      snapshot: CockpitSnapshot.fromJson(snapshotJson, path: '$path.snapshot'),
       environment: environmentJson == null
           ? null
           : CockpitEnvironment.fromJson(
-              Map<String, Object?>.from(
-                environmentJson as Map<Object?, Object?>,
-              ),
+              environmentJson,
+              path: '$path.environment',
             ),
-      processId: json['processId'] as int?,
+      processId: cockpitReadOptionalInt(json['processId'], '$path.processId'),
       activeRecording: activeRecordingJson == null
           ? null
           : CockpitRecordingSession.fromJson(
-              Map<String, Object?>.from(
-                activeRecordingJson as Map<Object?, Object?>,
-              ),
+              activeRecordingJson,
+              path: '$path.activeRecording',
             ),
       activePerformance: activePerformanceJson == null
           ? null
-          : CockpitPerformanceCaptureSession.fromJson(
-              Map<String, Object?>.from(
-                activePerformanceJson as Map<Object?, Object?>,
-              ),
-            ),
-      performanceCapture: json['performanceCapture'] as bool? ?? false,
+          : CockpitPerformanceCaptureSession.fromJson(activePerformanceJson),
+      performanceCapture:
+          cockpitReadOptionalBool(
+            json['performanceCapture'],
+            '$path.performanceCapture',
+          ) ??
+          false,
       world: worldJson == null
           ? null
-          : CockpitWorldState.fromJson(
-              Map<String, Object?>.from(worldJson as Map<Object?, Object?>),
-              path: '$path.world',
-            ),
+          : CockpitWorldState.fromJson(worldJson, path: '$path.world'),
       worldTransports: Set<String>.unmodifiable(worldTransports),
-      phase: phase as String? ?? 'ready',
-      buildMode: buildMode as String?,
+      phase: phase ?? 'ready',
+      buildMode: buildMode,
     );
   }
 

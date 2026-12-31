@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../foundation/cockpit_json_read.dart';
 import 'cockpit_remote_session_endpoint.dart';
 
 final class CockpitRemoteBridgeRequest {
@@ -79,16 +80,14 @@ final class CockpitRemoteBridgeRequest {
       );
     }
     if (bytesBase64 != null) {
-      base64Decode(bytesBase64 as String);
+      _validateBase64Field('request', bytesBase64 as String);
     }
     return CockpitRemoteBridgeRequest(
       requestId: requestId,
       method: method,
       path: path,
       contentType: contentType as String?,
-      jsonBody: jsonBody == null
-          ? null
-          : Map<String, Object?>.from(jsonBody as Map<Object?, Object?>),
+      jsonBody: cockpitReadOptionalObject(jsonBody, r'$.jsonBody'),
       bytesBase64: bytesBase64 as String?,
     );
   }
@@ -164,13 +163,14 @@ final class CockpitRemoteBridgeResponse {
         'Bridge response must not contain both "jsonBody" and "bytesBase64".',
       );
     }
+    if (bytesBase64 != null) {
+      _validateBase64Field('response', bytesBase64 as String);
+    }
     return CockpitRemoteBridgeResponse(
       requestId: requestId,
       statusCode: statusCode,
       contentType: contentType as String? ?? 'application/json',
-      jsonBody: jsonBody == null
-          ? null
-          : Map<String, Object?>.from(jsonBody as Map<Object?, Object?>),
+      jsonBody: cockpitReadOptionalObject(jsonBody, r'$.jsonBody'),
       bytesBase64: bytesBase64 as String?,
     );
   }
@@ -188,6 +188,16 @@ final class CockpitRemoteBridgeResponse {
       bytesBase64: response.binaryBody == null
           ? null
           : base64Encode(response.binaryBody!),
+    );
+  }
+}
+
+void _validateBase64Field(String kind, String value) {
+  try {
+    base64Decode(value);
+  } on FormatException catch (error) {
+    throw FormatException(
+      'Bridge $kind field "bytesBase64" must be valid base64: ${error.message}',
     );
   }
 }

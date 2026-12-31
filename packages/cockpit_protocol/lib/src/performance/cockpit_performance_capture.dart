@@ -93,7 +93,7 @@ final class CockpitPerformanceCaptureSession {
     }
     return CockpitPerformanceCaptureSession(
       request: CockpitPerformanceCaptureRequest.fromJson(json['request']),
-      startedAt: started,
+      startedAt: started.toUtc(),
       buildMode: build,
     );
   }

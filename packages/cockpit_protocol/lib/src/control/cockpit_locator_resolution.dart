@@ -1,5 +1,6 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_json_read.dart';
 import 'cockpit_locator.dart';
 
 final class CockpitLocatorResolution {
@@ -26,19 +27,23 @@ final class CockpitLocatorResolution {
     Map<String, Object?> json, {
     String path = r'$',
   }) {
-    final matchedSignalsJson = json['matchedSignals'] as Map<Object?, Object?>?;
+    final matchedSignalsJson = cockpitReadOptionalObject(
+      json['matchedSignals'],
+      '$path.matchedSignals',
+    );
     return CockpitLocatorResolution(
       matchedKind: CockpitLocatorKind.fromJson(
         json['matchedKind'],
         path: '$path.matchedKind',
       ),
-      matchedValue: json['matchedValue']! as String,
+      matchedValue: cockpitReadString(
+        json['matchedValue'],
+        '$path.matchedValue',
+      ),
       matchedSignals: matchedSignalsJson == null
           ? const <String, String>{}
-          : Map<String, String>.from(
-              matchedSignalsJson.map(
-                (key, value) => MapEntry('$key', '$value'),
-              ),
+          : Map<String, String>.unmodifiable(
+              matchedSignalsJson.map((key, value) => MapEntry(key, '$value')),
             ),
     );
   }

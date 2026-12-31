@@ -1,5 +1,6 @@
 import 'package:cockpit_console/i18n/strings.g.dart';
 import 'package:cockpit_console/src/providers/session_monitor_models.dart';
+import 'package:cockpit_console/src/providers/session_monitor_provider.dart';
 import 'package:cockpit_console/src/theme/console_colors.dart';
 import 'package:cockpit_console/src/theme/console_shapes.dart';
 import 'package:cockpit_console/src/theme/console_theme.dart';
@@ -9,9 +10,10 @@ import 'package:cockpit_console/src/ui/widgets/session_monitor_localization.dart
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-final class SessionOverviewView extends StatelessWidget {
+final class SessionOverviewView extends ConsumerWidget {
   const SessionOverviewView({
     required this.session,
     required this.detail,
@@ -22,12 +24,14 @@ final class SessionOverviewView extends StatelessWidget {
   final SessionMonitorDetail detail;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final strings = context.t.sessions;
     final overview = strings.overview;
     final identity = detail.identity;
     final status = mapValue(identity?['status']);
     final runtime = mapValue(identity?['runtime']);
+    final world = detail.world;
+    final extensions = detail.extensions;
     return _SectionScroll(
       children: [
         if (session.message case final message?)
@@ -162,7 +166,252 @@ final class SessionOverviewView extends StatelessWidget {
             ),
           ),
         ),
+        _WorldStatusCard(
+          world: world,
+          onClear: world?['active'] == true
+              ? () => ref
+                    .read(sessionMonitorProvider.notifier)
+                    .clearWorld(session.key)
+              : null,
+        ),
+        _ExtensionsSummaryCard(
+          extensions: extensions,
+          onInspect: () => ref
+              .read(sessionMonitorProvider.notifier)
+              .loadExtensions(session.key),
+        ),
       ],
+    );
+  }
+}
+
+final class _WorldStatusCard extends StatelessWidget {
+  const _WorldStatusCard({required this.world, this.onClear});
+
+  final Map<String, Object?>? world;
+  final VoidCallback? onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.consoleColors;
+    final strings = context.t.sessions.world;
+    final active = world?['active'] == true;
+    final rules = objectList(world?['rules']);
+    final transports = stringList(world?['transports']);
+    final unmatchedCount = world?['unmatchedCount'] is int
+        ? world!['unmatchedCount']! as int
+        : 0;
+    final unappliedFields = stringList(world?['unappliedEnvironmentFields']);
+
+    return SessionSectionCard(
+      key: const ValueKey('session-world-card'),
+      title: strings.title,
+      subtitle: active
+          ? strings.activeSubtitle(
+              name: stringValue(world?['world']) ?? context.t.common.unknown,
+            )
+          : strings.inactiveSubtitle,
+      trailing: onClear == null
+          ? null
+          : TextButton.icon(
+              key: const ValueKey('session-world-clear'),
+              onPressed: onClear,
+              icon: const Icon(LucideIcons.x, size: 13),
+              label: Text(strings.clear),
+            ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        child: world == null || !active
+            ? Text(
+                strings.empty,
+                style: Theme.of(
+                  context,
+                ).textTheme.bodySmall?.copyWith(color: colors.inkSecondary),
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SessionInfoRow(
+                    label: strings.name,
+                    value: stringValue(world!['world']),
+                    monospace: true,
+                  ),
+                  SessionInfoRow(
+                    label: strings.policy,
+                    value: stringValue(world!['unmatchedPolicy']),
+                  ),
+                  if (stringValue(world!['declaredWorld']) case final declared?)
+                    SessionInfoRow(
+                      label: strings.declared,
+                      value: declared,
+                      monospace: true,
+                    ),
+                  SessionInfoRow(
+                    label: strings.unmatchedCount,
+                    value: '$unmatchedCount',
+                  ),
+                  if (transports.isNotEmpty)
+                    SessionInfoRow(
+                      label: strings.transports,
+                      value: transports.join(', '),
+                      monospace: true,
+                    ),
+                  if (unappliedFields.isNotEmpty)
+                    SessionInfoRow(
+                      label: strings.unappliedEnv,
+                      value: unappliedFields.join(', '),
+                      monospace: true,
+                    ),
+                  if (rules.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      strings.rulesTitle(count: rules.length),
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final rule in rules)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: ConsoleShapes.decoration(
+                              color: colors.surface2,
+                              radius: ConsoleShapes.smallRadius,
+                            ),
+                            child: Text(
+                              '${rule['transport']}:${rule['id']} · '
+                              '${rule['hits'] ?? 0}'
+                              '${rule['times'] != null ? '/${rule['times']}' : ''}',
+                              style: consoleMono(
+                                size: 11,
+                                color: colors.inkPrimary,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+      ),
+    );
+  }
+}
+
+final class _ExtensionsSummaryCard extends StatelessWidget {
+  const _ExtensionsSummaryCard({
+    required this.extensions,
+    required this.onInspect,
+  });
+
+  final Map<String, Object?>? extensions;
+  final VoidCallback onInspect;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.consoleColors;
+    final strings = context.t.sessions.extensions;
+    final extList = objectList(extensions?['extensions']);
+    final namespaces = objectList(extensions?['stateNamespaces']);
+    final actionDescriptors = objectList(extensions?['actionDescriptors']);
+    final actionNames = stringList(extensions?['actions']);
+    final routes = objectList(extensions?['routes']);
+    final transports = stringList(extensions?['worldTransports']);
+
+    final hasDetails =
+        extList.isNotEmpty ||
+        namespaces.isNotEmpty ||
+        actionDescriptors.isNotEmpty ||
+        actionNames.isNotEmpty ||
+        routes.isNotEmpty ||
+        transports.isNotEmpty;
+
+    return SessionSectionCard(
+      key: const ValueKey('session-extensions-card'),
+      title: strings.title,
+      subtitle: hasDetails
+          ? strings.summary(
+              extensions: extList.length,
+              actions: actionDescriptors.isNotEmpty
+                  ? actionDescriptors.length
+                  : actionNames.length,
+              routes: routes.length,
+            )
+          : strings.notLoaded,
+      trailing: TextButton.icon(
+        key: const ValueKey('session-extensions-inspect'),
+        onPressed: onInspect,
+        icon: const Icon(LucideIcons.refreshCw, size: 13),
+        label: Text(strings.inspect),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        child: !hasDetails
+            ? Text(
+                strings.empty,
+                style: Theme.of(
+                  context,
+                ).textTheme.bodySmall?.copyWith(color: colors.inkSecondary),
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (extList.isNotEmpty)
+                    SessionInfoRow(
+                      label: strings.registered,
+                      value: extList
+                          .map((ext) => stringValue(ext['id']))
+                          .whereType<String>()
+                          .join(', '),
+                      monospace: true,
+                    ),
+                  if (transports.isNotEmpty)
+                    SessionInfoRow(
+                      label: strings.worldTransports,
+                      value: transports.join(', '),
+                      monospace: true,
+                    ),
+                  if (namespaces.isNotEmpty)
+                    SessionInfoRow(
+                      label: strings.stateNamespaces,
+                      value: namespaces
+                          .map((item) => stringValue(item['namespace']))
+                          .whereType<String>()
+                          .join(', '),
+                      monospace: true,
+                    ),
+                  if (actionDescriptors.isNotEmpty || actionNames.isNotEmpty)
+                    SessionInfoRow(
+                      label: strings.actions,
+                      value: actionDescriptors.isNotEmpty
+                          ? actionDescriptors
+                                .map((item) => stringValue(item['name']))
+                                .whereType<String>()
+                                .join(', ')
+                          : actionNames.join(', '),
+                      monospace: true,
+                    ),
+                  if (routes.isNotEmpty)
+                    SessionInfoRow(
+                      label: strings.routes,
+                      value: routes
+                          .map(
+                            (route) =>
+                                stringValue(route['name']) ??
+                                stringValue(route['path']),
+                          )
+                          .whereType<String>()
+                          .join(', '),
+                      monospace: true,
+                    ),
+                ],
+              ),
+      ),
     );
   }
 }

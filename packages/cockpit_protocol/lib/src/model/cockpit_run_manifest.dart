@@ -1,5 +1,6 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_json_read.dart';
 import 'cockpit_artifact_ref.dart';
 import 'cockpit_task_status.dart';
 import '../runtime/cockpit_plane_kind.dart';
@@ -122,64 +123,160 @@ final class CockpitRunManifest {
   };
 
   /// Decodes a CockpitRunManifest from a JSON object.
-  factory CockpitRunManifest.fromJson(Map<String, Object?> json) {
-    final artifactRefs =
-        (json['artifactRefs'] as List<Object?>? ?? const <Object?>[])
-            .cast<Map<Object?, Object?>>()
-            .map(
-              (item) =>
-                  CockpitArtifactRef.fromJson(Map<String, Object?>.from(item)),
-            )
-            .toList();
+  factory CockpitRunManifest.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
+    final rawArtifacts = json['artifactRefs'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['artifactRefs'], '$path.artifactRefs');
+    final rawPlanes = json['planesUsed'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['planesUsed'], '$path.planesUsed');
+    final rawSurfaces = json['surfaceKindsUsed'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['surfaceKindsUsed'], '$path.surfaceKindsUsed');
 
     return CockpitRunManifest(
-      sessionId: json['sessionId']! as String,
-      taskId: json['taskId']! as String,
-      platform: json['platform']! as String,
-      status: CockpitTaskStatus.fromJson(json['status']),
-      startedAt: DateTime.parse(json['startedAt']! as String).toUtc(),
-      finishedAt: json['finishedAt'] == null
-          ? null
-          : DateTime.parse(json['finishedAt']! as String).toUtc(),
-      artifactRefs: artifactRefs,
-      failureSummary: json['failureSummary'] as String?,
+      sessionId: cockpitReadString(json['sessionId'], '$path.sessionId'),
+      taskId: cockpitReadString(json['taskId'], '$path.taskId'),
+      platform: cockpitReadString(json['platform'], '$path.platform'),
+      status: CockpitTaskStatus.fromJson(json['status'], path: '$path.status'),
+      startedAt: cockpitReadUtcDateTime(json['startedAt'], '$path.startedAt'),
+      finishedAt: cockpitReadOptionalUtcDateTime(
+        json['finishedAt'],
+        '$path.finishedAt',
+      ),
+      artifactRefs: <CockpitArtifactRef>[
+        for (var index = 0; index < rawArtifacts.length; index += 1)
+          CockpitArtifactRef.fromJson(
+            cockpitReadObject(
+              rawArtifacts[index],
+              '$path.artifactRefs[$index]',
+            ),
+            path: '$path.artifactRefs[$index]',
+          ),
+      ],
+      failureSummary: cockpitReadOptionalString(
+        json['failureSummary'],
+        '$path.failureSummary',
+      ),
       targetKind: json['targetKind'] == null
           ? null
-          : CockpitTargetKind.fromJson(json['targetKind']),
+          : CockpitTargetKind.fromJson(
+              json['targetKind'],
+              path: '$path.targetKind',
+            ),
       primaryExecutionPlane: json['primaryExecutionPlane'] == null
           ? null
-          : CockpitPlaneKind.fromJson(json['primaryExecutionPlane']),
-      planesUsed: (json['planesUsed'] as List<Object?>? ?? const <Object?>[])
-          .map(CockpitPlaneKind.fromJson)
-          .toList(growable: false),
-      surfaceKindsUsed:
-          (json['surfaceKindsUsed'] as List<Object?>? ?? const <Object?>[])
-              .map(CockpitSurfaceKind.fromJson)
-              .toList(growable: false),
-      fallbackCount: json['fallbackCount'] as int? ?? 0,
-      capabilitiesUsed:
-          (json['capabilitiesUsed'] as List<Object?>? ?? const <Object?>[])
-              .cast<String>(),
-      commandCount: json['commandCount'] as int? ?? 0,
-      screenshotCount: json['screenshotCount'] as int? ?? 0,
-      failureCount: json['failureCount'] as int? ?? 0,
-      nativeScreenshotCount: json['nativeScreenshotCount'] as int? ?? 0,
-      flutterScreenshotCount: json['flutterScreenshotCount'] as int? ?? 0,
-      deliveryArtifactsReady: json['deliveryArtifactsReady'] as bool? ?? false,
-      deliveryArtifactFailureCodes:
-          (json['deliveryArtifactFailureCodes'] as List<Object?>? ??
-                  const <Object?>[])
-              .cast<String>(),
-      recordingCount: json['recordingCount'] as int? ?? 0,
-      nativeRecordingCount: json['nativeRecordingCount'] as int? ?? 0,
-      deliveryVideoReady: json['deliveryVideoReady'] as bool? ?? false,
-      deliveryVideoFailureCodes:
-          (json['deliveryVideoFailureCodes'] as List<Object?>? ??
-                  const <Object?>[])
-              .cast<String>(),
-      runtimeEventCount: json['runtimeEventCount'] as int? ?? 0,
-      runtimeErrorCount: json['runtimeErrorCount'] as int? ?? 0,
-      runtimeWarningCount: json['runtimeWarningCount'] as int? ?? 0,
+          : CockpitPlaneKind.fromJson(
+              json['primaryExecutionPlane'],
+              path: '$path.primaryExecutionPlane',
+            ),
+      planesUsed: <CockpitPlaneKind>[
+        for (var index = 0; index < rawPlanes.length; index += 1)
+          CockpitPlaneKind.fromJson(
+            rawPlanes[index],
+            path: '$path.planesUsed[$index]',
+          ),
+      ],
+      surfaceKindsUsed: <CockpitSurfaceKind>[
+        for (var index = 0; index < rawSurfaces.length; index += 1)
+          CockpitSurfaceKind.fromJson(
+            rawSurfaces[index],
+            path: '$path.surfaceKindsUsed[$index]',
+          ),
+      ],
+      fallbackCount:
+          cockpitReadOptionalInt(
+            json['fallbackCount'],
+            '$path.fallbackCount',
+          ) ??
+          0,
+      capabilitiesUsed: json['capabilitiesUsed'] == null
+          ? const <String>[]
+          : cockpitReadStringList(
+              json['capabilitiesUsed'],
+              '$path.capabilitiesUsed',
+            ),
+      commandCount:
+          cockpitReadOptionalInt(json['commandCount'], '$path.commandCount') ??
+          0,
+      screenshotCount:
+          cockpitReadOptionalInt(
+            json['screenshotCount'],
+            '$path.screenshotCount',
+          ) ??
+          0,
+      failureCount:
+          cockpitReadOptionalInt(json['failureCount'], '$path.failureCount') ??
+          0,
+      nativeScreenshotCount:
+          cockpitReadOptionalInt(
+            json['nativeScreenshotCount'],
+            '$path.nativeScreenshotCount',
+          ) ??
+          0,
+      flutterScreenshotCount:
+          cockpitReadOptionalInt(
+            json['flutterScreenshotCount'],
+            '$path.flutterScreenshotCount',
+          ) ??
+          0,
+      deliveryArtifactsReady:
+          cockpitReadOptionalBool(
+            json['deliveryArtifactsReady'],
+            '$path.deliveryArtifactsReady',
+          ) ??
+          false,
+      deliveryArtifactFailureCodes: json['deliveryArtifactFailureCodes'] == null
+          ? const <String>[]
+          : cockpitReadStringList(
+              json['deliveryArtifactFailureCodes'],
+              '$path.deliveryArtifactFailureCodes',
+            ),
+      recordingCount:
+          cockpitReadOptionalInt(
+            json['recordingCount'],
+            '$path.recordingCount',
+          ) ??
+          0,
+      nativeRecordingCount:
+          cockpitReadOptionalInt(
+            json['nativeRecordingCount'],
+            '$path.nativeRecordingCount',
+          ) ??
+          0,
+      deliveryVideoReady:
+          cockpitReadOptionalBool(
+            json['deliveryVideoReady'],
+            '$path.deliveryVideoReady',
+          ) ??
+          false,
+      deliveryVideoFailureCodes: json['deliveryVideoFailureCodes'] == null
+          ? const <String>[]
+          : cockpitReadStringList(
+              json['deliveryVideoFailureCodes'],
+              '$path.deliveryVideoFailureCodes',
+            ),
+      runtimeEventCount:
+          cockpitReadOptionalInt(
+            json['runtimeEventCount'],
+            '$path.runtimeEventCount',
+          ) ??
+          0,
+      runtimeErrorCount:
+          cockpitReadOptionalInt(
+            json['runtimeErrorCount'],
+            '$path.runtimeErrorCount',
+          ) ??
+          0,
+      runtimeWarningCount:
+          cockpitReadOptionalInt(
+            json['runtimeWarningCount'],
+            '$path.runtimeWarningCount',
+          ) ??
+          0,
     );
   }
 

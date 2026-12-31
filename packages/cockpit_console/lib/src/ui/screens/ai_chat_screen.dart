@@ -91,7 +91,9 @@ final class AiChatScreen extends HookConsumerWidget {
       AcpConnected(:final agentInfo) =>
         '${agentInfo.name} ${agentInfo.version}',
       AcpError(:final message) =>
-        message.length > 60 ? '${message.substring(0, 60)}…' : message,
+        message.characters.length > 60
+            ? '${message.characters.take(60)}…'
+            : message,
     };
   }
 }
@@ -453,6 +455,7 @@ final class _OnboardingView extends HookConsumerWidget {
     final customExecutableController = useTextEditingController();
     final customArgsController = useTextEditingController();
     final connectionOptions = useState(const AcpConnectionOptions());
+    final autoAttachCockpitMcp = useState(true);
     final sessionCwd = useValueListenable(sessionCwdController);
     final customExecutable = useValueListenable(customExecutableController);
     final preferencesLoaded = useRef(false);
@@ -482,6 +485,7 @@ final class _OnboardingView extends HookConsumerWidget {
             }
             customExecutableController.text = prefs.customAgentExecutable ?? '';
             customArgsController.text = prefs.customAgentArgs.join('\n');
+            autoAttachCockpitMcp.value = prefs.autoAttachCockpitMcp;
           });
         },
         orElse: () {},
@@ -514,10 +518,12 @@ final class _OnboardingView extends HookConsumerWidget {
       final prefs = await ref.read(preferencesProvider.future);
       await prefs.setLastAgentId(selectedId);
       await prefs.setLastSessionCwd(cwd);
+      await prefs.setAutoAttachCockpitMcp(autoAttachCockpitMcp.value);
       if (selectedId == _customAgentId) {
         await prefs.setCustomAgentExecutable(executable);
         await prefs.setCustomAgentArgs(arguments);
       }
+      if (!context.mounted) return;
 
       await ref
           .read(acpAgentProvider.notifier)
@@ -528,7 +534,10 @@ final class _OnboardingView extends HookConsumerWidget {
               sessionCwd: cwd,
               additionalDirectories:
                   connectionOptions.value.additionalDirectories,
-              mcpServers: connectionOptions.value.mcpServers,
+              mcpServers: withCockpitMcpServer(
+                connectionOptions.value.mcpServers,
+                enabled: autoAttachCockpitMcp.value,
+              ),
             ),
           );
       if (context.mounted && ref.read(acpAgentProvider) is AcpConnected) {
@@ -586,10 +595,39 @@ final class _OnboardingView extends HookConsumerWidget {
                         final dir = await FilePicker.getDirectoryPath(
                           dialogTitle: context.t.ai.selectWorkingDirectory,
                         );
-                        if (dir != null) {
+                        if (dir != null && context.mounted) {
                           sessionCwdController.text = dir;
                         }
                       },
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      decoration: ConsoleShapes.decoration(
+                        color: Theme.of(
+                          context,
+                        ).colorScheme.surfaceContainerLowest,
+                        borderColor: Theme.of(context).dividerColor,
+                      ),
+                      child: SwitchListTile(
+                        key: const ValueKey('ai-auto-attach-cockpit-mcp'),
+                        dense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 2,
+                        ),
+                        title: Text(
+                          context.t.ai.attachCockpitMcpTitle,
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                        subtitle: Text(
+                          context.t.ai.attachCockpitMcpDescription,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        value: autoAttachCockpitMcp.value,
+                        onChanged: connecting
+                            ? null
+                            : (value) => autoAttachCockpitMcp.value = value,
+                      ),
                     ),
                     const SizedBox(height: 16),
                     AcpConnectionOptionsEditor(

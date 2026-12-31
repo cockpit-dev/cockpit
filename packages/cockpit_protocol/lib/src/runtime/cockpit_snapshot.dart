@@ -1,6 +1,7 @@
 import 'package:collection/collection.dart';
 
 import '../control/cockpit_command_type.dart';
+import '../foundation/cockpit_json_read.dart';
 import '../model/cockpit_artifact_ref.dart';
 import '../network/cockpit_network_snapshot.dart';
 import 'cockpit_accessibility_summary.dart';
@@ -55,10 +56,13 @@ final class CockpitDiagnosticProperty {
   };
 
   /// Decodes a CockpitDiagnosticProperty from a JSON object.
-  factory CockpitDiagnosticProperty.fromJson(Map<String, Object?> json) {
+  factory CockpitDiagnosticProperty.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
     return CockpitDiagnosticProperty(
-      name: json['name']! as String,
-      value: json['value']! as String,
+      name: cockpitReadString(json['name'], '$path.name'),
+      value: cockpitReadString(json['value'], '$path.value'),
       category: CockpitDiagnosticCategory.fromJson(json['category']),
     );
   }
@@ -270,16 +274,31 @@ final class CockpitSnapshotAncestor {
   };
 
   /// Decodes a CockpitSnapshotAncestor from a JSON object.
-  factory CockpitSnapshotAncestor.fromJson(Map<String, Object?> json) {
+  factory CockpitSnapshotAncestor.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
     return CockpitSnapshotAncestor(
-      typeName: json['typeName']! as String,
-      cockpitId: json['cockpitId'] as String?,
-      semanticId: json['semanticId'] as String?,
-      keyValue: json['keyValue'] as String?,
-      textPreview: json['textPreview'] as String?,
-      tooltip: json['tooltip'] as String?,
-      routeName: json['routeName'] as String?,
-      path: json['path'] as String?,
+      typeName: cockpitReadString(json['typeName'], '$path.typeName'),
+      cockpitId: cockpitReadOptionalString(
+        json['cockpitId'],
+        '$path.cockpitId',
+      ),
+      semanticId: cockpitReadOptionalString(
+        json['semanticId'],
+        '$path.semanticId',
+      ),
+      keyValue: cockpitReadOptionalString(json['keyValue'], '$path.keyValue'),
+      textPreview: cockpitReadOptionalString(
+        json['textPreview'],
+        '$path.textPreview',
+      ),
+      tooltip: cockpitReadOptionalString(json['tooltip'], '$path.tooltip'),
+      routeName: cockpitReadOptionalString(
+        json['routeName'],
+        '$path.routeName',
+      ),
+      path: cockpitReadOptionalString(json['path'], '$path.path'),
     );
   }
 
@@ -558,30 +577,76 @@ final class CockpitSnapshotTarget {
     Map<String, Object?> json, {
     String path = r'$',
   }) {
-    final layoutJson = json['layout'] as Map<Object?, Object?>?;
-    final contentJson = json['content'] as Map<Object?, Object?>?;
-    final styleJson = json['style'] as Map<Object?, Object?>?;
-    final controlJson = json['control'] as Map<Object?, Object?>?;
-    final rawCommands =
-        json['supportedCommands'] as List<Object?>? ?? const <Object?>[];
+    final layoutJson = cockpitReadOptionalObject(
+      json['layout'],
+      '$path.layout',
+    );
+    final contentJson = cockpitReadOptionalObject(
+      json['content'],
+      '$path.content',
+    );
+    final styleJson = cockpitReadOptionalObject(json['style'], '$path.style');
+    final controlJson = cockpitReadOptionalObject(
+      json['control'],
+      '$path.control',
+    );
+    final rawCommands = json['supportedCommands'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['supportedCommands'], '$path.supportedCommands');
+    final rawAncestors = json['ancestors'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['ancestors'], '$path.ancestors');
+    final rawProperties = json['diagnosticProperties'] == null
+        ? const <Object?>[]
+        : cockpitReadList(
+            json['diagnosticProperties'],
+            '$path.diagnosticProperties',
+          );
     return CockpitSnapshotTarget(
-      registrationId: json['registrationId']! as String,
-      cockpitId: json['cockpitId'] as String?,
-      semanticId: json['semanticId'] as String?,
-      keyValue: json['keyValue'] as String?,
-      text: json['text'] as String?,
-      textParts: (json['textParts'] as List<Object?>? ?? const <Object?>[])
-          .whereType<String>()
-          .toList(growable: false),
-      tooltip: json['tooltip'] as String?,
-      typeName: json['typeName'] as String?,
-      path: json['path'] as String?,
-      scrollablePath: json['scrollablePath'] as String?,
-      scrollableKeyValue: json['scrollableKeyValue'] as String?,
-      scrollableTypeName: json['scrollableTypeName'] as String?,
-      routeName: json['routeName']! as String,
-      visible: json['visible'] as bool? ?? true,
-      coveredByOverlay: json['coveredByOverlay'] as bool? ?? false,
+      registrationId: cockpitReadString(
+        json['registrationId'],
+        '$path.registrationId',
+      ),
+      cockpitId: cockpitReadOptionalString(
+        json['cockpitId'],
+        '$path.cockpitId',
+      ),
+      semanticId: cockpitReadOptionalString(
+        json['semanticId'],
+        '$path.semanticId',
+      ),
+      keyValue: cockpitReadOptionalString(json['keyValue'], '$path.keyValue'),
+      text: cockpitReadOptionalString(json['text'], '$path.text'),
+      textParts: json['textParts'] == null
+          ? const <String>[]
+          : cockpitReadList(
+              json['textParts'],
+              '$path.textParts',
+            ).whereType<String>().toList(growable: false),
+      tooltip: cockpitReadOptionalString(json['tooltip'], '$path.tooltip'),
+      typeName: cockpitReadOptionalString(json['typeName'], '$path.typeName'),
+      path: cockpitReadOptionalString(json['path'], '$path.path'),
+      scrollablePath: cockpitReadOptionalString(
+        json['scrollablePath'],
+        '$path.scrollablePath',
+      ),
+      scrollableKeyValue: cockpitReadOptionalString(
+        json['scrollableKeyValue'],
+        '$path.scrollableKeyValue',
+      ),
+      scrollableTypeName: cockpitReadOptionalString(
+        json['scrollableTypeName'],
+        '$path.scrollableTypeName',
+      ),
+      routeName: cockpitReadString(json['routeName'], '$path.routeName'),
+      visible:
+          cockpitReadOptionalBool(json['visible'], '$path.visible') ?? true,
+      coveredByOverlay:
+          cockpitReadOptionalBool(
+            json['coveredByOverlay'],
+            '$path.coveredByOverlay',
+          ) ??
+          false,
       supportedCommands: <CockpitCommandType>[
         for (var index = 0; index < rawCommands.length; index += 1)
           CockpitCommandType.fromJson(
@@ -591,39 +656,33 @@ final class CockpitSnapshotTarget {
       ],
       control: controlJson == null
           ? null
-          : CockpitControlState.fromJson(
-              Map<String, Object?>.from(controlJson),
-            ),
+          : CockpitControlState.fromJson(controlJson),
       layout: layoutJson == null
           ? null
-          : CockpitSnapshotLayout.fromJson(
-              Map<String, Object?>.from(layoutJson),
-            ),
+          : CockpitSnapshotLayout.fromJson(layoutJson),
       content: contentJson == null
           ? null
-          : CockpitSnapshotContent.fromJson(
-              Map<String, Object?>.from(contentJson),
-            ),
+          : CockpitSnapshotContent.fromJson(contentJson),
       style: styleJson == null
           ? null
-          : CockpitSnapshotStyle.fromJson(Map<String, Object?>.from(styleJson)),
-      ancestors: (json['ancestors'] as List<Object?>? ?? const <Object?>[])
-          .cast<Map<Object?, Object?>>()
-          .map(
-            (item) => CockpitSnapshotAncestor.fromJson(
-              Map<String, Object?>.from(item),
+          : CockpitSnapshotStyle.fromJson(styleJson),
+      ancestors: <CockpitSnapshotAncestor>[
+        for (var index = 0; index < rawAncestors.length; index += 1)
+          CockpitSnapshotAncestor.fromJson(
+            cockpitReadObject(rawAncestors[index], '$path.ancestors[$index]'),
+            path: '$path.ancestors[$index]',
+          ),
+      ],
+      diagnosticProperties: <CockpitDiagnosticProperty>[
+        for (var index = 0; index < rawProperties.length; index += 1)
+          CockpitDiagnosticProperty.fromJson(
+            cockpitReadObject(
+              rawProperties[index],
+              '$path.diagnosticProperties[$index]',
             ),
-          )
-          .toList(growable: false),
-      diagnosticProperties:
-          (json['diagnosticProperties'] as List<Object?>? ?? const <Object?>[])
-              .cast<Map<Object?, Object?>>()
-              .map(
-                (item) => CockpitDiagnosticProperty.fromJson(
-                  Map<String, Object?>.from(item),
-                ),
-              )
-              .toList(growable: false),
+            path: '$path.diagnosticProperties[$index]',
+          ),
+      ],
     );
   }
 

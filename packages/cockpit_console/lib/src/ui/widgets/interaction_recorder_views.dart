@@ -23,6 +23,8 @@ final class InteractionRecorderControls extends StatefulWidget {
     required this.onPause,
     required this.onResume,
     required this.onStop,
+    this.onCaptureWorldChanged,
+    this.onGenerateAssertionsChanged,
     super.key,
   });
 
@@ -31,6 +33,8 @@ final class InteractionRecorderControls extends StatefulWidget {
   final VoidCallback onPause;
   final VoidCallback onResume;
   final VoidCallback onStop;
+  final ValueChanged<bool>? onCaptureWorldChanged;
+  final ValueChanged<bool>? onGenerateAssertionsChanged;
 
   @override
   State<InteractionRecorderControls> createState() =>
@@ -105,6 +109,34 @@ final class _InteractionRecorderControlsState
                 ),
             ],
           ),
+          if (widget.onCaptureWorldChanged != null ||
+              widget.onGenerateAssertionsChanged != null) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                if (widget.onCaptureWorldChanged case final onChanged?)
+                  FilterChip(
+                    key: const ValueKey('recorder-capture-world'),
+                    label: Text(context.t.recorder.captureWorld),
+                    selected: state.captureWorld,
+                    onSelected: state.commandBusy ? null : onChanged,
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                if (widget.onGenerateAssertionsChanged case final onChanged?)
+                  FilterChip(
+                    key: const ValueKey('recorder-generate-assertions'),
+                    label: Text(context.t.recorder.generateAssertions),
+                    selected: state.generateAssertions,
+                    onSelected: state.commandBusy ? null : onChanged,
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 10),
           Text(
             context.t.recorder.statusLine(
@@ -260,28 +292,59 @@ final class _InteractionRecorderTimelineState
   }
 }
 
-/// Export area: preview of the case YAML with copy and save actions.
-final class InteractionRecorderExportPane extends StatelessWidget {
+enum _ExportTab { caseYaml, worldYaml }
+
+/// Export area: preview of the case YAML (and optional Recorder 2.0 world YAML)
+/// with copy, save, and replay-command actions.
+final class InteractionRecorderExportPane extends StatefulWidget {
   const InteractionRecorderExportPane({
     required this.document,
     required this.canExport,
     required this.exporting,
     required this.fileName,
     required this.onExport,
+    this.worldDocument,
+    this.worldFileName,
+    this.generatedAssertionCount = 0,
     super.key,
   });
 
   final String? document;
+  final String? worldDocument;
+  final String? worldFileName;
+  final int generatedAssertionCount;
   final bool canExport;
   final bool exporting;
   final String? fileName;
   final VoidCallback onExport;
 
   @override
+  State<InteractionRecorderExportPane> createState() =>
+      _InteractionRecorderExportPaneState();
+}
+
+final class _InteractionRecorderExportPaneState
+    extends State<InteractionRecorderExportPane> {
+  _ExportTab _tab = _ExportTab.caseYaml;
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = context.consoleColors;
-    final document = this.document;
+    final hasWorld = widget.worldDocument != null;
+    final activeTab = hasWorld ? _tab : _ExportTab.caseYaml;
+    final activeDocument = activeTab == _ExportTab.worldYaml
+        ? widget.worldDocument
+        : widget.document;
+    final activeFileName = activeTab == _ExportTab.worldYaml
+        ? (widget.worldFileName ?? 'recorded-flow.world.yaml')
+        : (widget.fileName ?? 'recorded-flow.yaml');
+    final copyLabel = activeTab == _ExportTab.worldYaml
+        ? context.t.recorder.copyWorldYaml
+        : context.t.recorder.copyYaml;
+    final copiedLabel = activeTab == _ExportTab.worldYaml
+        ? context.t.recorder.worldYamlCopied
+        : context.t.recorder.yamlCopied;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -297,9 +360,30 @@ final class InteractionRecorderExportPane extends StatelessWidget {
                 context.t.recorder.exportTitle,
                 style: theme.textTheme.labelLarge,
               ),
+              if (widget.generatedAssertionCount > 0)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: ConsoleShapes.decoration(
+                    color: colors.successSubtle,
+                    radius: ConsoleShapes.smallRadius,
+                  ),
+                  child: Text(
+                    context.t.recorder.assertionsBadge(
+                      n: widget.generatedAssertionCount,
+                    ),
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: colors.successFg,
+                    ),
+                  ),
+                ),
               OutlinedButton.icon(
-                onPressed: canExport && !exporting ? onExport : null,
-                icon: exporting
+                onPressed: widget.canExport && !widget.exporting
+                    ? widget.onExport
+                    : null,
+                icon: widget.exporting
                     ? const SizedBox.square(
                         dimension: 14,
                         child: CircularProgressIndicator(strokeWidth: 2),
@@ -307,15 +391,19 @@ final class InteractionRecorderExportPane extends StatelessWidget {
                     : const Icon(LucideIcons.fileDown, size: 14),
                 label: Text(context.t.recorder.export),
               ),
-              if (document != null) ...[
+              if (activeDocument != null) ...[
                 ConsoleCopyButton(
-                  text: document,
-                  copyLabel: context.t.recorder.copyYaml,
-                  copiedLabel: context.t.recorder.yamlCopied,
+                  text: activeDocument,
+                  copyLabel: copyLabel,
+                  copiedLabel: copiedLabel,
                   variant: ConsoleCopyButtonVariant.labeled,
                 ),
                 OutlinedButton.icon(
-                  onPressed: () => _save(context),
+                  onPressed: () => _save(
+                    context,
+                    document: activeDocument,
+                    fileName: activeFileName,
+                  ),
                   icon: const Icon(LucideIcons.save, size: 14),
                   label: Text(context.t.recorder.save),
                 ),
@@ -323,9 +411,30 @@ final class InteractionRecorderExportPane extends StatelessWidget {
             ],
           ),
         ),
+        if (hasWorld)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: SegmentedButton<_ExportTab>(
+              key: const ValueKey('recorder-export-tabs'),
+              showSelectedIcon: false,
+              segments: [
+                ButtonSegment(
+                  value: _ExportTab.caseYaml,
+                  label: Text(context.t.recorder.caseYamlTab),
+                ),
+                ButtonSegment(
+                  value: _ExportTab.worldYaml,
+                  label: Text(context.t.recorder.worldYamlTab),
+                ),
+              ],
+              selected: {activeTab},
+              onSelectionChanged: (selection) =>
+                  setState(() => _tab = selection.first),
+            ),
+          ),
         Divider(height: 1, color: theme.dividerColor),
         Expanded(
-          child: document == null
+          child: activeDocument == null
               ? Center(
                   child: Padding(
                     padding: const EdgeInsets.all(16),
@@ -340,12 +449,48 @@ final class InteractionRecorderExportPane extends StatelessWidget {
                 )
               : SingleChildScrollView(
                   padding: const EdgeInsets.all(12),
-                  child: SelectableText(
-                    document,
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 12,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SelectableText(
+                        activeDocument,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                        ),
+                      ),
+                      if (activeTab == _ExportTab.caseYaml) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: ConsoleShapes.decoration(
+                            color: colors.surface2,
+                            radius: ConsoleShapes.smallRadius,
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  context.t.recorder.verifyCommand(
+                                    file: activeFileName,
+                                  ),
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    fontFamily: 'monospace',
+                                    color: colors.inkSecondary,
+                                  ),
+                                ),
+                              ),
+                              ConsoleCopyButton(
+                                text: 'cockpit verify $activeFileName',
+                                copyLabel: context.t.common.copy,
+                                copiedLabel: context.t.recorder.yamlCopied,
+                                iconSize: 13,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
         ),
@@ -355,14 +500,16 @@ final class InteractionRecorderExportPane extends StatelessWidget {
 
   /// Mirrors the runs screen artifact save: native save panel, then an
   /// inline-adjacent confirmation through the shell's snackbar.
-  Future<void> _save(BuildContext context) async {
-    final document = this.document;
-    if (document == null) return;
+  Future<void> _save(
+    BuildContext context, {
+    required String document,
+    required String fileName,
+  }) async {
     final destination = await FilePicker.saveFile(
       dialogTitle: context.t.recorder.saveDocument,
-      fileName: fileName ?? 'recorded-flow.yaml',
+      fileName: fileName,
     );
-    if (destination == null) return;
+    if (destination == null || !context.mounted) return;
     try {
       await File(destination).writeAsString('$document\n', flush: true);
       if (context.mounted) {

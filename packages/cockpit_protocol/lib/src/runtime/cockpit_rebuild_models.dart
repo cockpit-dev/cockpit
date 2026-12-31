@@ -1,5 +1,7 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_json_read.dart';
+
 final class CockpitRebuildEntry {
   /// Creates a CockpitRebuildEntry.
   const CockpitRebuildEntry({
@@ -35,16 +37,32 @@ final class CockpitRebuildEntry {
   };
 
   /// Decodes a CockpitRebuildEntry from a JSON object.
-  factory CockpitRebuildEntry.fromJson(Map<String, Object?> json) {
+  factory CockpitRebuildEntry.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
     return CockpitRebuildEntry(
-      signature: json['signature']! as String,
-      routeName: json['routeName']! as String,
-      typeName: json['typeName']! as String,
-      rebuildCount: json['rebuildCount'] as int? ?? 0,
-      builtOnceCount: json['builtOnceCount'] as int? ?? 0,
-      keyValue: json['keyValue'] as String?,
-      semanticId: json['semanticId'] as String?,
-      textPreview: json['textPreview'] as String?,
+      signature: cockpitReadString(json['signature'], '$path.signature'),
+      routeName: cockpitReadString(json['routeName'], '$path.routeName'),
+      typeName: cockpitReadString(json['typeName'], '$path.typeName'),
+      rebuildCount:
+          cockpitReadOptionalInt(json['rebuildCount'], '$path.rebuildCount') ??
+          0,
+      builtOnceCount:
+          cockpitReadOptionalInt(
+            json['builtOnceCount'],
+            '$path.builtOnceCount',
+          ) ??
+          0,
+      keyValue: cockpitReadOptionalString(json['keyValue'], '$path.keyValue'),
+      semanticId: cockpitReadOptionalString(
+        json['semanticId'],
+        '$path.semanticId',
+      ),
+      textPreview: cockpitReadOptionalString(
+        json['textPreview'],
+        '$path.textPreview',
+      ),
     );
   }
 
@@ -104,19 +122,42 @@ final class CockpitRebuildSnapshot {
   };
 
   /// Decodes a CockpitRebuildSnapshot from a JSON object.
-  factory CockpitRebuildSnapshot.fromJson(Map<String, Object?> json) {
+  factory CockpitRebuildSnapshot.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
+    final rawEntries = json['entries'] == null
+        ? const <Object?>[]
+        : cockpitReadList(json['entries'], '$path.entries');
     return CockpitRebuildSnapshot(
-      totalRebuildCount: json['totalRebuildCount'] as int? ?? 0,
-      uniqueElementCount: json['uniqueElementCount'] as int? ?? 0,
-      capturedEntryCount: json['capturedEntryCount'] as int? ?? 0,
-      truncated: json['truncated'] as bool? ?? false,
-      entries: (json['entries'] as List<Object?>? ?? const <Object?>[])
-          .cast<Map<Object?, Object?>>()
-          .map(
-            (entry) =>
-                CockpitRebuildEntry.fromJson(Map<String, Object?>.from(entry)),
-          )
-          .toList(growable: false),
+      totalRebuildCount:
+          cockpitReadOptionalInt(
+            json['totalRebuildCount'],
+            '$path.totalRebuildCount',
+          ) ??
+          0,
+      uniqueElementCount:
+          cockpitReadOptionalInt(
+            json['uniqueElementCount'],
+            '$path.uniqueElementCount',
+          ) ??
+          0,
+      capturedEntryCount:
+          cockpitReadOptionalInt(
+            json['capturedEntryCount'],
+            '$path.capturedEntryCount',
+          ) ??
+          0,
+      truncated:
+          cockpitReadOptionalBool(json['truncated'], '$path.truncated') ??
+          false,
+      entries: <CockpitRebuildEntry>[
+        for (var index = 0; index < rawEntries.length; index += 1)
+          CockpitRebuildEntry.fromJson(
+            cockpitReadObject(rawEntries[index], '$path.entries[$index]'),
+            path: '$path.entries[$index]',
+          ),
+      ],
     );
   }
 

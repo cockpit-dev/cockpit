@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -37,6 +36,7 @@ import '../recording/cockpit_recording_session.dart';
 import '../recording/cockpit_recording_state.dart';
 import 'cockpit_capabilities.dart';
 import 'cockpit_flutter_runtime_observer.dart';
+import 'cockpit_io_support.dart';
 import 'cockpit_native_viewport.dart';
 import 'cockpit_process_id.dart';
 import 'cockpit_remote_session_platform.dart';
@@ -173,7 +173,7 @@ final class FlutterCockpitBinding {
   bool _recordingStarting = false;
   bool _performanceStarting = false;
   bool _isDisposed = false;
-  HttpOverrides? _previousHttpOverrides;
+  Object? _previousHttpOverrides;
   bool _installedGlobalNetworkOverride = false;
   late final CockpitExtensionRegistry extensionRegistry;
   late final CockpitHttpWorldTransport _httpWorldTransport;
@@ -435,7 +435,8 @@ final class FlutterCockpitBinding {
     if (record != null) {
       try {
         await record.writeBootstrappedSentinel();
-      } on FileSystemException catch (error) {
+      } on Object catch (error) {
+        if (!isCockpitFileSystemException(error)) rethrow;
         debugPrint(
           'flutter_cockpit could not write bootstrap sentinel: $error',
         );
@@ -685,7 +686,8 @@ final class FlutterCockpitBinding {
         controller.supports(launchWorld)) {
       try {
         record.write(launchWorld);
-      } on FileSystemException catch (error) {
+      } on Object catch (error) {
+        if (!isCockpitFileSystemException(error)) rethrow;
         debugPrint(
           'flutter_cockpit could not keep the world it started with for a '
           'restart: $error',
@@ -998,8 +1000,8 @@ final class FlutterCockpitBinding {
       observer.excludedLoopbackPort = null;
     }
     if (_installedGlobalNetworkOverride ||
-        identical(HttpOverrides.current, networkObserver)) {
-      HttpOverrides.global = _previousHttpOverrides;
+        identical(currentCockpitHttpOverrides(), networkObserver)) {
+      restoreCockpitHttpOverrides(_previousHttpOverrides);
       _installedGlobalNetworkOverride = false;
     }
     extensionRegistry.removeListener(_syncExtensionWorldTransports);
@@ -1163,11 +1165,7 @@ final class FlutterCockpitBinding {
       observer.wsWorld = wsWorldTransport;
     }
     observer.excludedLoopbackPort = _remoteSessionPort;
-    _previousHttpOverrides = HttpOverrides.current;
-    if (!observer.hasAttachedParentOverrides) {
-      observer.attachParentOverrides(_previousHttpOverrides);
-    }
-    HttpOverrides.global = observer;
+    _previousHttpOverrides = installCockpitHttpOverrides(observer);
     _installedGlobalNetworkOverride = true;
   }
 
@@ -1200,8 +1198,8 @@ final class FlutterCockpitBinding {
     }
 
     if (_installedGlobalNetworkOverride ||
-        identical(HttpOverrides.current, networkObserver)) {
-      HttpOverrides.global = _previousHttpOverrides;
+        identical(currentCockpitHttpOverrides(), networkObserver)) {
+      restoreCockpitHttpOverrides(_previousHttpOverrides);
       _installedGlobalNetworkOverride = false;
     }
 

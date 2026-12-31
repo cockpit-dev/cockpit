@@ -1,5 +1,7 @@
 import 'package:collection/collection.dart';
 
+import '../foundation/cockpit_json_read.dart';
+
 final class CockpitCommandError {
   /// Creates a CockpitCommandError.
   CockpitCommandError({
@@ -141,14 +143,17 @@ final class CockpitCommandError {
   };
 
   /// Decodes a CockpitCommandError from a JSON object.
-  factory CockpitCommandError.fromJson(Map<String, Object?> json) {
+  factory CockpitCommandError.fromJson(
+    Map<String, Object?> json, {
+    String path = r'$',
+  }) {
+    final details = json['details'] == null
+        ? const <String, Object?>{}
+        : cockpitReadObject(json['details'], '$path.details');
     return CockpitCommandError(
-      code: json['code']! as String,
-      message: json['message']! as String,
-      details: Map<String, Object?>.from(
-        (json['details'] as Map<Object?, Object?>?) ??
-            const <Object?, Object?>{},
-      ),
+      code: cockpitReadString(json['code'], '$path.code'),
+      message: cockpitReadString(json['message'], '$path.message'),
+      details: details,
     );
   }
 

@@ -5,6 +5,10 @@ enum CockpitTestFeature {
   hostAutomation,
   viewportResize,
   performanceCapture,
+  world,
+  inspectStyle,
+  visualComparison,
+  runtimeErrors,
 }
 
 abstract interface class CockpitTestFeatureProvider {
