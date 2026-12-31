@@ -55,6 +55,16 @@ Widget buildCockpitConsoleDevelopmentApp() {
       config: FlutterCockpitConfig.fromRuntimeConfiguration(configuration),
       child: ProviderScope(
         retry: consoleProviderRetry,
+        overrides: [
+          // Isolate the development/E2E shell from persisted host preferences
+          // and keep its initial locale deterministic across OS locales.
+          preferencesProvider.overrideWith((ref) async {
+            final store = PreferencesStore.inMemory();
+            await store.setLocaleMode(ConsoleLocaleMode.english);
+            ref.onDispose(store.close);
+            return store;
+          }),
+        ],
         child: CockpitConsoleApp(
           navigatorObservers: <NavigatorObserver>[
             FlutterCockpit.createNavigatorObserver(),

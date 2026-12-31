@@ -145,7 +145,7 @@ Widget buildCockpitDemoDevelopmentApp({
         initialRouteName: config.initialRouteName,
         navigatorKey: resolvedNavigatorKey,
         database: resolvedDatabase,
-        locale: environment.locale,
+        locale: environment.locale ?? const Locale('en'),
         themeModeOverride: themeModeOverride,
         nowProvider: _currentDemoNow,
         liveFeedUri: resolvedLiveFeedUri,

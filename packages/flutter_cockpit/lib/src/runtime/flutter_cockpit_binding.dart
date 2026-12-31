@@ -69,6 +69,7 @@ final class CockpitRemoteSessionRootDelegate {
     required this.startRecording,
     required this.stopRecording,
     required this.recorderProvider,
+    this.waitForUiIdle,
     required this.startPerformance,
     required this.stopPerformance,
     required this.onCommandTimeout,
@@ -82,6 +83,7 @@ final class CockpitRemoteSessionRootDelegate {
   final CockpitRemoteRecordingStarter startRecording;
   final CockpitRemoteRecordingStopper stopRecording;
   final CockpitRemoteInteractionRecorderProvider recorderProvider;
+  final CockpitRemoteUiIdleWaiter? waitForUiIdle;
   final CockpitRemotePerformanceStarter startPerformance;
   final CockpitRemotePerformanceStopper stopPerformance;
   final void Function(String reason) onCommandTimeout;
@@ -382,6 +384,13 @@ final class FlutterCockpitBinding {
             ),
         recorderProvider: () => _rootDelegate?.recorderProvider(),
         worldControllerProvider: () => _worldController,
+        waitForUiIdle: ({quietWindow, timeout, includeNetworkIdle}) =>
+            _rootDelegate?.waitForUiIdle?.call(
+              quietWindow: quietWindow,
+              timeout: timeout,
+              includeNetworkIdle: includeNetworkIdle,
+            ) ??
+            Future<bool>.value(true),
         onBootstrapRelease: releaseBootstrap,
         capturedBodyReader: (id) =>
             httpNetworkObserver?.readCapturedBody(id)?.toJson(),

@@ -78,6 +78,209 @@ void main() {
     );
   });
 
+  test(
+    'sanitizer preserves logical route, navigation, and world paths only',
+    () async {
+      final temporary = await Directory.systemTemp.createTemp(
+        'cockpit-worker-logical-path-sanitizer-',
+      );
+      addTearDown(() => temporary.delete(recursive: true));
+      final workspace = await Directory(
+        p.join(temporary.path, 'workspace'),
+      ).create();
+      final stateRoot = await Directory(
+        p.join(temporary.path, 'state'),
+      ).create();
+      await Directory(p.join(stateRoot.path, 'producer_artifacts')).create();
+      final registry = CockpitWorkerRuntimeRegistry(
+        workspaceId: 'workspaceA',
+        workspaceRoot: workspace.path,
+        stateRoot: stateRoot.path,
+        stateStore: CockpitInMemoryWorkerRuntimeStateStore(),
+      );
+      final sanitized =
+          await CockpitWorkerResultSanitizer(
+            workspaceRoot: workspace.path,
+            registry: registry,
+            artifactRetainer: _retainer(stateRoot.path),
+          ).sanitize(<String, Object?>{
+            'path': '/private/host/file.dart',
+            'sourcePath': '/private/host/source.png',
+            'routes': <Object?>[
+              <String, Object?>{
+                'path': '/inbox',
+                'description': 'Main inbox task queue.',
+                'sourcePath': '/private/host/inside-route.dart',
+              },
+              '/tasks/:id',
+            ],
+            'appState': <String, Object?>{
+              'routes': <Object?>[
+                <String, Object?>{
+                  'path': '/tasks/:id',
+                  'workspacePathLeak': p.join(
+                    workspace.path,
+                    'lib',
+                    'routes.dart',
+                  ),
+                },
+              ],
+            },
+            'actionResult': <String, Object?>{
+              'navigated': true,
+              'path': '/tasks/detail-preview',
+              'routes': <Object?>[
+                <String, Object?>{'path': '/inbox'},
+              ],
+              'relativePath': 'secret/file.bin',
+            },
+            'command': <String, Object?>{
+              'actionResult': <String, Object?>{
+                'path': '/tasks/detail-preview',
+                'routes': <Object?>[
+                  <String, Object?>{'path': '/inbox'},
+                ],
+              },
+            },
+            'world': <String, Object?>{
+              'http': <Object?>[
+                <String, Object?>{'id': 'r1', 'path': '/sync/health'},
+              ],
+            },
+          });
+
+      expect(sanitized.containsKey('path'), isFalse);
+      expect(sanitized.containsKey('sourcePath'), isFalse);
+      final routes = sanitized['routes']! as List<Object?>;
+      expect(routes[0], const <String, Object?>{
+        'path': '/inbox',
+        'description': 'Main inbox task queue.',
+      });
+      expect(routes[1], '/tasks/:id');
+      final appState = sanitized['appState']! as Map<String, Object?>;
+      final appRoutes = appState['routes']! as List<Object?>;
+      expect((appRoutes.single! as Map<String, Object?>)['path'], '/tasks/:id');
+      final actionResult = sanitized['actionResult']! as Map<String, Object?>;
+      expect(actionResult['path'], '/tasks/detail-preview');
+      expect(actionResult.containsKey('relativePath'), isFalse);
+      expect(
+        ((actionResult['routes']! as List<Object?>).single!
+            as Map<String, Object?>)['path'],
+        '/inbox',
+      );
+      final command = sanitized['command']! as Map<String, Object?>;
+      final cmdActionResult = command['actionResult']! as Map<String, Object?>;
+      expect(cmdActionResult['path'], '/tasks/detail-preview');
+      expect(
+        ((cmdActionResult['routes']! as List<Object?>).single!
+            as Map<String, Object?>)['path'],
+        '/inbox',
+      );
+      final world = sanitized['world']! as Map<String, Object?>;
+      final httpRules = world['http']! as List<Object?>;
+      expect(
+        (httpRules.single! as Map<String, Object?>)['path'],
+        '/sync/health',
+      );
+    },
+  );
+
+  test(
+    'sanitizer preserves route transition keys and caseDocument contract fields only',
+    () async {
+      final temporary = await Directory.systemTemp.createTemp(
+        'cockpit-worker-recorder-sanitizer-',
+      );
+      addTearDown(() => temporary.delete(recursive: true));
+      final workspace = await Directory(
+        p.join(temporary.path, 'workspace'),
+      ).create();
+      final stateRoot = await Directory(
+        p.join(temporary.path, 'state'),
+      ).create();
+      await Directory(p.join(stateRoot.path, 'producer_artifacts')).create();
+      final registry = CockpitWorkerRuntimeRegistry(
+        workspaceId: 'workspaceA',
+        workspaceRoot: workspace.path,
+        stateRoot: stateRoot.path,
+        stateStore: CockpitInMemoryWorkerRuntimeStateStore(),
+      );
+      final sanitized =
+          await CockpitWorkerResultSanitizer(
+            workspaceRoot: workspace.path,
+            registry: registry,
+            artifactRetainer: _retainer(stateRoot.path),
+          ).sanitize(<String, Object?>{
+            'target': 'should-be-stripped',
+            'steps': <Object?>[
+              <String, Object?>{
+                'kind': 'routeChange',
+                'routeName': '/settings',
+                'fromRouteName': '/inbox',
+                'toRouteName': '/settings',
+              },
+              <String, Object?>{
+                'kind': 'routeChange',
+                'fromRouteName': p.join(workspace.path, 'lib', 'secret.dart'),
+              },
+            ],
+            'caseDocument': <String, Object?>{
+              'schemaVersion': 'cockpit.test/v2',
+              'kind': 'case',
+              'id': 'recorded-r1',
+              'target': <String, Object?>{
+                'platform': 'flutter',
+                'targetKind': 'flutterApp',
+                'plane': 'semantic',
+                'host': '127.0.0.1',
+              },
+              'sourcePath': '/private/host/case.yaml',
+              'steps': <Object?>[
+                <String, Object?>{
+                  'stepId': 'st1',
+                  'target': 'nested-target-stripped',
+                  'action': <String, Object?>{
+                    'type': 'tap',
+                    'locator': <String, Object?>{
+                      'path': '/scaffold/textbutton',
+                    },
+                  },
+                },
+              ],
+            },
+          });
+
+      expect(sanitized.containsKey('target'), isFalse);
+      final steps = sanitized['steps']! as List<Object?>;
+      expect(steps[0], const <String, Object?>{
+        'kind': 'routeChange',
+        'routeName': '/settings',
+        'fromRouteName': '/inbox',
+        'toRouteName': '/settings',
+      });
+      expect(
+        (steps[1]! as Map<String, Object?>)['fromRouteName'],
+        p.join('<workspace-path>', 'lib', 'secret.dart'),
+      );
+
+      final caseDocument = sanitized['caseDocument']! as Map<String, Object?>;
+      expect(caseDocument.containsKey('sourcePath'), isFalse);
+      expect(caseDocument['target'], const <String, Object?>{
+        'platform': 'flutter',
+        'targetKind': 'flutterApp',
+        'plane': 'semantic',
+      });
+      final caseStep =
+          (caseDocument['steps']! as List<Object?>).single!
+              as Map<String, Object?>;
+      expect(caseStep.containsKey('target'), isFalse);
+      final locator =
+          (caseStep['action']! as Map<String, Object?>)['locator']!
+              as Map<String, Object?>;
+      expect(locator['path'], '/scaffold/textbutton');
+    },
+  );
+
   test('sanitizer persists opaque run-owned artifact references', () async {
     final temporary = await Directory.systemTemp.createTemp(
       'cockpit-worker-artifacts-',

@@ -22,6 +22,7 @@ Future<bool> waitForCockpitUiIdle({
   CockpitUiIdleVisualFrameEnsurer? ensureVisualFrame,
   CockpitUiIdleStateProbe? isRouteTransitioning,
   CockpitUiIdleStateProbe? isBusy,
+  CockpitUiIdleStateProbe? isCancelled,
   Duration? maxRepeatingFrameWait,
   bool includeNetworkIdle = true,
 }) async {
@@ -34,6 +35,7 @@ Future<bool> waitForCockpitUiIdle({
     ensureVisualFrame: ensureVisualFrame,
     isRouteTransitioning: isRouteTransitioning,
     isBusy: isBusy,
+    isCancelled: isCancelled,
     maxRepeatingFrameWait: maxRepeatingFrameWait,
   );
   if (!schedulerSettled) {
@@ -44,6 +46,9 @@ Future<bool> waitForCockpitUiIdle({
     return true;
   }
 
+  if (isCancelled?.call() ?? false) {
+    return false;
+  }
   final remainingBeforeNetwork = deadline.difference(DateTime.now());
   if (remainingBeforeNetwork <= Duration.zero) {
     return false;
@@ -64,6 +69,7 @@ Future<bool> waitForCockpitUiIdle({
     ensureVisualFrame: ensureVisualFrame,
     isRouteTransitioning: isRouteTransitioning,
     isBusy: isBusy,
+    isCancelled: isCancelled,
     maxRepeatingFrameWait: maxRepeatingFrameWait,
   );
 }
@@ -75,6 +81,7 @@ Future<bool> _waitForSchedulerQuiet({
   required CockpitUiIdleVisualFrameEnsurer? ensureVisualFrame,
   required CockpitUiIdleStateProbe? isRouteTransitioning,
   required CockpitUiIdleStateProbe? isBusy,
+  required CockpitUiIdleStateProbe? isCancelled,
   required Duration? maxRepeatingFrameWait,
 }) async {
   SchedulerBinding schedulerBinding;
@@ -88,15 +95,18 @@ Future<bool> _waitForSchedulerQuiet({
 
   if (_isTestBinding(widgetsBinding)) {
     if (isBusy == null) {
-      return true;
+      return !(isCancelled?.call() ?? false);
     }
     while (DateTime.now().isBefore(deadline)) {
+      if (isCancelled?.call() ?? false) {
+        return false;
+      }
       if (!isBusy()) {
         return true;
       }
       await waitTick(const Duration(milliseconds: 16));
     }
-    return !isBusy();
+    return !(isCancelled?.call() ?? false) && !isBusy();
   }
 
   return waitForCockpitSchedulerQuiet(
@@ -111,6 +121,7 @@ Future<bool> _waitForSchedulerQuiet({
         _awaitFrameIfScheduled(schedulerBinding, widgetsBinding),
     isRouteTransitioning: isRouteTransitioning,
     isBusy: isBusy,
+    isCancelled: isCancelled,
     maxRepeatingFrameWait: maxRepeatingFrameWait,
   );
 }
@@ -124,6 +135,7 @@ Future<bool> waitForCockpitSchedulerQuiet({
   CockpitUiIdleScheduledFrameWaiter? waitForScheduledFrame,
   CockpitUiIdleStateProbe? isRouteTransitioning,
   CockpitUiIdleStateProbe? isBusy,
+  CockpitUiIdleStateProbe? isCancelled,
   Duration? maxRepeatingFrameWait,
   CockpitUiIdleClock clock = DateTime.now,
 }) async {
@@ -131,14 +143,26 @@ Future<bool> waitForCockpitSchedulerQuiet({
   DateTime? firstNonIdleAt;
   var nonIdleSamples = 0;
   while (clock().isBefore(deadline)) {
+    if (isCancelled?.call() ?? false) {
+      return false;
+    }
     await Future<void>.microtask(() {});
+    if (isCancelled?.call() ?? false) {
+      return false;
+    }
     final blocked =
         (isRouteTransitioning?.call() ?? false) || (isBusy?.call() ?? false);
     if (!blocked && isIdle()) {
       quietSince ??= clock();
       if (clock().difference(quietSince) >= quietWindow) {
         await ensureVisualFrame?.call();
+        if (isCancelled?.call() ?? false) {
+          return false;
+        }
         await Future<void>.microtask(() {});
+        if (isCancelled?.call() ?? false) {
+          return false;
+        }
         final stillBlocked =
             (isRouteTransitioning?.call() ?? false) ||
             (isBusy?.call() ?? false);
@@ -166,6 +190,9 @@ Future<bool> waitForCockpitSchedulerQuiet({
       if (!ensured) {
         await waitForScheduledFrame?.call();
       }
+    }
+    if (isCancelled?.call() ?? false) {
+      return false;
     }
     await waitTick(const Duration(milliseconds: 16));
   }

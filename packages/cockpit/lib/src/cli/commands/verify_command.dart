@@ -11,10 +11,16 @@ import '../../application/cockpit_app_handle.dart';
 import '../../application/cockpit_application_service_exception.dart';
 import '../../application/cockpit_launch_remote_session_service.dart';
 import '../../application/cockpit_platform_app_stopper.dart';
+import '../../application/cockpit_world_service.dart';
+import '../../bridge/cockpit_browser_recording_adapter_resolver.dart';
+import '../../bridge/cockpit_web_remote_session_bridge_server.dart';
 import '../../config/cockpit_project_config.dart';
+import '../../development/cockpit_development_session_machine_launcher.dart';
+import '../../development/cockpit_flutter_run_machine_client.dart';
 import '../../foundation/cockpit_crash_evidence_collector.dart';
 import '../../foundation/cockpit_home.dart';
 import '../../foundation/cockpit_host_coordinator.dart';
+import '../../foundation/cockpit_ids.dart';
 import '../../foundation/cockpit_storage_key.dart';
 import '../../foundation/cockpit_version.dart';
 import '../../foundation/cockpit_workspace_file_sandbox.dart';
@@ -30,6 +36,9 @@ import '../../remote/cockpit_remote_session_client.dart';
 import '../../remote/cockpit_remote_world_adapter.dart';
 import '../../runner/cockpit_case_execution_control.dart';
 import '../../runner/cockpit_case_runner.dart';
+import '../../session/cockpit_remote_auth_dart_define_file.dart';
+import '../../session/cockpit_remote_session_handle.dart';
+import '../../session/cockpit_remote_session_launcher.dart';
 import '../../suite/cockpit_handoff_builder.dart';
 import '../../suite/cockpit_suite_compiler.dart';
 import '../../suite/cockpit_suite_execution_plan.dart';
@@ -414,9 +423,10 @@ CockpitLeafCommand cockpitVerifyCommand(
       final rawTags = arguments.multiOption('tag');
       final rawExcludeTags = arguments.multiOption('exclude-tag');
       final tags = rawTags.isNotEmpty ? rawTags : (profile?.tags ?? const []);
-      final excludeTags = rawExcludeTags.isNotEmpty
-          ? rawExcludeTags
-          : (profile?.excludeTags ?? const []);
+      final excludeTags = <String>{
+        ...?profile?.excludeTags,
+        ...rawExcludeTags,
+      }.toList(growable: false);
 
       final outDirArg = arguments.option('output-dir');
       final outputDirectory = outDirArg == null
@@ -706,7 +716,7 @@ Future<_CompiledVerifySelection> _compileVerifySelection(
         shardCount: request.shard?.total,
       );
       compiledSuites.add(effectiveCompiled);
-      final caseNodes = plan.caseNodes.toList()
+      final caseNodes = plan.caseNodes.where((node) => node.selected).toList()
         ..sort(
           (left, right) =>
               _planNodeSortKey(left).compareTo(_planNodeSortKey(right)),
@@ -873,7 +883,7 @@ Future<CockpitVerifyResult> _executePreflight(
   final reportCases = <Map<String, Object?>>[];
   final junitEntries = <({String label, String suiteId})>[];
   for (final plan in selection.plans) {
-    final caseNodes = plan.caseNodes.toList()
+    final caseNodes = plan.caseNodes.where((node) => node.selected).toList()
       ..sort(
         (left, right) =>
             _planNodeSortKey(left).compareTo(_planNodeSortKey(right)),
@@ -1143,26 +1153,6 @@ Future<CockpitVerifyResult> _executeStatelessRun(
   }
 
   final platform = _resolveVerifyPlatform(request.platform);
-  if (platform == 'web') {
-    return CockpitVerifyResult(
-      exitCode: cockpitVerifyBlockedExitCode,
-      outcome: 'blocked',
-      executionMode: 'statelessExecution',
-      summary:
-          'Stateless verify cannot launch web automation targets. Use '
-          '`cockpit dev start --platform web` for browser development.',
-      layout: request.layout,
-      profileName: request.profileName,
-      shard: request.shard,
-      diagnostics: const <Map<String, Object?>>[
-        <String, Object?>{
-          'code': 'unsupportedAutomationPlatform',
-          'message': 'Web automation launch is not supported.',
-        },
-      ],
-      registeredSecretEnvCount: request.registeredSecretEnvNames.length,
-    );
-  }
   final deviceId = _resolveVerifyDevice(
     platform: platform,
     explicit: request.device,
@@ -1256,6 +1246,7 @@ Future<CockpitVerifyResult> _executeStatelessRun(
         startedAt: startedAt,
         platform: platform,
         deviceId: deviceId,
+        compiledSuites: selection.compiledSuites,
         error: CockpitApiError(
           code: blocked ? 'launchBlocked' : 'launchFailed',
           category: blocked
@@ -2124,6 +2115,14 @@ Future<CockpitVerifyLaunchedSession> _defaultVerifySessionLauncher({
   required CockpitDecodedWorldDocument? world,
   required Duration timeout,
 }) async {
+  if (platform == 'web') {
+    return launchCockpitWebVerifySession(
+      request: request,
+      deviceId: deviceId,
+      world: world,
+      timeout: timeout,
+    );
+  }
   final sessionPort = await cockpitAllocateHostPort();
   final launched = await CockpitLaunchRemoteSessionService().launch(
     CockpitLaunchRemoteSessionRequest(
@@ -2145,10 +2144,205 @@ Future<CockpitVerifyLaunchedSession> _defaultVerifySessionLauncher({
   );
   final status = launched.health;
   final appId = handle.effectivePlatformAppId ?? handle.appId;
+  final stopper = CockpitPlatformAppStopper();
+  return _buildVerifyLaunchedSession(
+    request: request,
+    platform: platform,
+    deviceId: deviceId,
+    handle: handle,
+    client: client,
+    status: status,
+    appId: appId,
+    world: world,
+    close: () => stopper.stop(appHandle),
+    forceAbort: () => stopper.stop(appHandle),
+    includeSystemControl: true,
+  );
+}
+
+/// Launches a Flutter Web verify session backed by a local
+/// [CockpitWebRemoteSessionBridgeServer] and tears down both the Flutter
+/// process and bridge server on close or startup failure.
+Future<CockpitVerifyLaunchedSession> launchCockpitWebVerifySession({
+  required CockpitVerifyRequest request,
+  required String deviceId,
+  required CockpitDecodedWorldDocument? world,
+  required Duration timeout,
+  CockpitDevelopmentSessionMachineLauncher? machineLauncher,
+  CockpitWebRemoteSessionBridgeServer Function({
+    required String deviceId,
+    required String authToken,
+  })?
+  bridgeFactory,
+  Future<String> Function(List<String> command, {String? workingDirectory})?
+  flutterVersionReader,
+}) async {
+  final deadline = DateTime.now().toUtc().add(timeout);
+  final authToken = CockpitSecureTokenGenerator().nextToken();
+  final launchId = CockpitSecureTokenGenerator().nextResourceId('v');
+  final bridge = bridgeFactory != null
+      ? bridgeFactory(deviceId: deviceId, authToken: authToken)
+      : CockpitWebRemoteSessionBridgeServer(
+          bindHost: '127.0.0.1',
+          bindPort: 0,
+          authToken: authToken,
+          recordingAdapter: cockpitResolveBrowserRecordingAdapter(
+            deviceId: deviceId,
+          ),
+        );
+  CockpitRemoteAuthDartDefineFile? authFile;
+  CockpitFlutterRunMachineClient? machineClient;
+  var bridgeStarted = false;
+  var closed = false;
+
+  Future<void> teardown() async {
+    if (closed) return;
+    closed = true;
+    try {
+      final activeClient = machineClient;
+      if (activeClient != null) {
+        final appId = activeClient.currentAppId;
+        if (appId != null && appId.isNotEmpty) {
+          try {
+            await activeClient
+                .stop(appId: appId)
+                .timeout(const Duration(seconds: 5));
+          } on Object {
+            // Best-effort graceful stop before terminating the process.
+          }
+        }
+        await activeClient.dispose(terminateProcess: true);
+      }
+    } finally {
+      if (bridgeStarted) {
+        await bridge.close();
+      }
+      await authFile?.delete();
+    }
+  }
+
+  try {
+    await bridge.start();
+    bridgeStarted = true;
+    authFile = await CockpitRemoteAuthDartDefineFile.create(authToken);
+    final flutterCommand = <String>[cockpitFlutterExecutable()];
+    final flutterVersion = flutterVersionReader != null
+        ? await flutterVersionReader(
+            flutterCommand,
+            workingDirectory: request.layout.workspaceRoot,
+          )
+        : await cockpitReadFlutterVersionForCommand(
+            flutterCommand,
+            workingDirectory: request.layout.workspaceRoot,
+          );
+    final remaining = deadline.difference(DateTime.now().toUtc());
+    if (remaining <= Duration.zero) {
+      throw TimeoutException('Web verify session launch timed out.');
+    }
+    final launcher =
+        machineLauncher ?? CockpitDevelopmentSessionMachineLauncher();
+    final launched = await launcher.launchWithLifecycle(
+      CockpitLaunchDevelopmentMachineSessionRequest(
+        projectDir: request.layout.workspaceRoot,
+        target: request.layout.entrypoint,
+        platform: 'web',
+        deviceId: deviceId,
+        sessionPort: bridge.baseUri.port,
+        hostPort: bridge.baseUri.port,
+        launchTimeout: remaining,
+        flutterVersion: flutterVersion,
+        flutterCommand: flutterCommand,
+        launchId: launchId,
+        authToken: authToken,
+        authTokenDartDefineFile: authFile.path,
+        awaitBootstrap: world != null,
+      ),
+      onMachineClientStarted: (started) => machineClient = started,
+    );
+    await authFile.delete();
+    authFile = null;
+    machineClient = launched.machineClient;
+    final handle = launched.remoteSessionHandle;
+    final client = CockpitRemoteSessionClient(
+      baseUri: bridge.baseUri,
+      authToken: authToken,
+    );
+    if (world != null) {
+      final bootstrapTimeout = deadline.difference(DateTime.now().toUtc());
+      if (bootstrapTimeout <= Duration.zero) {
+        throw TimeoutException(
+          'Web verify session timed out before world bootstrap.',
+        );
+      }
+      await cockpitBootstrapWorld(
+        baseUri: bridge.baseUri,
+        authToken: authToken,
+        world: world.world,
+        assets: world.assets,
+        timeout: bootstrapTimeout,
+        releaseBootstrap: true,
+      );
+    }
+    while (true) {
+      if (await client.ready()) break;
+      final exitCode = machineClient?.lastExitCode;
+      if (exitCode != null) {
+        throw StateError(
+          'Flutter Web session exited before /ready (exitCode=$exitCode): '
+          '${machineClient?.recentDiagnosticSummary ?? ''}',
+        );
+      }
+      final left = deadline.difference(DateTime.now().toUtc());
+      if (left <= Duration.zero) {
+        throw TimeoutException(
+          'Web verify session did not become ready at ${bridge.baseUri}/ready.',
+        );
+      }
+      const poll = Duration(milliseconds: 200);
+      await Future<void>.delayed(left < poll ? left : poll);
+    }
+    final status = await client.readStatus();
+    final appId = handle.effectivePlatformAppId ?? handle.appId;
+    return await _buildVerifyLaunchedSession(
+      request: request,
+      platform: 'web',
+      deviceId: deviceId,
+      handle: handle,
+      client: client,
+      status: status,
+      appId: appId,
+      world: world,
+      close: teardown,
+      forceAbort: teardown,
+      includeSystemControl: false,
+      appExitCode: () => machineClient?.lastExitCode,
+      stderrOutput: () => machineClient?.recentDiagnosticSummary ?? '',
+    );
+  } on Object {
+    await teardown();
+    rethrow;
+  }
+}
+
+Future<CockpitVerifyLaunchedSession> _buildVerifyLaunchedSession({
+  required CockpitVerifyRequest request,
+  required String platform,
+  required String deviceId,
+  required CockpitRemoteSessionHandle handle,
+  required CockpitRemoteSessionClient client,
+  required CockpitRemoteSessionStatus status,
+  required String appId,
+  required CockpitDecodedWorldDocument? world,
+  required Future<void> Function() close,
+  required Future<void> Function() forceAbort,
+  required bool includeSystemControl,
+  int? Function()? appExitCode,
+  String Function()? stderrOutput,
+}) async {
   CockpitSystemTestAutomationAdapter? systemAutomation;
   CockpitSystemTestCaptureAdapter? systemCapture;
   CockpitSystemTestRecordingAdapter? systemRecording;
-  if (appId.trim().isNotEmpty) {
+  if (includeSystemControl && appId.trim().isNotEmpty) {
     final systemControl = CockpitSystemControlService();
     final systemActions = CockpitSystemControlActionService(
       systemControlService: systemControl,
@@ -2193,10 +2387,11 @@ Future<CockpitVerifyLaunchedSession> _defaultVerifySessionLauncher({
       // Secondary native driver is optional when unavailable on the host.
     }
   }
-  final stopper = CockpitPlatformAppStopper();
   return CockpitVerifyLaunchedSession(
     appId: appId,
     processName: appId.isEmpty ? platform : appId,
+    appExitCode: appExitCode,
+    stderrOutput: stderrOutput,
     session: CockpitWorkerHealthySession(
       sessionId: 'verify_${handle.deviceId}_${handle.hostPort}',
       targetId: _sanitizeProtocolId(
@@ -2229,9 +2424,9 @@ Future<CockpitVerifyLaunchedSession> _defaultVerifySessionLauncher({
       systemCaptureAdapter: systemCapture,
       systemRecordingAdapter: systemRecording,
       healthCheck: () async => await client.ping() && await client.ready(),
-      forceAbort: () => stopper.stop(appHandle),
+      forceAbort: forceAbort,
     ),
-    close: () => stopper.stop(appHandle),
+    close: close,
   );
 }
 
@@ -2701,13 +2896,76 @@ CockpitTestSuiteReport _buildLaunchFailureReport({
   required String platform,
   required String deviceId,
   required CockpitApiError error,
+  List<CockpitCompiledTestSuite> compiledSuites =
+      const <CockpitCompiledTestSuite>[],
 }) {
   final now = DateTime.now().toUtc();
-  final suite = CockpitTestSuite(
-    id: suiteId,
-    cases: const <CockpitTestSuiteEntry>[],
-    report: CockpitTestSuiteReportPolicy(formats: _reportFormatsFor(request)),
+  final reportPolicy = CockpitTestSuiteReportPolicy(
+    formats: _reportFormatsFor(request),
   );
+  final CockpitTestSuite suite;
+  if (compiledSuites.length == 1) {
+    final single = compiledSuites.single.suite;
+    suite = CockpitTestSuite(
+      id: single.id,
+      name: single.name,
+      description: single.description,
+      tags: single.tags,
+      cases: single.cases,
+      fixtures: single.fixtures,
+      matrix: single.matrix,
+      execution: single.execution,
+      report: reportPolicy,
+      includeTags: single.includeTags,
+      excludeTags: single.excludeTags,
+      extensions: single.extensions,
+    );
+  } else {
+    final entries = <CockpitTestSuiteEntry>[];
+    final seenIds = <String>{};
+    for (final compiled in compiledSuites) {
+      for (final entry in compiled.suite.cases) {
+        if (entries.length >= 10000) break;
+        final id = seenIds.add(entry.id)
+            ? entry.id
+            : _sanitizeProtocolId(
+                '${compiled.suite.id}_${entry.id}_${entries.length}',
+                fallback: 'case_${entries.length}',
+              );
+        seenIds.add(id);
+        entries.add(
+          CockpitTestSuiteEntry(id: id, source: entry.source, tags: entry.tags),
+        );
+      }
+    }
+    if (entries.isEmpty) {
+      entries.add(
+        CockpitTestSuiteEntry(
+          id: 'session_launch',
+          source: CockpitTestSuiteInlineCaseSource(
+            testCase: CockpitTestCase.fromJson(const <String, Object?>{
+              'schemaVersion': 'cockpit.test/v2',
+              'kind': 'case',
+              'id': 'session_launch',
+              'name': 'Session launch',
+              'target': <String, Object?>{
+                'platform': 'flutter',
+                'targetKind': 'flutterApp',
+                'plane': 'semantic',
+              },
+              'steps': <Object?>[
+                <String, Object?>{
+                  'stepId': 'launch',
+                  'action': <String, Object?>{'type': 'waitForUiIdle'},
+                },
+              ],
+            }),
+          ),
+        ),
+      );
+    }
+    suite = CockpitTestSuite(id: suiteId, cases: entries, report: reportPolicy);
+  }
   return CockpitTestSuiteReport(
     projectId: projectId,
     workspaceId: workspaceId,
@@ -2720,7 +2978,7 @@ CockpitTestSuiteReport _buildLaunchFailureReport({
             error.category == CockpitErrorCategory.unsupported
         ? CockpitRunOutcome.blocked
         : CockpitRunOutcome.internalError,
-    stability: CockpitRunStability.unknown,
+    stability: CockpitRunStability.stable,
     startedAt: startedAt,
     finishedAt: now,
     durationMs: now.difference(startedAt).inMilliseconds,

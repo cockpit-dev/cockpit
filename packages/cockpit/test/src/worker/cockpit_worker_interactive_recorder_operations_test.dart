@@ -4,9 +4,11 @@ import 'dart:io';
 import 'package:cockpit/src/application/cockpit_app_handle.dart';
 import 'package:cockpit/src/application/cockpit_app_temp_store.dart';
 import 'package:cockpit/src/application/cockpit_application_service_exception.dart';
+import 'package:cockpit/src/application/cockpit_interaction_recording_service.dart';
 import 'package:cockpit/src/foundation/cockpit_locked_json_store.dart';
 import 'package:cockpit/src/foundation/cockpit_permissions.dart';
 import 'package:cockpit/src/session/cockpit_remote_session_handle.dart';
+import 'package:cockpit/src/test/cockpit_test_document_compiler.dart';
 import 'package:cockpit/src/worker/cockpit_worker_application_support.dart';
 import 'package:cockpit/src/worker/cockpit_worker_artifact_retainer.dart';
 import 'package:cockpit/src/worker/cockpit_worker_development_session_runtime.dart';
@@ -266,6 +268,136 @@ void main() {
       expect(clearedExport.containsKey('captureWorld'), isFalse);
     },
   );
+
+  test(
+    'end-to-end recorder stop and exportFlow(generateAssertions: true) preserve fromRouteName, target, and compile cleanly',
+    () async {
+      final harness = await _Harness.create();
+      addTearDown(harness.dispose);
+      final recordedSteps = <CockpitInteractionStep>[
+        CockpitInteractionStep(
+          stepId: 's1',
+          kind: CockpitInteractionStepKind.tap,
+          locatorCandidates: <CockpitLocatorCandidate>[
+            CockpitLocatorCandidate(
+              kind: 'key',
+              selector: CockpitSelector.format(
+                const CockpitLocator(key: 'open-settings-action'),
+              ),
+              score: 4,
+            ),
+          ],
+          routeName: '/inbox',
+          phase: CockpitRecorderPhase.recording,
+          recordedAt: DateTime.utc(2026, 12, 31, 11),
+        ),
+        CockpitInteractionStep(
+          stepId: 's2',
+          kind: CockpitInteractionStepKind.routeChange,
+          routeName: '/settings',
+          fromRouteName: '/inbox',
+          phase: CockpitRecorderPhase.recording,
+          recordedAt: DateTime.utc(2026, 12, 31, 11, 0, 1),
+        ),
+        CockpitInteractionStep(
+          stepId: 's3',
+          kind: CockpitInteractionStepKind.routeChange,
+          routeName: '/inbox',
+          fromRouteName: '/settings',
+          phase: CockpitRecorderPhase.recording,
+          recordedAt: DateTime.utc(2026, 12, 31, 11, 0, 2),
+        ),
+      ];
+      final converted = const CockpitRecordedFlowConverter().convert(
+        caseId: 'macos_live_rec2',
+        steps: recordedSteps,
+        sessionId: 'r1',
+      );
+      final convertedJson = converted.toJson();
+      final convertedYaml = const CockpitTestDocumentYamlWriter().write(
+        convertedJson,
+      );
+      final session = CockpitInteractionRecordingSession(
+        sessionId: 'r1',
+        phase: CockpitRecorderPhase.stopped,
+        startedAt: DateTime.utc(2026, 12, 31, 11),
+        endedAt: DateTime.utc(2026, 12, 31, 11, 0, 3),
+        stepCount: recordedSteps.length,
+      );
+      harness.app
+        ..stepsOverride = recordedSteps
+            .map((step) => step.toJson())
+            .toList(growable: false)
+        ..exportPayloadOverride = <String, Object?>{
+          'session': session.toJson(),
+          'steps': recordedSteps
+              .map((step) => step.toJson())
+              .toList(growable: false),
+          'caseDocument': convertedJson,
+          'caseYaml': convertedYaml,
+        };
+
+      final recordingService = CockpitInteractionRecordingService.forOperations(
+        sessionId: harness.sessionId,
+        execute: (kind, input) async {
+          final now = DateTime.now().toUtc();
+          return CockpitOperationResult(
+            operationId: 'operation-$kind',
+            kind: kind,
+            lifecycle: CockpitOperationLifecycle.completed,
+            outcome: CockpitOperationOutcome.succeeded,
+            submittedAt: now,
+            startedAt: now,
+            finishedAt: now,
+            workspaceId: 'workspaceA',
+            output: await harness.execute(kind, input),
+          );
+        },
+      );
+
+      final stopped = await recordingService.stop();
+      final stoppedSteps = (stopped['steps']! as List<Object?>)
+          .cast<Map<String, Object?>>();
+      expect(stoppedSteps[1]['fromRouteName'], '/inbox');
+      expect(stoppedSteps[2]['fromRouteName'], '/settings');
+
+      final exported = await recordingService.exportFlow(
+        generateAssertions: true,
+      );
+      expect(exported.bundle.steps[1].fromRouteName, '/inbox');
+      expect(exported.bundle.steps[2].fromRouteName, '/settings');
+      expect(exported.bundle.caseDocument['target'], const <String, Object?>{
+        'platform': 'flutter',
+        'targetKind': 'flutterApp',
+        'plane': 'semantic',
+      });
+
+      final compiled = const CockpitTestDocumentCompiler().compile(
+        exported.bundle.caseYaml,
+        format: CockpitDocumentFormat.yaml,
+      );
+      expect(
+        compiled.isSuccess,
+        isTrue,
+        reason: compiled.diagnostics.map((d) => d.message).join('; '),
+      );
+      final testCase = compiled.requireCase().testCase;
+      expect(testCase.steps, hasLength(3));
+      final actions = testCase.steps
+          .map(
+            (step) =>
+                (step.operation as CockpitTestActionOperationTemplate).action,
+          )
+          .toList(growable: false);
+      expect(actions[0].kind, CockpitTestActionKind.tap);
+      expect(actions[1].kind, CockpitTestActionKind.waitFor);
+      expect(actions[1].condition?.kind, CockpitTestConditionKind.route);
+      expect(actions[1].condition?.route?.value, '/settings');
+      expect(actions[2].kind, CockpitTestActionKind.waitFor);
+      expect(actions[2].condition?.kind, CockpitTestConditionKind.route);
+      expect(actions[2].condition?.route?.value, '/inbox');
+    },
+  );
 }
 
 final class _Harness {
@@ -442,6 +574,8 @@ final class _FakeRecorderApp {
 
   bool idle = false;
   bool failPause = false;
+  List<Map<String, Object?>>? stepsOverride;
+  Map<String, Object?>? exportPayloadOverride;
 
   Uri get endpoint => Uri.parse('http://127.0.0.1:${_server.port}');
 
@@ -487,7 +621,7 @@ final class _FakeRecorderApp {
         request.response.write(
           jsonEncode(<String, Object?>{
             'session': _session('stopped'),
-            'steps': _steps,
+            'steps': stepsOverride ?? _steps,
           }),
         );
       case ('GET', '/recorder/session'):
@@ -503,21 +637,24 @@ final class _FakeRecorderApp {
         stepsQueries.add(after);
         request.response.write(
           jsonEncode(<String, Object?>{
-            'steps': _steps.skip(int.parse(after)).toList(),
-            'total': stepCount,
+            'steps': (stepsOverride ?? _steps).skip(int.parse(after)).toList(),
+            'total': (stepsOverride ?? _steps).length,
           }),
         );
       case ('GET', '/recorder/export'):
         request.response.write(
-          jsonEncode(<String, Object?>{
-            'session': _session('recording'),
-            'steps': _steps,
-            'caseDocument': <String, Object?>{
-              'id': 'recorded-r1',
-              'schemaVersion': 'cockpit.test/v2',
-            },
-            'caseYaml': caseYaml,
-          }),
+          jsonEncode(
+            exportPayloadOverride ??
+                <String, Object?>{
+                  'session': _session('recording'),
+                  'steps': stepsOverride ?? _steps,
+                  'caseDocument': <String, Object?>{
+                    'id': 'recorded-r1',
+                    'schemaVersion': 'cockpit.test/v2',
+                  },
+                  'caseYaml': caseYaml,
+                },
+          ),
         );
       default:
         request.response.statusCode = HttpStatus.notFound;

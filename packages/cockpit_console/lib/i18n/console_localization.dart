@@ -1,11 +1,15 @@
 import 'strings.g.dart';
 
 /// Configures locale-specific behavior before the application starts.
-Future<void> initializeConsoleLocalization() async {
+Future<void> initializeConsoleLocalization({AppLocale? locale}) async {
   await LocaleSettings.setPluralResolver(
     locale: AppLocale.zhCn,
     cardinalResolver: _resolveChineseCardinal,
   );
+  if (locale != null) {
+    await LocaleSettings.setLocale(locale);
+    return;
+  }
   await LocaleSettings.useDeviceLocale();
 }
 

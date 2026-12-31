@@ -13,11 +13,13 @@ report:
   includePassedAttempts: true
 cases:
   - id: flutterSmoke
+    tags: [flutter]
     source:
       kind: file
       relativePath: cockpit/e2e/cases/console_flutter_smoke.case.yaml
       caseId: consoleFlutterSmoke
   - id: nativeSmoke
+    tags: [native]
     source:
       kind: file
       relativePath: cockpit/e2e/cases/console_native_smoke.case.yaml

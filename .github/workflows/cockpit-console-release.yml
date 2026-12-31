@@ -117,15 +117,37 @@ jobs:
       - name: Bootstrap workspace
         run: flutter pub get
 
+      - name: Install AOT cockpit CLI
+        run: |
+          mkdir -p "$RUNNER_TEMP/cockpit-bin" "$COCKPIT_HOME"
+          dart run tool/install_cockpit.dart --output "$RUNNER_TEMP/cockpit-bin/cockpit"
+          echo "$RUNNER_TEMP/cockpit-bin" >> "$GITHUB_PATH"
+
+      - name: Start Cockpit daemon
+        run: cockpit daemon start --yolo
+
       - name: Run Console regression suite via cockpit verify
         working-directory: packages/cockpit_console
         run: |
-          mkdir -p "$COCKPIT_HOME"
-          dart run cockpit verify \
+          EXTRA_ARGS=()
+          if [[ "${{ matrix.platform }}" == "macos" ]]; then
+            # Unattended macOS runners cannot grant TCC Screen Recording
+            # permission required by consoleNativeSmoke (nativePreferred).
+            EXTRA_ARGS=(--tag flutter)
+          fi
+          cockpit verify \
             --suite cockpit/e2e/suites/console_regression.suite.yaml \
+            "${EXTRA_ARGS[@]}" \
             --platform "${{ matrix.platform }}" \
             --isolated \
             --output-dir "$RUNNER_TEMP/console-release-e2e-reports"
+
+      - name: Stop Cockpit daemon
+        if: always()
+        run: |
+          if command -v cockpit >/dev/null 2>&1; then
+            cockpit daemon stop || true
+          fi
 
       - name: Stop Linux display server
         if: always() && matrix.platform == 'linux'

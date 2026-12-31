@@ -1,0 +1,80 @@
+schemaVersion: cockpit.test/v2
+kind: case
+id: demoShowcaseV5Web
+name: Showcase declarative actions (cross-platform)
+description: >-
+  Exercises declarative showcase actions (navigate, assertStyle, openDeepLink,
+  simulateLifecycle, setClipboard, assertWorldHits, and assertNoRuntimeErrors)
+  against the Web-safe showcase world without HTTP or WebSocket interception.
+tags: [acceptance, showcase, v5]
+target:
+  platform: flutter
+  targetKind: flutterApp
+  plane: semantic
+defaults:
+  commandTimeoutMs: 20000
+  cleanupTimeoutMs: 15000
+  failFast: true
+steps:
+  - stepId: waitForInbox
+    action:
+      type: waitFor
+      condition: {type: route, route: /inbox}
+  - stepId: applyShowcaseWebWorld
+    world: {file: worlds/showcase-web.world.yaml}
+  - stepId: verifyDemoDbSeedHit
+    action:
+      type: assertWorldHits
+      ruleId: demoDb.seed
+      minHits: 1
+  - stepId: previewTaskDetail
+    action:
+      type: navigate
+      path: /tasks/detail-preview
+      query: {tab: overview}
+      params:
+        task:
+          id: preview-42
+          title: Review release checklist
+          priority: high
+        initialTab: 0
+        readOnly: true
+      mode: push
+  - stepId: verifyDetailStyle
+    action:
+      type: assertStyle
+      locator: {testId: task-detail-readonly-badge}
+      style:
+        backgroundColor: '#FF2A221A'
+        localPadding: {top: 3, right: 8, bottom: 3, left: 8}
+  - stepId: writeClipboardNotice
+    action:
+      type: setClipboard
+      text: cockpit-demo-showcase-token
+  - stepId: simulateBackgroundResume
+    action:
+      type: simulateLifecycle
+      state: resumed
+  - stepId: openInboxDeepLink
+    action:
+      type: openDeepLink
+      url: cockpitdemo://app/inbox
+  - stepId: verifyNoRuntimeErrors
+    action:
+      type: assertNoRuntimeErrors
+      includeWarnings: false
+      ignoreErrorPatterns:
+        - 'text_painter\.dart.*debugSize == size'
+finally:
+  - stepId: clearShowcaseWebWorld
+    clearWorld: {}
+  - stepId: restoreInboxRoot
+    action:
+      type: navigate
+      path: /inbox
+      mode: reset
+  - stepId: verifyInboxRestored
+    timeoutMs: 20000
+    action:
+      type: waitFor
+      condition: {type: route, route: /inbox}

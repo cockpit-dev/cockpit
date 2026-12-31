@@ -16,6 +16,7 @@ final class CockpitRemoteSessionServer {
     required CockpitRemoteRecordingStopper stopRecording,
     CockpitRemoteInteractionRecorderProvider? recorderProvider,
     CockpitRemoteWorldControllerProvider? worldControllerProvider,
+    CockpitRemoteUiIdleWaiter? waitForUiIdle,
     CockpitRemoteBootstrapReleaseHandler? onBootstrapRelease,
     CockpitRemoteCapturedBodyReader? capturedBodyReader,
     CockpitRemotePerformanceStarter? startPerformance,

@@ -59,6 +59,12 @@ typedef CockpitRemoteInteractionRecorderProvider =
     CockpitInteractionRecorder? Function();
 typedef CockpitRemoteWorldControllerProvider =
     CockpitWorldController? Function();
+typedef CockpitRemoteUiIdleWaiter =
+    Future<bool> Function({
+      Duration? quietWindow,
+      Duration? timeout,
+      bool? includeNetworkIdle,
+    });
 typedef CockpitRemoteBootstrapReleaseHandler = Future<void> Function();
 typedef CockpitRemoteCapturedBodyReader =
     Map<String, Object?>? Function(String requestId);
@@ -76,6 +82,7 @@ const Duration _defaultCommandExecutionTimeout = Duration(seconds: 30);
 // Strictly larger than the executor's 250ms hard-timeout grace so the
 // executor's diagnostic-rich timeout always wins over this generic one.
 const Duration _commandExecutionTimeoutGrace = Duration(milliseconds: 600);
+const Duration _worldEnvironmentSettleTimeout = Duration(milliseconds: 600);
 const int _snapshotTransportTargetLimit = 24;
 const int _snapshotTransportTextLimit = 512;
 
@@ -179,6 +186,7 @@ final class CockpitRemoteSessionEndpointHandler {
     required CockpitRemoteRecordingStopper stopRecording,
     CockpitRemoteInteractionRecorderProvider? recorderProvider,
     CockpitRemoteWorldControllerProvider? worldControllerProvider,
+    CockpitRemoteUiIdleWaiter? waitForUiIdle,
     CockpitRemoteBootstrapReleaseHandler? onBootstrapRelease,
     CockpitRemoteCapturedBodyReader? capturedBodyReader,
     CockpitRemotePerformanceStarter? startPerformance,
@@ -196,6 +204,7 @@ final class CockpitRemoteSessionEndpointHandler {
        _stopRecording = stopRecording,
        _recorderProvider = recorderProvider,
        _worldControllerProvider = worldControllerProvider,
+       _waitForUiIdle = waitForUiIdle,
        _onBootstrapRelease = onBootstrapRelease,
        _capturedBodyReader = capturedBodyReader,
        _startPerformance = startPerformance,
@@ -218,6 +227,7 @@ final class CockpitRemoteSessionEndpointHandler {
   final CockpitRemoteRecordingStopper _stopRecording;
   final CockpitRemoteInteractionRecorderProvider? _recorderProvider;
   final CockpitRemoteWorldControllerProvider? _worldControllerProvider;
+  final CockpitRemoteUiIdleWaiter? _waitForUiIdle;
   final CockpitRemoteBootstrapReleaseHandler? _onBootstrapRelease;
   final CockpitRemoteCapturedBodyReader? _capturedBodyReader;
   final CockpitRemotePerformanceStarter? _startPerformance;
@@ -432,6 +442,9 @@ final class CockpitRemoteSessionEndpointHandler {
             world,
             persist: _persistsWorldChange(request.uri.queryParameters),
           );
+          if (world.environment != null) {
+            await _bestEffortSettleEnvironment();
+          }
           return CockpitRemoteSessionEndpointResponse.json(result.toJson());
         case ('POST', '/world/clear'):
           final controller = _worldControllerProvider?.call();
@@ -665,6 +678,23 @@ final class CockpitRemoteSessionEndpointHandler {
   bool _persistsWorldChange(Map<String, String> queryParameters) {
     final raw = queryParameters['persist'];
     return raw == null || raw.isEmpty || _parseQueryBool('persist', raw);
+  }
+
+  /// Wait briefly for MaterialApp theme/MediaQuery transitions triggered by an
+  /// L2 environment override so follow-up commands see the settled frame.
+  Future<void> _bestEffortSettleEnvironment() async {
+    final waiter = _waitForUiIdle;
+    if (waiter == null) {
+      return;
+    }
+    try {
+      await waiter(
+        timeout: _worldEnvironmentSettleTimeout,
+        includeNetworkIdle: false,
+      );
+    } on Object {
+      // Settling is best-effort; the world override has already committed.
+    }
   }
 
   String? _worldAssetDigest(String routePath) {

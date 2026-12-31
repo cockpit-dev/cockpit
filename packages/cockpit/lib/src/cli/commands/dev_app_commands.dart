@@ -125,18 +125,28 @@ CockpitLeafCommand cockpitDevInspectStyleCommand(
       throw const FormatException('--max-nodes must be between 1 and 500.');
     }
     final rawSelector = arguments.rest.firstOrNull?.trim();
-    final locator = rawSelector == null || rawSelector.isEmpty
+    final selector = rawSelector == null || rawSelector.isEmpty
         ? null
-        : CockpitSelector.parse(rawSelector);
-    return dev.runCommand(
+        : CockpitSelector.format(CockpitSelector.parse(rawSelector));
+    final read = await dev.invokeRead(
       await runtime.resolveDevelopmentSession(arguments.option('session')),
+      'ui.inspectStyle',
+      <String, Object?>{'maxNodes': ?maxNodes, 'selector': ?selector},
+    );
+    final unavailable = read.unavailable;
+    if (unavailable != null) {
+      return dev.writeUnavailable(
+        action: 'inspect-style',
+        resolution: unavailable,
+      );
+    }
+    final result = read.result!;
+    return dev.writeOperation(
       action: 'inspect-style',
-      command: dev.command(
-        type: CockpitCommandType.inspectStyle,
-        locator: locator,
-        timeout: runtime.operationTimeout,
-        parameters: <String, Object?>{'maxNodes': ?maxNodes},
-      ),
+      session: read.session,
+      result: result,
+      state: result.output,
+      changed: read.changed,
     );
   },
 );

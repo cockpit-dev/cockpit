@@ -1187,6 +1187,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
         startRecording: startRecording,
         stopRecording: stopRecording,
         recorderProvider: () => _interactionRecorder,
+        waitForUiIdle: waitForUiIdle,
         startPerformance: startPerformance,
         stopPerformance: stopPerformance,
         onCommandTimeout: cancelActiveRemoteCommand,
@@ -1215,6 +1216,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
         stopRecording: stopRecording,
         recorderProvider: () => _interactionRecorder,
         worldControllerProvider: () => FlutterCockpit.binding.worldController,
+        waitForUiIdle: waitForUiIdle,
         onBootstrapRelease: FlutterCockpit.binding.releaseBootstrap,
         capturedBodyReader: (id) => FlutterCockpit.binding.httpNetworkObserver
             ?.readCapturedBody(id)
@@ -1259,6 +1261,7 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       stopRecording: stopRecording,
       recorderProvider: () => _interactionRecorder,
       worldControllerProvider: () => FlutterCockpit.binding.worldController,
+      waitForUiIdle: waitForUiIdle,
       onBootstrapRelease: FlutterCockpit.binding.releaseBootstrap,
       capturedBodyReader: (id) => FlutterCockpit.binding.httpNetworkObserver
           ?.readCapturedBody(id)

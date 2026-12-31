@@ -1235,6 +1235,132 @@ void main() {
   });
 
   test(
+    'target.launch and session.development.launch exempt world subtree paths only',
+    () async {
+      final recorded = <String, Map<String, Object?>>{};
+      final adapters = CockpitWorkspaceApplicationAdapters(
+        workspaceId: workspaceId,
+        backend: _RecordingLaunchBackend(recorded),
+        resourceResolver: _LaunchResourceResolver(),
+      ).create();
+      final registry = CockpitWorkspaceOperationRegistry(
+        workspaceId: workspaceId,
+        workspaceRoot: workspaceRoot,
+        adapters: adapters,
+        resourceAuthority: _RecordingResourceAuthority(),
+        operationJournal: CockpitInMemoryWorkerOperationJournal(),
+        terminateUnsafeWorker: () async {},
+      );
+      final server = CockpitWorkerServer(
+        workspaceId: workspaceId,
+        engineVersion: engineVersion,
+        workspaceRoot: workspaceRoot,
+        supportedFeatures: const <String>[],
+        operations: registry,
+        events: CockpitWorkerMemoryEventExchange(),
+      );
+      final harness = _PeerHarness(server.handle);
+      server.bindPeer(harness.server);
+      harness.start();
+      addTearDown(harness.close);
+      await _initialize(
+        harness.client,
+        workspaceId: workspaceId,
+        engineVersion: engineVersion,
+        workspaceRoot: workspaceRoot,
+        supportedFeatures: const <String>[],
+      );
+
+      final world = <String, Object?>{
+        'schemaVersion': 'cockpit.world/v1',
+        'world': 'sync-health-degraded',
+        'http': <Object?>[
+          <String, Object?>{
+            'id': 'r1',
+            'path': '/sync/health',
+            'status': 503,
+            'json': const <String, Object?>{'status': 'degraded'},
+          },
+        ],
+        'ws': <Object?>[
+          <String, Object?>{'id': 'w1', 'path': '/ws/updates'},
+        ],
+      };
+
+      for (final kind in const <String>[
+        'target.launch',
+        'session.development.launch',
+      ]) {
+        final accepted = await _callOperation(
+          harness.client,
+          CockpitOperationInvocation(
+            kind: kind,
+            workspaceId: workspaceId,
+            idempotencyKey: CockpitIdempotencyKey('world-ok-$kind'),
+            input: <String, Object?>{
+              'targetId': 'target-1',
+              if (kind == 'target.launch') 'mode': 'development',
+              'world': world,
+            },
+            deadline: _deadline(),
+          ),
+        );
+        expect(
+          accepted.outcome,
+          CockpitOperationOutcome.succeeded,
+          reason: '${accepted.failure?.toJson()}',
+        );
+        expect(recorded[kind]?['world'], world);
+
+        final rejectedTopLevel = await _callOperation(
+          harness.client,
+          CockpitOperationInvocation(
+            kind: kind,
+            workspaceId: workspaceId,
+            idempotencyKey: CockpitIdempotencyKey('top-path-$kind'),
+            input: <String, Object?>{
+              'targetId': 'target-1',
+              'path': '/tmp/host-secret',
+              'world': world,
+            },
+            deadline: _deadline(),
+          ),
+        );
+        expect(rejectedTopLevel.outcome, CockpitOperationOutcome.failed);
+        expect(
+          rejectedTopLevel.failure?.primary.code,
+          CockpitErrorCode.invalidRequest,
+        );
+        expect(
+          rejectedTopLevel.failure?.primary.message,
+          contains('opaque ids: path'),
+        );
+
+        final rejectedNested = await _callOperation(
+          harness.client,
+          CockpitOperationInvocation(
+            kind: kind,
+            workspaceId: workspaceId,
+            idempotencyKey: CockpitIdempotencyKey('nested-world-path-$kind'),
+            input: <String, Object?>{
+              'targetId': 'target-1',
+              'launchConfiguration': const <String, Object?>{
+                'world': <String, Object?>{'path': '/tmp/host-secret'},
+              },
+            },
+            deadline: _deadline(),
+          ),
+        );
+        expect(rejectedNested.outcome, CockpitOperationOutcome.failed);
+        expect(
+          rejectedNested.failure?.primary.code,
+          CockpitErrorCode.invalidRequest,
+        );
+      }
+    },
+  );
+
+  test(
     'dispatcher re-admits case.run with the same run and a new attempt',
     () async {
       final fixture = await _CaseRecoveryFixture.create();
@@ -2682,4 +2808,33 @@ final class _SerialHeartbeatAuthority
     CockpitWorkerResourceGrant grant, {
     required bool cancel,
   }) async {}
+}
+
+final class _LaunchResourceResolver
+    implements CockpitWorkerApplicationResourceResolver {
+  @override
+  Future<CockpitWorkerApplicationResourcePlan> resolveApplicationResourcePlan({
+    required String kind,
+    required Map<String, Object?> input,
+  }) async => CockpitWorkerApplicationResourcePlan(
+    primaryResourceId: 'device_resource_A',
+    requiresPort: false,
+  );
+}
+
+final class _RecordingLaunchBackend implements CockpitWorkerApplicationBackend {
+  _RecordingLaunchBackend(this.recorded);
+
+  final Map<String, Map<String, Object?>> recorded;
+
+  @override
+  Future<Map<String, Object?>> execute({
+    required String kind,
+    required Map<String, Object?> input,
+    required CockpitWorkspaceOperationContext context,
+    required List<CockpitWorkerResourceGrant> grants,
+  }) async {
+    recorded[kind] = input;
+    return <String, Object?>{'kind': kind};
+  }
 }

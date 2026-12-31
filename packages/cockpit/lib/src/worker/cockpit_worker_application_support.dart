@@ -301,6 +301,14 @@ final class CockpitWorkerResultSanitizer {
     'loc',
     'route',
     'routeName',
+    'fromRouteName',
+    'toRouteName',
+  };
+  static const Set<String> _logicalPathContainerKeys = <String>{
+    'routes',
+    'actionResult',
+    'world',
+    'caseDocument',
   };
   static const Set<String> _logicalTextKeys = <String>{
     'cockpitId',
@@ -351,6 +359,8 @@ final class CockpitWorkerResultSanitizer {
     required Map<String, String> probeIds,
     required Map<String, String> artifactPaths,
     required bool artifactContext,
+    bool allowLogicalPath = false,
+    bool isCaseDocument = false,
     String? artifactRoot,
     String? key,
   }) async {
@@ -380,6 +390,8 @@ final class CockpitWorkerResultSanitizer {
         probeIds: probeIds,
         artifactPaths: artifactPaths,
         artifactContext: artifactContext,
+        allowLogicalPath: allowLogicalPath,
+        isCaseDocument: isCaseDocument,
         artifactRoot: artifactRoot,
       ),
       List<Object?>() => Future.wait<Object?>(
@@ -395,12 +407,17 @@ final class CockpitWorkerResultSanitizer {
             probeIds: probeIds,
             artifactPaths: artifactPaths,
             artifactContext: artifactContext,
+            allowLogicalPath: allowLogicalPath,
             artifactRoot: artifactRoot,
             key: key,
           ),
         ),
       ),
-      String() => _sanitizeString(value, key: key),
+      String() => _sanitizeString(
+        value,
+        key: key,
+        allowLogicalPath: allowLogicalPath,
+      ),
       _ => value,
     };
   }
@@ -416,6 +433,8 @@ final class CockpitWorkerResultSanitizer {
     required Map<String, String> probeIds,
     required Map<String, String> artifactPaths,
     required bool artifactContext,
+    required bool allowLogicalPath,
+    required bool isCaseDocument,
     required String? artifactRoot,
   }) async {
     final json = <String, Object?>{
@@ -495,7 +514,11 @@ final class CockpitWorkerResultSanitizer {
     }
     final result = <String, Object?>{};
     for (final entry in json.entries) {
-      if (_privateResultKeys.hasMatch(entry.key) ||
+      final isExemptLogicalPath = allowLogicalPath && entry.key == 'path';
+      final isExemptCaseTarget = isCaseDocument && entry.key == 'target';
+      if ((!isExemptLogicalPath &&
+              !isExemptCaseTarget &&
+              _privateResultKeys.hasMatch(entry.key)) ||
           _artifactSourceMapKeys.contains(entry.key)) {
         continue;
       }
@@ -512,6 +535,9 @@ final class CockpitWorkerResultSanitizer {
         artifactPaths: localArtifactPaths,
         artifactContext:
             artifactContext || _artifactContainerKeys.contains(entry.key),
+        allowLogicalPath:
+            allowLogicalPath || _logicalPathContainerKeys.contains(entry.key),
+        isCaseDocument: entry.key == 'caseDocument',
         artifactRoot: localArtifactRoot,
       );
     }
@@ -519,13 +545,18 @@ final class CockpitWorkerResultSanitizer {
     return result;
   }
 
-  String _sanitizeString(String value, {required String? key}) {
+  String _sanitizeString(
+    String value, {
+    required String? key,
+    required bool allowLogicalPath,
+  }) {
     final normalizedRoot = p.normalize(p.absolute(workspaceRoot));
     final redacted = value.replaceAll(normalizedRoot, '<workspace-path>');
     if (redacted != value) {
       return redacted;
     }
     if (_logicalPathKeys.contains(key)) return value;
+    if (allowLogicalPath && (key == 'path' || key == 'routes')) return value;
     if (_logicalTextKeys.contains(key) && _looksLikeSlashCommand(value)) {
       return value;
     }

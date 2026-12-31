@@ -1,17 +1,25 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
+import 'package:cockpit/src/application/cockpit_application_service_exception.dart';
+import 'package:cockpit/src/bridge/cockpit_web_remote_session_bridge_server.dart';
 import 'package:cockpit/src/cli/cockpit_cli_runtime.dart';
 import 'package:cockpit/src/cli/cockpit_command_runner.dart';
 import 'package:cockpit/src/cli/commands/verify_command.dart';
+import 'package:cockpit/src/config/cockpit_project_config.dart';
+import 'package:cockpit/src/development/cockpit_development_session_machine_launcher.dart';
+import 'package:cockpit/src/development/cockpit_flutter_run_machine_client.dart';
 import 'package:cockpit/src/foundation/cockpit_crash_evidence_collector.dart';
 import 'package:cockpit/src/foundation/cockpit_host_coordinator.dart';
 import 'package:cockpit/src/foundation/cockpit_world_document.dart';
 import 'package:cockpit/src/supervisor/cockpit_daemon_discovery.dart';
 import 'package:cockpit/src/test/cockpit_test_safety_policy.dart';
 import 'package:cockpit/src/worker/cockpit_case_run_adapter.dart';
+import 'package:cockpit/src/worker/cockpit_worker_logger.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:cockpit_protocol/cockpit_remote_bridge_protocol.dart';
 import 'package:lon/lon.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -173,6 +181,106 @@ steps:
       contains('a.case.yaml'),
     );
   });
+
+  test(
+    'CLI --exclude-tag unions with profile.excludeTags without replacing them',
+    () async {
+      writeCase('keep.case.yaml', 'keepCase');
+      writeCase('sys.case.yaml', 'sysCase');
+      writeCase('http.case.yaml', 'httpCase');
+      File(p.join(tempDir.path, 'cockpit', 'e2e', 'suites', 's.suite.yaml'))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('''
+schemaVersion: cockpit.test/v2
+kind: suite
+id: unionSuite
+tags: [acceptance]
+cases:
+  - id: keep
+    source:
+      kind: file
+      relativePath: cockpit/e2e/cases/keep.case.yaml
+      caseId: keepCase
+  - id: sys
+    tags: [requires-system-control]
+    source:
+      kind: file
+      relativePath: cockpit/e2e/cases/sys.case.yaml
+      caseId: sysCase
+  - id: http
+    tags: [requires-world-http]
+    source:
+      kind: file
+      relativePath: cockpit/e2e/cases/http.case.yaml
+      caseId: httpCase
+''');
+      File(p.join(tempDir.path, 'cockpit.yaml')).writeAsStringSync('''
+schemaVersion: cockpit.config/v1
+project:
+  name: union_demo
+profiles:
+  smoke:
+    suites: [cockpit/e2e/suites/s.suite.yaml]
+    tags: [acceptance]
+    excludeTags:
+      - requires-system-control
+      - requires-location-travel
+''');
+
+      CockpitVerifyRequest? captured;
+      final exitCode = await runVerify(
+        const <String>[
+          'verify',
+          '--profile',
+          'smoke',
+          '--exclude-tag',
+          'requires-world-http',
+          '--exclude-tag',
+          'requires-system-control',
+          '--isolated',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+        executor: (request) async {
+          captured = request;
+          return CockpitVerifyResult(
+            exitCode: cockpitVerifyPassedExitCode,
+            outcome: 'passed',
+            summary: 'ok',
+            layout: request.layout,
+          );
+        },
+      );
+      expect(exitCode, cockpitVerifyPassedExitCode);
+      expect(captured!.excludeTags, const <String>[
+        'requires-system-control',
+        'requires-location-travel',
+        'requires-world-http',
+      ]);
+
+      final preflightOut = StringBuffer();
+      final preflightCode = await runVerify(
+        const <String>[
+          'verify',
+          '--preflight',
+          '--profile',
+          'smoke',
+          '--exclude-tag',
+          'requires-world-http',
+          '--format',
+          'json',
+          '--view',
+          'full',
+        ],
+        stdout: preflightOut,
+        stderr: StringBuffer(),
+      );
+      expect(preflightCode, cockpitVerifyPassedExitCode);
+      final payload =
+          jsonDecode(preflightOut.toString()) as Map<String, Object?>;
+      expect(payload['selectedCases'], const <Object?>['unionSuite:keep']);
+    },
+  );
 
   test(
     'verify returns 2 on config/document errors and 3 on infrastructure error',
@@ -814,6 +922,10 @@ profiles:
       expect(seenWorld?.world.world, 'seeded');
       final payload = jsonDecode(stdout.toString()) as Map<String, Object?>;
       expect(payload['mode'], 'statelessExecution');
+      expect(payload['selectedCases'], const <Object?>[
+        'realSuite:first',
+        'realSuite:second',
+      ]);
       final bundle = CockpitTestReportBundle.fromJson(
         jsonDecode(File(p.join(outDir, 'report.json')).readAsStringSync()),
       );
@@ -1136,6 +1248,328 @@ profiles:
       );
       expect(symlinkCode, cockpitVerifyBlockedExitCode);
       expect(symlinkStdout.toString(), contains('symlinkRejected'));
+    },
+  );
+
+  test(
+    'launch failure writes report.json and handoff.lon without empty-suite FormatException',
+    () async {
+      writeCase('launch_fail.case.yaml', 'launchFailCase');
+      final blockedOut = p.join(tempDir.path, 'launch_blocked_out');
+      final blockedStdout = StringBuffer();
+      final blockedStderr = StringBuffer();
+      final blockedCode = await runVerify(
+        <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/launch_fail.case.yaml',
+          '--platform',
+          'android',
+          '--device',
+          'missing-emulator',
+          '--isolated',
+          '--output-dir',
+          blockedOut,
+          '--format',
+          'json',
+        ],
+        stdout: blockedStdout,
+        stderr: blockedStderr,
+        sessionLauncher:
+            ({
+              required request,
+              required platform,
+              required deviceId,
+              required world,
+              required timeout,
+            }) async {
+              throw const CockpitApplicationServiceException(
+                code: 'androidDeviceOffline',
+                message: 'missing-emulator',
+              );
+            },
+      );
+      expect(
+        blockedCode,
+        cockpitVerifyBlockedExitCode,
+        reason: 'stdout=$blockedStdout stderr=$blockedStderr',
+      );
+      expect(
+        File(p.join(blockedOut, 'report.json')).existsSync(),
+        isTrue,
+        reason: 'stdout=$blockedStdout stderr=$blockedStderr',
+      );
+      expect(File(p.join(blockedOut, 'handoff.lon')).existsSync(), isTrue);
+      expect(
+        File(p.join(blockedOut, 'report.json')).readAsStringSync(),
+        contains('missing-emulator'),
+      );
+
+      final crashOut = p.join(tempDir.path, 'launch_internal_out');
+      final crashCode = await runVerify(
+        <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/launch_fail.case.yaml',
+          '--platform',
+          'macos',
+          '--isolated',
+          '--output-dir',
+          crashOut,
+          '--format',
+          'json',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+        sessionLauncher:
+            ({
+              required request,
+              required platform,
+              required deviceId,
+              required world,
+              required timeout,
+            }) async {
+              throw StateError('flutter build exploded');
+            },
+      );
+      expect(crashCode, cockpitVerifyInfrastructureExitCode);
+      expect(File(p.join(crashOut, 'report.json')).existsSync(), isTrue);
+      expect(File(p.join(crashOut, 'handoff.lon')).existsSync(), isTrue);
+    },
+  );
+
+  test(
+    'verify supports --platform web --device chrome and tears down bridge + process',
+    () async {
+      writeCase('web_ok.case.yaml', 'webOkCase');
+      final webOut = p.join(tempDir.path, 'web_out');
+      String? seenPlatform;
+      String? seenDevice;
+      final webCode = await runVerify(
+        <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/web_ok.case.yaml',
+          '--platform',
+          'web',
+          '--device',
+          'chrome',
+          '--isolated',
+          '--output-dir',
+          webOut,
+          '--format',
+          'json',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+        sessionLauncher:
+            ({
+              required request,
+              required platform,
+              required deviceId,
+              required world,
+              required timeout,
+            }) async {
+              seenPlatform = platform;
+              seenDevice = deviceId;
+              return CockpitVerifyLaunchedSession(
+                appId: 'web-chrome',
+                session: CockpitWorkerHealthySession(
+                  sessionId: 's_web',
+                  targetId: 'web_chrome',
+                  deviceResourceId: 'device:web:chrome',
+                  resourceId: 'session:web',
+                  environment: CockpitTestTargetEnvironment.test,
+                  automationAdapter: RecordingAutomationAdapter(),
+                  healthCheck: () async => true,
+                ),
+                close: () async {},
+              );
+            },
+      );
+      expect(webCode, cockpitVerifyPassedExitCode);
+      expect(seenPlatform, 'web');
+      expect(seenDevice, 'chrome');
+
+      // Exercise launchCockpitWebVerifySession directly with a real loopback
+      // bridge server + WebSocket browser peer.
+      WebSocket? peerSocket;
+      late CockpitWebRemoteSessionBridgeServer createdBridge;
+      var processClosed = false;
+      final stdoutLines = StreamController<String>();
+      final exitCodeCompleter = Completer<int>();
+      final sentRequests = <String>[];
+      var expectedSessionId = '';
+      var worldApplied = false;
+
+      final fakeLauncher = CockpitDevelopmentSessionMachineLauncher(
+        machineClientStarter:
+            ({
+              required projectDir,
+              required target,
+              required deviceId,
+              flavor,
+              flutterCommand,
+              extraArgs = const <String>[],
+              environment,
+            }) async {
+              expect(deviceId, 'chrome');
+              for (final arg in extraArgs) {
+                const prefix =
+                    '--dart-define=FLUTTER_COCKPIT_REMOTE_LAUNCH_ID=';
+                if (arg.startsWith(prefix)) {
+                  expectedSessionId = arg.substring(prefix.length);
+                }
+              }
+              peerSocket = await WebSocket.connect(
+                createdBridge.connectUri.toString(),
+              );
+              peerSocket!.listen((raw) {
+                final req = CockpitRemoteBridgeRequest.fromJson(
+                  Map<String, Object?>.from(
+                    jsonDecode(raw as String) as Map<Object?, Object?>,
+                  ),
+                );
+                final path = Uri.parse(req.path).path;
+                sentRequests.add(path);
+                final Map<String, Object?> body = switch (path) {
+                  '/status' || '/health' => CockpitRemoteSessionStatus(
+                    sessionId: expectedSessionId,
+                    platform: 'web',
+                    transportType: 'remoteHttp',
+                    currentRouteName: '/inbox',
+                    capabilities: CockpitCapabilities(
+                      platform: 'web',
+                      transportType: 'remoteHttp',
+                      supportsInAppControl: true,
+                      supportsFlutterViewCapture: true,
+                      supportsNativeScreenCapture: false,
+                      supportsHostAutomation: false,
+                    ),
+                    recordingCapabilities: CockpitRecordingCapabilities(
+                      supportsNativeRecording: false,
+                    ),
+                    snapshot: CockpitSnapshot(routeName: '/inbox'),
+                    buildMode: 'debug',
+                    worldTransports: const <String>{'http'},
+                  ).toJson(),
+                  '/ready' => <String, Object?>{'ok': true, 'ready': true},
+                  '/world/apply' => () {
+                    worldApplied = true;
+                    return const <String, Object?>{
+                      'changed': true,
+                      'active': true,
+                      'world': 'demo-world',
+                    };
+                  }(),
+                  '/bootstrap/release' => const <String, Object?>{
+                    'released': true,
+                  },
+                  _ => const <String, Object?>{'ok': true},
+                };
+                peerSocket!.add(
+                  jsonEncode(
+                    CockpitRemoteBridgeResponse(
+                      requestId: req.requestId,
+                      statusCode: HttpStatus.ok,
+                      jsonBody: body,
+                    ).toJson(),
+                  ),
+                );
+              });
+              Timer.run(() {
+                stdoutLines.add(
+                  jsonEncode(<Object?>[
+                    <String, Object?>{
+                      'event': 'app.start',
+                      'params': const <String, Object?>{'appId': 'web-app-1'},
+                    },
+                  ]),
+                );
+              });
+              return CockpitFlutterRunMachineClient(
+                stdoutLines: stdoutLines.stream,
+                stderrLines: const Stream<String>.empty(),
+                exitCode: exitCodeCompleter.future,
+                requestWriter: (_) async {},
+                closeProcess: () async {
+                  processClosed = true;
+                  await peerSocket?.close();
+                  if (!exitCodeCompleter.isCompleted) {
+                    exitCodeCompleter.complete(0);
+                  }
+                },
+              );
+            },
+      );
+
+      final request = CockpitVerifyRequest(
+        layout: CockpitProjectLayout(
+          mode: CockpitProjectLayoutMode.direct,
+          projectRoot: tempDir.path,
+          workspaceRoot: tempDir.path,
+          shellDirectory: '.',
+          suitesDirectory: p.join(tempDir.path, 'cockpit', 'e2e', 'suites'),
+          casesDirectory: p.join(tempDir.path, 'cockpit', 'e2e', 'cases'),
+          entrypoint: 'lib/main.dart',
+        ),
+        config: null,
+        profileName: null,
+        profile: null,
+        suitePaths: const <String>[],
+        casePaths: const <String>[],
+        platform: 'web',
+        device: 'chrome',
+        world: null,
+        tags: const <String>[],
+        excludeTags: const <String>[],
+        shard: null,
+        waitDevice: false,
+        isolated: true,
+        outputDirectory: null,
+        githubSummary: false,
+        githubAnnotations: false,
+        preflight: false,
+        redactor: CockpitWorkerLogRedactor(),
+        timeout: const Duration(seconds: 15),
+        registeredSecretEnvNames: const <String>[],
+        environment: const <String, String>{},
+      );
+      final worldDoc = CockpitDecodedWorldDocument(
+        world: cockpitDecodeWorld(
+          'schemaVersion: cockpit.world/v1\nworld: demo-world\n',
+          path: 'demo.yaml',
+        ),
+        assets: const <CockpitWorldAssetUpload>[],
+      );
+      final launched = await launchCockpitWebVerifySession(
+        request: request,
+        deviceId: 'chrome',
+        world: worldDoc,
+        timeout: const Duration(seconds: 15),
+        machineLauncher: fakeLauncher,
+        flutterVersionReader: (_, {workingDirectory}) async => '3.47.1',
+        bridgeFactory: ({required deviceId, required authToken}) {
+          createdBridge = CockpitWebRemoteSessionBridgeServer(
+            bindHost: '127.0.0.1',
+            bindPort: 0,
+            authToken: authToken,
+          );
+          return createdBridge;
+        },
+      );
+      expect(launched.appId, 'web-app-1');
+      expect(worldApplied, isTrue);
+      expect(sentRequests, contains('/ready'));
+      expect(await launched.session.healthCheck(), isTrue);
+      final bridgeUri = createdBridge.baseUri;
+      await launched.close();
+      expect(processClosed, isTrue);
+      await stdoutLines.close();
+      await expectLater(
+        HttpClient().getUrl(bridgeUri.replace(path: '/health')),
+        throwsA(isA<SocketException>()),
+      );
     },
   );
 }

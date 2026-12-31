@@ -146,7 +146,7 @@ Object? _compactDevState(
     'reload' || 'restart' || 'stop' => _compactDevLifecycle(state),
     'screenshot' => _compactDevScreenshot(state, more: more),
     'network' => _compactDevNetwork(state, more: more),
-    'world' => _compactDevWorld(state),
+    'world' => _compactDevWorld(state, more: more),
     'describe-app' => <String, Object?>{
       'appState': ?state['appState'],
       if (more)
@@ -711,11 +711,15 @@ Map<String, Object?> _compactDevInspectStyle(
   final limit = more ? 50 : 12;
   return <String, Object?>{
     ..._pick(style, const <String>[
+      'route',
       'viewportWidth',
       'viewportHeight',
       'devicePixelRatio',
+      'totalVisited',
       'truncated',
     ]),
+    if (style.containsKey('nodes') || style.containsKey('nodeCount'))
+      'nodeCount': style['nodeCount'] ?? nodes.length,
     if (nodes.isNotEmpty)
       'nodes': nodes
           .take(limit)
@@ -725,9 +729,21 @@ Map<String, Object?> _compactDevInspectStyle(
                 : _pick(node, const <String>[
                     'widgetType',
                     'key',
+                    'keyValue',
+                    'testId',
+                    'role',
                     'text',
                     'rect',
+                    'localPadding',
+                    'flexSpacing',
+                    'decoration',
+                    'textStyle',
+                    'image',
                     'style',
+                    'backgroundColor',
+                    'color',
+                    'fontSize',
+                    'fontWeight',
                   ]),
           )
           .toList(growable: false),
@@ -804,11 +820,23 @@ Map<String, Object?> _compactDevActions(
 }
 
 /// Concise projection of `dev world` state.
-Map<String, Object?> _compactDevWorld(Map<Object?, Object?> state) {
+Map<String, Object?> _compactDevWorld(
+  Map<Object?, Object?> state, {
+  required bool more,
+}) {
   final worlds = state['worlds'];
+  final activeWorld = _compactWorldState(state);
+  final transports = state['transports'];
+  final rules = state['rules'];
   return <String, Object?>{
     ..._pick(state, const <String>['available', 'offline']),
-    ...?_compactWorldState(state),
+    if (more && activeWorld == null) ...<String, Object?>{
+      if (state['changed'] is bool) 'changed': state['changed'],
+      if (state['active'] is bool) 'active': state['active'],
+      if (transports is List<Object?>) 'transports': transports,
+      if (rules is List<Object?>) 'rules': rules,
+    },
+    ...?activeWorld,
     if (state['declaredWorld'] case final String declared)
       'declaredWorld': declared,
     if (worlds is List<Object?>)

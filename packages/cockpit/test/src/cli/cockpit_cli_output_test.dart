@@ -1477,6 +1477,92 @@ void main() {
       'state': <String, Object?>{'changed': false, 'active': false},
     });
     expect(unchanged, const <String, Object?>{'session': 1});
+
+    final clearedMore =
+        lon.decode(
+              renderer.renderAi(
+                command: 'dev.world',
+                data: const <String, Object?>{
+                  'ok': true,
+                  'action': 'world',
+                  'session': '1',
+                  'changed': 'cleared',
+                  'state': <String, Object?>{
+                    'changed': true,
+                    'active': false,
+                    'world': null,
+                    'transports': <Object?>[],
+                    'rules': <Object?>[],
+                  },
+                },
+                view: CockpitCliOutputView.more,
+              ),
+            )!
+            as Map<Object?, Object?>;
+    expect(clearedMore, const <String, Object?>{
+      'active': false,
+      'transports': <Object?>[],
+      'rules': <Object?>[],
+      'changed': 'cleared',
+      'session': 1,
+    });
+
+    final unchangedMore =
+        lon.decode(
+              renderer.renderAi(
+                command: 'dev.world',
+                data: const <String, Object?>{
+                  'ok': true,
+                  'action': 'world',
+                  'session': '1',
+                  'changed': 'none',
+                  'state': <String, Object?>{
+                    'changed': false,
+                    'active': false,
+                    'world': null,
+                    'transports': <Object?>[],
+                    'rules': <Object?>[],
+                  },
+                },
+                view: CockpitCliOutputView.more,
+              ),
+            )!
+            as Map<Object?, Object?>;
+    expect(unchangedMore, const <String, Object?>{
+      'changed': false,
+      'active': false,
+      'transports': <Object?>[],
+      'rules': <Object?>[],
+      'session': 1,
+    });
+
+    final clearedFull =
+        jsonDecode(
+              renderer.renderJson(
+                command: 'dev.world',
+                data: const <String, Object?>{
+                  'ok': true,
+                  'action': 'world',
+                  'session': '1',
+                  'changed': 'cleared',
+                  'state': <String, Object?>{
+                    'changed': true,
+                    'active': false,
+                    'world': null,
+                    'transports': <Object?>[],
+                    'rules': <Object?>[],
+                  },
+                },
+                view: CockpitCliOutputView.full,
+              ),
+            )!
+            as Map<String, Object?>;
+    expect(clearedFull['state'], const <String, Object?>{
+      'changed': true,
+      'active': false,
+      'transports': <Object?>[],
+      'rules': <Object?>[],
+    });
   });
 
   test('structured command flags do not encode JSON in their names', () {

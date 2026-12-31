@@ -1,0 +1,28 @@
+# Cross-platform showcase world (safe on Web Chrome and native targets):
+# - No http or ws rules (web cannot intercept its own network traffic)
+# - L2 Environment overrides (locale, brightness, frozen clock)
+# - Custom CockpitWorldTransport (`extensions.demoDb`) seeding Drift tasks
+schemaVersion: cockpit.world/v1
+world: showcase-web
+environment:
+  brightness: dark
+  locale: zh
+  clock: '2026-06-15T09:00:00Z'
+extensions:
+  demoDb:
+    tasks:
+      - id: showcase-1
+        title: Verify Drift world seed
+        notes: Inserted declaratively via extensions.demoDb.
+        priority: urgent
+        dueOffsetDays: 0
+      - id: showcase-2
+        title: Inspect TodoProgressChart virtual bars
+        notes: Exposed through TodoProgressChartWidgetAdapter.
+        priority: high
+        dueOffsetDays: 0
+      - id: showcase-3
+        title: Review TaskDetailScreen history tab
+        notes: Mounted via typed TodoTaskDetailArgs navigation.
+        priority: medium
+        dueOffsetDays: 1

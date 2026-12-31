@@ -318,6 +318,7 @@ final class CockpitWorkspaceApplicationAdapters {
             rejectCockpitWorkerHostPathInputs(
               input,
               allowedKeys: _allowedWorkerPathKeys(spec.kind),
+              exemptSubtrees: _exemptHostPathSubtrees(spec.kind),
             );
           }
           if (spec.idField != null) {
@@ -471,11 +472,22 @@ Set<String> _allowedWorkerPathKeys(String operationKind) =>
       _ => const <String>{},
     };
 
+Set<String> _exemptHostPathSubtrees(String operationKind) =>
+    switch (operationKind) {
+      'target.launch' ||
+      'session.development.launch' => const <String>{'world'},
+      _ => const <String>{},
+    };
+
 void rejectCockpitWorkerHostPathInputs(
   Object? value, {
   String? key,
   required Set<String> allowedKeys,
+  Set<String> exemptSubtrees = const <String>{},
 }) {
+  if (key != null && exemptSubtrees.contains(key)) {
+    return;
+  }
   if (key != null && !allowedKeys.contains(key) && _isPathInputKey(key)) {
     throw FormatException(
       'Worker operation paths must be represented by opaque ids: $key.',
@@ -487,6 +499,7 @@ void rejectCockpitWorkerHostPathInputs(
         entry.value,
         key: '${entry.key}',
         allowedKeys: allowedKeys,
+        exemptSubtrees: key == null ? exemptSubtrees : const <String>{},
       );
     }
   } else if (value is Iterable<Object?>) {

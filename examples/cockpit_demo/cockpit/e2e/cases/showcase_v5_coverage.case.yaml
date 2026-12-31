@@ -6,7 +6,7 @@ description: >-
   Demonstrates the 5.0 declarative case actions (navigate, assertStyle,
   openDeepLink, simulateLifecycle, setClipboard, and assertNoRuntimeErrors)
   against the showcase world and typed TaskDetailScreen preview route.
-tags: [showcase, v5]
+tags: [acceptance, showcase, v5, requires-world-http]
 target:
   platform: flutter
   targetKind: flutterApp
@@ -16,6 +16,10 @@ defaults:
   cleanupTimeoutMs: 15000
   failFast: true
 steps:
+  - stepId: waitForInbox
+    action:
+      type: waitFor
+      condition: {type: route, route: /inbox}
   - stepId: applyShowcaseWorld
     world: {file: worlds/showcase-full.world.yaml}
   - stepId: previewTaskDetail
@@ -49,7 +53,7 @@ steps:
   - stepId: openInboxDeepLink
     action:
       type: openDeepLink
-      url: cockpitdemo://inbox
+      url: cockpitdemo://app/inbox
   - stepId: verifyNoRuntimeErrors
     action:
       type: assertNoRuntimeErrors
@@ -57,3 +61,13 @@ steps:
 finally:
   - stepId: clearShowcaseWorld
     clearWorld: {}
+  - stepId: restoreInboxRoot
+    action:
+      type: navigate
+      path: /inbox
+      mode: reset
+  - stepId: verifyInboxRestored
+    timeoutMs: 20000
+    action:
+      type: waitFor
+      condition: {type: route, route: /inbox}

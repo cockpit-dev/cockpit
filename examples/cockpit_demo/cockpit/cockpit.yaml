@@ -10,10 +10,12 @@ profiles:
     tags:
       - acceptance
     excludeTags:
+      - requires-launch-defines
       - requires-system-control
       - requires-location-travel
       - requires-recording
       - requires-native-black-box
+      - requires-visual-regression
     reports:
       - json
       - junit

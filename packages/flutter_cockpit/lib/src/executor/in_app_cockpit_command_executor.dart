@@ -6549,6 +6549,28 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       );
     }
     final tolerance = (rawTolerance as num?)?.toDouble() ?? 0.0;
+    final activeToken = _context.cancellationToken;
+    if (activeToken?.isCancelled == true) {
+      return _cancelledExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        reason: activeToken?.reason,
+      );
+    }
+    // Settle short UI transitions (such as MaterialApp's 200ms AnimatedTheme)
+    // before sampling render styles so assertions observe the committed theme
+    // and layout instead of a mid-lerp frame.
+    final settleTimeout = _assertStyleSettleTimeout(command, stopwatch);
+    if (settleTimeout > Duration.zero) {
+      await _settleCoordinator.settleBeforeObservation(timeout: settleTimeout);
+    }
+    if (activeToken?.isCancelled == true) {
+      return _cancelledExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        reason: activeToken?.reason,
+      );
+    }
     final resolution = _resolve(command);
     if (!resolution.isSuccess) {
       return _failureExecution(
@@ -6633,6 +6655,22 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       snapshot: details,
       actionResult: assertion.toJson(),
     );
+  }
+
+  Duration _assertStyleSettleTimeout(
+    CockpitCommand command,
+    Stopwatch stopwatch,
+  ) {
+    final maxSettle = _interactionPolicy.uiIdleTimeout;
+    final commandTimeout = _hardCommandTimeout(command);
+    if (commandTimeout == null) {
+      return maxSettle;
+    }
+    final remaining = commandTimeout - stopwatch.elapsed;
+    if (remaining <= Duration.zero) {
+      return Duration.zero;
+    }
+    return remaining < maxSettle ? remaining : maxSettle;
   }
 
   double _devicePixelRatioFor(Element element) {

@@ -44,6 +44,7 @@ fixtures:
 cases:
   - id: taskEditorValidation
     fixtures: [attemptBaseline]
+    tags: [requires-launch-defines]
     inputs:
       launchConfigurationLabel: Cockpit launch configuration
       taskTitle: Cockpit acceptance task
@@ -114,6 +115,20 @@ cases:
       kind: file
       relativePath: e2e/cases/recording_lifecycle.case.yaml
       caseId: demoRecordingLifecycle
+  - id: showcaseV5Coverage
+    fixtures: [suiteBaseline]
+    # Uses worlds/showcase-full.world.yaml, which includes HTTP and WebSocket rules.
+    tags: [requires-world-http]
+    source:
+      kind: file
+      relativePath: e2e/cases/showcase_v5_coverage.case.yaml
+      caseId: demoShowcaseV5Coverage
+  - id: showcaseV5Web
+    fixtures: [suiteBaseline]
+    source:
+      kind: file
+      relativePath: e2e/cases/showcase_v5_web.case.yaml
+      caseId: demoShowcaseV5Web
   # Keep command semantic coverage declared last: it is the only case that
   # drives the platform text-input keyboard, and on iOS the Flutter engine
   # (3.47.x) tears down the exposed accessibility tree a few seconds after a

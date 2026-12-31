@@ -42,12 +42,13 @@ final class CockpitPostActionSettleCoordinator {
     }
   }
 
-  Future<void> settleBeforeObservation() {
+  Future<void> settleBeforeObservation({Duration? timeout}) {
     return _settleScheduler(
       maxRepeatingFrameWait: _repeatingFrameWait(
         multiplier: 3,
         minimum: _minPostActionRepeatingFrameWait,
       ),
+      timeout: timeout,
     );
   }
 
@@ -89,15 +90,23 @@ final class CockpitPostActionSettleCoordinator {
 
   Future<void> _settleScheduler({
     required Duration maxRepeatingFrameWait,
+    Duration? timeout,
   }) async {
+    final effectiveTimeout = timeout == null
+        ? _context.interactionPolicy.uiIdleTimeout
+        : _minDuration(timeout, _context.interactionPolicy.uiIdleTimeout);
     await waitForCockpitUiIdle(
       quietWindow: _context.interactionPolicy.uiIdleQuietWindow,
-      timeout: _context.interactionPolicy.uiIdleTimeout,
+      timeout: effectiveTimeout,
       waitTick: _context.waitTickHandler,
       ensureVisualFrame: ensureVisualFrame,
       isRouteTransitioning: _isRouteTransitioning,
       isBusy: _hasBusyIdleContributor,
-      maxRepeatingFrameWait: maxRepeatingFrameWait,
+      isCancelled: () => _context.cancellationToken?.isCancelled ?? false,
+      maxRepeatingFrameWait: _minDuration(
+        maxRepeatingFrameWait,
+        effectiveTimeout,
+      ),
       includeNetworkIdle: false,
     );
   }

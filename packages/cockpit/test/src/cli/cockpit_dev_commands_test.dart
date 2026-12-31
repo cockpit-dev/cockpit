@@ -15,6 +15,9 @@ import 'package:cockpit/src/cli/commands/skill_command.dart';
 import 'package:cockpit/src/foundation/cockpit_locked_json_store.dart';
 import 'package:cockpit/src/foundation/cockpit_permissions.dart';
 import 'package:cockpit/src/foundation/cockpit_version.dart';
+import 'package:cockpit/src/worker/cockpit_worker_application_support.dart';
+import 'package:cockpit/src/worker/cockpit_worker_artifact_retainer.dart';
+import 'package:cockpit/src/worker/cockpit_worker_runtime_registry.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -2078,6 +2081,301 @@ void main() {
       );
     },
   );
+
+  test(
+    'dev routes, describe-app, goto preserve paths and inspect-style invokes ui.inspectStyle across brief/more/full',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit-dev-style-routes-',
+      );
+      addTearDown(() => tempDir.delete(recursive: true));
+      final workspace = await Directory(
+        p.join(tempDir.path, 'workspace'),
+      ).create();
+      final stateRoot = await Directory(p.join(tempDir.path, 'state')).create();
+      await Directory(p.join(stateRoot.path, 'producer_artifacts')).create();
+      final sanitizer = CockpitWorkerResultSanitizer(
+        workspaceRoot: workspace.path,
+        registry: CockpitWorkerRuntimeRegistry(
+          workspaceId: 'ws-1',
+          workspaceRoot: workspace.path,
+          stateRoot: stateRoot.path,
+          stateStore: CockpitInMemoryWorkerRuntimeStateStore(),
+        ),
+        artifactRetainer: CockpitWorkerArtifactRetainer(
+          stateRoot: stateRoot.path,
+          producerRoot: p.join(stateRoot.path, 'producer_artifacts'),
+          permissionHardener: const _NoopPermissionHardener(),
+          directorySyncer: const _NoopDirectorySyncer(),
+        ),
+      );
+      final store = CockpitCliSessionHandleStore.file(
+        path: p.join(tempDir.path, 'sessions.json'),
+        permissionHardener: const _NoopPermissionHardener(),
+        directorySyncer: const _NoopDirectorySyncer(),
+      );
+      await store.bindDevelopment(
+        checkoutIdentity: 'b' * 64,
+        checkoutPath: workspace.path,
+        projectPath: workspace.path,
+        workspaceId: 'ws-1',
+        sessionId: 'sess-1',
+        targetId: 'target-1',
+        appId: 'app-1',
+        entrypoint: 'cockpit/main.dart',
+        platform: 'ios',
+        deviceId: 'sim-1',
+      );
+      final invocations = <(String, Map<String, Object?>)>[];
+      final now = DateTime.utc(2026);
+      final stylePayload = CockpitStyleSnapshot(
+        viewportWidth: 390,
+        viewportHeight: 844,
+        devicePixelRatio: 3,
+        totalVisited: 18,
+        truncated: false,
+        nodes: <CockpitStyleNode>[
+          CockpitStyleNode(
+            id: 'badge-1',
+            widgetType: 'Container',
+            key: 'task-detail-readonly-badge',
+            rect: CockpitStyleRect(x: 16, y: 120, width: 96, height: 28),
+            localPadding: CockpitStyleEdgeInsets(
+              left: 8,
+              top: 4,
+              right: 8,
+              bottom: 4,
+            ),
+            decoration: CockpitStyleDecorationInfo(
+              backgroundColor: '#FFE0E7FF',
+            ),
+            textStyle: CockpitStyleTextInfo(
+              textPreview: 'Read only',
+              fontSize: 12,
+              fontWeight: 600,
+              color: '#FF3730A3',
+            ),
+          ),
+        ],
+      ).toJson();
+
+      Future<Map<String, Object?>> runCli(List<String> args) async {
+        final stdout = StringBuffer();
+        final runtime =
+            CockpitCliRuntime(
+              workingDirectory: workspace.path,
+              stdoutSink: stdout,
+              stderrSink: StringBuffer(),
+              sessionHandleStoreProvider: () async => store,
+            )..configureOutput(
+              command: 'dev.${args.first}',
+              selection: CockpitCliOutputSelection.fromRawArguments(args),
+            );
+        final dev = CockpitDevRuntime(
+          runtime,
+          operationInvoker: (handle, kind, input) async {
+            invocations.add((kind, input));
+            final rawOutput = switch (kind) {
+              'session.development.get' => <String, Object?>{
+                'sessionId': handle.sessionId,
+                'targetId': handle.targetId,
+                'appId': handle.appId,
+                'status': const <String, Object?>{
+                  'state': 'ready',
+                  'appReachable': true,
+                  'remoteSessionReachable': true,
+                },
+              },
+              'ui.inspectStyle' => stylePayload,
+              'command.run' => switch (CockpitCommand.fromJson(
+                Map<String, Object?>.from(
+                  input['command']! as Map<Object?, Object?>,
+                ),
+              ).commandType) {
+                CockpitCommandType.describeRoutes => const <String, Object?>{
+                  'actionResult': <String, Object?>{
+                    'adapter': 'goRouter',
+                    'currentRoute': '/inbox',
+                    'routes': <Object?>[
+                      <String, Object?>{
+                        'path': '/inbox',
+                        'description': 'Main inbox task queue.',
+                      },
+                      <String, Object?>{
+                        'path': '/tasks/:id',
+                        'description': 'Task detail route.',
+                      },
+                    ],
+                  },
+                },
+                CockpitCommandType.describeApp => const <String, Object?>{
+                  'appState': <String, Object?>{
+                    'routes': <Object?>[
+                      <String, Object?>{'path': '/inbox'},
+                      <String, Object?>{'path': '/tasks/:id'},
+                    ],
+                  },
+                },
+                CockpitCommandType.navigate => const <String, Object?>{
+                  'actionResult': <String, Object?>{
+                    'navigated': true,
+                    'path': '/tasks/detail-preview',
+                    'currentRoute': '/tasks/detail-preview',
+                  },
+                },
+                _ => const <String, Object?>{},
+              },
+              _ => const <String, Object?>{},
+            };
+            final sanitized = await sanitizer.sanitize(
+              rawOutput,
+              sessionId: handle.sessionId,
+              appId: handle.appId,
+              targetId: handle.targetId,
+            );
+            return CockpitOperationResult(
+              operationId: 'op-${invocations.length}',
+              workspaceId: handle.workspaceId,
+              kind: kind,
+              lifecycle: CockpitOperationLifecycle.completed,
+              outcome: CockpitOperationOutcome.succeeded,
+              submittedAt: now,
+              startedAt: now,
+              finishedAt: now,
+              output: sanitized,
+            );
+          },
+        );
+        final runner = CommandRunner<int>('cockpit', 'test')
+          ..addCommand(_DevCommandGroup(runtime, dev));
+        expect(
+          await runner.run(<String>['dev', ...args]),
+          cockpitSuccessExitCode,
+        );
+        return jsonDecode(stdout.toString()) as Map<String, Object?>;
+      }
+
+      final routesOutput = await runCli(const <String>[
+        'routes',
+        '--session',
+        '1',
+        '--format',
+        'json',
+        '--view',
+        'brief',
+      ]);
+      expect(routesOutput['routes'], const <Object?>[
+        <String, Object?>{
+          'path': '/inbox',
+          'description': 'Main inbox task queue.',
+        },
+        <String, Object?>{
+          'path': '/tasks/:id',
+          'description': 'Task detail route.',
+        },
+      ]);
+
+      final describeOutput = await runCli(const <String>[
+        'describe-app',
+        '--session',
+        '1',
+        '--format',
+        'json',
+        '--view',
+        'brief',
+      ]);
+      expect(
+        (describeOutput['appState']! as Map<String, Object?>)['routes'],
+        const <Object?>[
+          <String, Object?>{'path': '/inbox'},
+          <String, Object?>{'path': '/tasks/:id'},
+        ],
+      );
+
+      final gotoOutput = await runCli(const <String>[
+        'goto',
+        '/tasks/detail-preview',
+        '--session',
+        '1',
+        '--format',
+        'json',
+        '--view',
+        'brief',
+      ]);
+      expect(gotoOutput['path'], '/tasks/detail-preview');
+
+      for (final view in const <String>['brief', 'more', 'full']) {
+        invocations.clear();
+        final output = await runCli(<String>[
+          'inspect-style',
+          '[key="task-detail-readonly-badge"]',
+          '--max-nodes',
+          '10',
+          '--session',
+          '1',
+          '--format',
+          'json',
+          '--view',
+          view,
+        ]);
+        expect(
+          invocations.any((entry) => entry.$1 == 'ui.inspectStyle'),
+          isTrue,
+          reason: 'view=$view',
+        );
+        expect(
+          invocations.any((entry) => entry.$1 == 'command.run'),
+          isFalse,
+          reason: 'view=$view',
+        );
+        final styleCall = invocations.singleWhere(
+          (entry) => entry.$1 == 'ui.inspectStyle',
+        );
+        expect(styleCall.$2['maxNodes'], 10);
+        expect(styleCall.$2['selector'], '@task-detail-readonly-badge');
+
+        final styleRoot = view == 'full'
+            ? output['state']! as Map<String, Object?>
+            : output;
+        expect(styleRoot['viewportWidth'], 390);
+        expect(styleRoot['viewportHeight'], 844);
+        expect(styleRoot.containsKey('partial'), isFalse);
+        if (view != 'full') {
+          expect(styleRoot['nodeCount'], 1);
+        }
+        final node =
+            (styleRoot['nodes']! as List<Object?>).single!
+                as Map<String, Object?>;
+        expect(node['widgetType'], 'Container');
+        expect(node['key'], 'task-detail-readonly-badge');
+        expect(node['rect'], isA<Map<String, Object?>>());
+        expect(node['localPadding'], isA<Map<String, Object?>>());
+        expect(
+          (node['decoration']! as Map<String, Object?>)['backgroundColor'],
+          '#FFE0E7FF',
+        );
+        final textStyle = node['textStyle']! as Map<String, Object?>;
+        expect(textStyle['fontSize'], 12);
+        expect(textStyle['fontWeight'], 600);
+        expect(textStyle['color'], '#FF3730A3');
+      }
+    },
+  );
+}
+
+final class _DevCommandGroup extends Command<int> {
+  _DevCommandGroup(CockpitCliRuntime runtime, CockpitDevRuntime dev) {
+    addSubcommand(cockpitDevRoutesCommand(runtime, dev));
+    addSubcommand(cockpitDevDescribeAppCommand(runtime, dev));
+    addSubcommand(cockpitDevGotoCommand(runtime, dev));
+    addSubcommand(cockpitDevInspectStyleCommand(runtime, dev));
+  }
+
+  @override
+  String get name => 'dev';
+
+  @override
+  String get description => 'Test dev command group.';
 }
 
 final class _NoopPermissionHardener implements CockpitPermissionHardener {
