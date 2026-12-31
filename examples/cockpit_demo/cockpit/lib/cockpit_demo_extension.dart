@@ -24,9 +24,9 @@ import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
 
-/// Official 5.0 reference extension showcasing all six orthogonal RFC-05
-/// extension points while keeping `examples/cockpit_demo/lib/` completely free
-/// of `flutter_cockpit` imports.
+/// Official 5.0 reference extension showcasing all six orthogonal Cockpit 5.0
+/// app extension points while keeping `examples/cockpit_demo/lib/` completely
+/// free of `flutter_cockpit` imports.
 final class CockpitDemoExtension extends CockpitAppExtension {
   CockpitDemoExtension({
     TodoAppService? Function()? serviceResolver,

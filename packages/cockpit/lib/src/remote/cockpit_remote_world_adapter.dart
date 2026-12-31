@@ -18,13 +18,16 @@ final class CockpitRemoteWorldAdapter
     required CockpitRemoteSessionClient client,
     required Future<CockpitWorld?> Function() declaredWorld,
     CockpitWorkspaceFileSandbox? sandbox,
+    CockpitWorkspaceFileSandbox? fallbackSandbox,
   }) : _client = client,
        _declaredWorld = declaredWorld,
-       _sandbox = sandbox;
+       _sandbox = sandbox,
+       _fallbackSandbox = fallbackSandbox;
 
   final CockpitRemoteSessionClient _client;
   final Future<CockpitWorld?> Function() _declaredWorld;
   final CockpitWorkspaceFileSandbox? _sandbox;
+  final CockpitWorkspaceFileSandbox? _fallbackSandbox;
   final Set<Completer<void>> _activeCancellations = <Completer<void>>{};
 
   @override
@@ -80,6 +83,7 @@ final class CockpitRemoteWorldAdapter
       final resolved = await cockpitResolveWorldAssets(
         declared,
         sandbox: sandbox,
+        fallbackSandbox: _fallbackSandbox,
       );
       return apply(resolved.world, assets: resolved.assets, timeout: timeout);
     }

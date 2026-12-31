@@ -292,7 +292,7 @@ final class FlutterCockpitRecordingManager: NSObject {
     ) != nil
     guard !driveQualified,
       !trimmed.hasPrefix("/"),
-      !trimmed.hasPrefix("\\")
+      !trimmed.contains("\\")
     else {
       return nil
     }

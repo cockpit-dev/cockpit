@@ -966,6 +966,154 @@ void main() {
       expect(await _body(response), 'late');
     },
   );
+
+  test('excludedLoopbackPort bypasses abort/fail unmatchedPolicy and catch-all rules '
+      'while captureFilter stays independent of world matching', () async {
+    final selfServer = await _serve((request) async {
+      request.response.write('internal');
+      await request.response.close();
+    });
+
+    // 1) Catch-all rule must never intercept or count excluded loopback calls.
+    final catchAll = await _runWorld(
+      CockpitWorld(
+        world: 'catch-all',
+        unmatchedPolicy: CockpitWorldUnmatchedPolicy.abort,
+        http: <CockpitWorldHttpRule>[
+          CockpitWorldHttpRule(
+            id: 'all',
+            path: '/**',
+            mode: CockpitWorldHttpMode.abort,
+          ),
+        ],
+      ),
+      excludedLoopbackPort: selfServer.port,
+      (_, _) async {
+        final client = HttpClient();
+        final res = await (await client.getUrl(
+          Uri.parse('http://127.0.0.1:${selfServer.port}/ping'),
+        )).close();
+        expect(res.statusCode, 200);
+        expect(await _body(res), 'internal');
+        client.close(force: true);
+      },
+    );
+    expect(catchAll.transport.unmatchedCount, 0);
+    expect(catchAll.transport.ruleStates.single.hits, 0);
+
+    // 2) unmatchedPolicy: abort and fail must never block or count excluded loopback calls.
+    for (final policy in const <CockpitWorldUnmatchedPolicy>[
+      CockpitWorldUnmatchedPolicy.abort,
+      CockpitWorldUnmatchedPolicy.fail,
+    ]) {
+      final unmatched = await _runWorld(
+        CockpitWorld(world: 'strict-${policy.name}', unmatchedPolicy: policy),
+        excludedLoopbackPort: selfServer.port,
+        (_, _) async {
+          final client = HttpClient();
+          final res = await (await client.getUrl(
+            Uri.parse('http://127.0.0.1:${selfServer.port}/ping'),
+          )).close();
+          expect(res.statusCode, 200);
+          expect(await _body(res), 'internal');
+          client.close(force: true);
+        },
+      );
+      expect(
+        unmatched.transport.unmatchedCount,
+        0,
+        reason: 'policy ${policy.name}',
+      );
+    }
+
+    // 3) User captureFilter returning false does not bypass world matching.
+    final observer = CockpitHttpNetworkObserver(captureFilter: (_, _) => false);
+    final transport = CockpitHttpWorldTransport();
+    final controller = CockpitWorldController(
+      transports: <CockpitWorldTransport>[transport],
+    );
+    observer.world = transport;
+    await controller.apply(
+      CockpitWorld(
+        world: 'filtered',
+        http: <CockpitWorldHttpRule>[
+          CockpitWorldHttpRule(id: 'mock', path: '/api/data', body: 'mocked'),
+        ],
+      ),
+    );
+    await HttpOverrides.runZoned(() async {
+      final client = HttpClient();
+      final res = await (await client.getUrl(
+        Uri.parse('http://example.test/api/data'),
+      )).close();
+      expect(await _body(res), 'mocked');
+      client.close(force: true);
+    }, createHttpClient: observer.createHttpClient);
+    expect(observer.snapshot().totalEntryCount, 0);
+    expect(transport.ruleStates.single.hits, 1);
+  });
+
+  test(
+    'non-strict patch does not mark answered or increment hits when skipped',
+    () async {
+      final server = await _serve((request) async {
+        switch (request.uri.path) {
+          case '/non-json':
+            request.response
+              ..headers.contentType = ContentType.text
+              ..write('plain');
+          case '/error':
+            request.response
+              ..statusCode = HttpStatus.internalServerError
+              ..headers.contentType = ContentType.json
+              ..write('{"err":true}');
+          case '/br':
+            request.response
+              ..headers.contentType = ContentType.json
+              ..headers.set(HttpHeaders.contentEncodingHeader, 'br')
+              ..write('{"ok":false}');
+        }
+        await request.response.close();
+      });
+      final origin = 'http://127.0.0.1:${server.port}';
+      final warnings = <String>[];
+
+      final result = await _runWorld(
+        CockpitWorld(
+          world: 'skip-patch',
+          http: <CockpitWorldHttpRule>[
+            CockpitWorldHttpRule(
+              id: 'skip-all',
+              path: '/**',
+              mode: CockpitWorldHttpMode.patch,
+              patch: CockpitWorldHttpPatch(
+                set: const <String, Object?>{r'$.ok': true},
+                strict: false,
+              ),
+            ),
+          ],
+        ),
+        onWarning: warnings.add,
+        (_, _) async {
+          final client = HttpClient();
+          for (final path in const <String>['/non-json', '/error', '/br']) {
+            final res = await (await client.getUrl(
+              Uri.parse('$origin$path'),
+            )).close();
+            await _body(res);
+          }
+          client.close(force: true);
+        },
+      );
+
+      expect(warnings, hasLength(3));
+      expect(result.transport.ruleStates.single.hits, 0);
+      expect(
+        result.snapshot.entries.every((entry) => entry.world == null),
+        isTrue,
+      );
+    },
+  );
 }
 
 final class _StubHttpClient implements HttpClient {

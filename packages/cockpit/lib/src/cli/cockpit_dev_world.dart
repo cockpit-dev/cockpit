@@ -68,11 +68,13 @@ final class CockpitDevWorldService {
     CockpitWorld world, {
     required String? sessionReference,
     bool persist = true,
+    String? sourceFile,
   }) => _change(
     sessionReference,
     kind: 'world.apply',
     input: <String, Object?>{...world.toJson(), if (!persist) 'persist': false},
     changed: 'applied',
+    sourceFile: sourceFile,
   );
 
   /// Clears the active world, withdrawing the persisted declaration offline
@@ -407,6 +409,7 @@ final class CockpitDevWorldService {
     required String kind,
     required Map<String, Object?> input,
     required String changed,
+    String? sourceFile,
   }) async {
     var session = await runtime.resolveDevelopmentSession(sessionReference);
     final resolution = await dev.reconcile(session, allowRelaunch: true);
@@ -414,9 +417,13 @@ final class CockpitDevWorldService {
       return dev.writeUnavailable(action: 'world', resolution: resolution);
     }
     session = resolution.session;
+    final relativeSourceFile = sourceFile == null
+        ? null
+        : _workspaceRelativeSourceFile(sourceFile, session);
     final result = await dev.invoke(session, kind, <String, Object?>{
       'sessionId': session.sessionId,
       ...input,
+      'sourceFile': ?relativeSourceFile,
     });
     final ok = dev.operationSucceeded(result);
     final failure = result.failure?.primary;
@@ -492,6 +499,34 @@ final class CockpitDevWorldService {
   String _displayPath(String path) {
     final relative = p.relative(path, from: runtime.workingDirectory);
     return relative.startsWith('..') ? path : p.normalize(relative);
+  }
+
+  String? _workspaceRelativeSourceFile(
+    String rawPath,
+    CockpitCliSessionHandle session,
+  ) {
+    final absolute = p.normalize(
+      p.isAbsolute(rawPath)
+          ? rawPath
+          : p.join(runtime.workingDirectory, rawPath),
+    );
+    final root = session.projectPath ?? runtime.workingDirectory;
+    try {
+      final canonicalFile = p.normalize(
+        File(absolute).resolveSymbolicLinksSync(),
+      );
+      final canonicalRoot = p.normalize(
+        Directory(root).resolveSymbolicLinksSync(),
+      );
+      if (!p.isWithin(canonicalRoot, canonicalFile)) {
+        return null;
+      }
+      return p.posix.joinAll(
+        p.split(p.relative(canonicalFile, from: canonicalRoot)),
+      );
+    } on FileSystemException {
+      return null;
+    }
   }
 }
 

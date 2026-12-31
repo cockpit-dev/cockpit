@@ -63,7 +63,32 @@ final result = await tester.appAction(
   arguments: <String, Object?>{'mode': 'dark'},
 );
 cockpitExpectEquals(result?['themeMode'], 'dark');
+
+// 确定性 World 控制（cockpit.world/v1）。
+await tester.withWorld(offlineWorld, () async {
+  await tester.tap('#refresh');
+  await tester.assertWorldHits('feed-503', minHits: 1, maxHits: 2);
+});
+// 也可以手动管理生命周期：
+await tester.applyWorld(offlineWorld);
+await tester.clearWorld();
+
+// 实时样式检查、声明式样式断言与运行时错误门禁。
+final style = await tester.inspectStyle(target: '#title', maxNodes: 50);
+await tester.assertStyle('#title', {'fontSize': 20}, tolerance: 0.5);
+await tester.assertNoRuntimeErrors(ignoreErrorPatterns: ['deprecated']);
+
+// 扩展导航、深链、生命周期、剪贴板与运行时事件等待。
+await tester.navigate('/tasks/42', query: {'tab': 'history'});
+await tester.openDeepLink('myapp://tasks/42');
+await tester.simulateLifecycle('paused');
+await tester.setClipboard('copied-value');
+await tester.waitForEvent('checkout.completed', where: {'ok': true});
 ```
+
+`CockpitWorldTestSurface` 为实现确定性 World 控制的 runner 统一暴露
+`applyWorld`、`clearWorld`、`withWorld` 和 `assertWorldHits`。即使测试体抛错，
+`withWorld` 也会在 `finally` 块中恢复之前的 World（或将其清除）。
 
 宿主侧 helper 完整列表：`cockpitExpectEquals`（对数字、字符串、布尔、列表、集合和
 Map 做深度相等）、`cockpitExpectTrue`、`cockpitExpectNotNull` 和

@@ -699,7 +699,7 @@ final class CockpitTargetRegistry {
       .toSet();
 
   String _quoteSelectorValue(String value) {
-    return '"${value.replaceAll(r'\\', r'\\\\').replaceAll('"', r'\\"')}"';
+    return '"${value.replaceAll(r'\', r'\\').replaceAll('"', r'\"')}"';
   }
 
   CockpitTargetResolutionResult resolveCommand(CockpitCommandType commandType) {

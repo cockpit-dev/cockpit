@@ -389,6 +389,8 @@ final class CockpitEnvironmentWorldTransport implements CockpitWorldTransport {
 
   @override
   Future<void> dispose() async {
+    final onViewportChange = _onViewportChange;
+    final hadViewport = _current.value.viewport != null;
     _syncPlatformOverride(null);
     _syncDeterministicCursor(null);
     _localeFallbackApplied = false;
@@ -397,6 +399,9 @@ final class CockpitEnvironmentWorldTransport implements CockpitWorldTransport {
     _captureFreezeActive.value = false;
     _nativeViewportApplied.value = false;
     _current.value = CockpitEnvironmentOverride.empty;
+    if (hadViewport && onViewportChange != null) {
+      await onViewportChange(null);
+    }
   }
 
   void _syncPlatformOverride(TargetPlatform? platform) {

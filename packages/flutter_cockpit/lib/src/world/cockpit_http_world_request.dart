@@ -291,9 +291,13 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
           port: uri.hasPort ? uri.port : null,
         );
       case CockpitWorldHttpMode.patch:
-        final response = await _executePatch();
-        _answered(worldName, rule.id, rule.mode.name);
-        return response;
+        final result = await _executePatch();
+        if (result.applied) {
+          _answered(worldName, rule.id, rule.mode.name);
+        } else if (routed.hits > 0) {
+          routed.hits -= 1;
+        }
+        return result.response;
       case CockpitWorldHttpMode.sse:
         final headers = buildWorldRuleResponseHeaders(rule, bodyLength: null);
         final response = CockpitHttpWorldResponse.sse(
@@ -386,7 +390,7 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
     return completer.future;
   }
 
-  Future<HttpClientResponse> _executePatch() async {
+  Future<({HttpClientResponse response, bool applied})> _executePatch() async {
     final patch = rule.patch!;
     final upstreamRequest = await _delegate.openUrl(method, uri);
     if (_aborted) {
@@ -421,27 +425,36 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
       );
       final mime = _mimeTypeOf(contentType);
       if (mime == 'text/event-stream') {
-        return _passthroughOrThrow(
-          upstreamResponse,
-          strict: patch.strict,
-          reason: 'Cannot patch SSE (text/event-stream) response.',
+        return (
+          response: _passthroughOrThrow(
+            upstreamResponse,
+            strict: patch.strict,
+            reason: 'Cannot patch SSE (text/event-stream) response.',
+          ),
+          applied: false,
         );
       }
       if (upstreamResponse.statusCode < 200 ||
           upstreamResponse.statusCode >= 300) {
-        return _passthroughOrThrow(
-          upstreamResponse,
-          strict: patch.strict,
-          reason:
-              'Cannot patch non-2xx upstream status ${upstreamResponse.statusCode}.',
+        return (
+          response: _passthroughOrThrow(
+            upstreamResponse,
+            strict: patch.strict,
+            reason:
+                'Cannot patch non-2xx upstream status ${upstreamResponse.statusCode}.',
+          ),
+          applied: false,
         );
       }
       if (mime == null ||
           (mime != 'application/json' && !mime.endsWith('+json'))) {
-        return _passthroughOrThrow(
-          upstreamResponse,
-          strict: patch.strict,
-          reason: 'Cannot patch non-JSON Content-Type "$contentType".',
+        return (
+          response: _passthroughOrThrow(
+            upstreamResponse,
+            strict: patch.strict,
+            reason: 'Cannot patch non-JSON Content-Type "$contentType".',
+          ),
+          applied: false,
         );
       }
 
@@ -469,10 +482,13 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
           encodingHeader != 'deflate' &&
           compressionState != HttpClientResponseCompressionState.decompressed;
       if (hasUnsupportedEncoding) {
-        return _passthroughOrThrow(
-          upstreamResponse,
-          strict: patch.strict,
-          reason: 'Unsupported Content-Encoding "$encodingHeader" for patch.',
+        return (
+          response: _passthroughOrThrow(
+            upstreamResponse,
+            strict: patch.strict,
+            reason: 'Unsupported Content-Encoding "$encodingHeader" for patch.',
+          ),
+          applied: false,
         );
       }
 
@@ -491,10 +507,13 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
         onWarning?.call(
           'Skipping world patch "${rule.id}": response exceeded $_maxPatchResponseBytes bytes.',
         );
-        return _ReplayHttpClientResponse(
-          delegate: upstreamResponse,
-          prefix: collected.bytes,
-          remainder: collected.remainderStream!,
+        return (
+          response: _ReplayHttpClientResponse(
+            delegate: upstreamResponse,
+            prefix: collected.bytes,
+            remainder: collected.remainderStream!,
+          ),
+          applied: false,
         );
       }
 
@@ -507,12 +526,15 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
             decodedBytes = Uint8List.fromList(zlib.decode(decodedBytes));
           }
         } on Object catch (error) {
-          return _passthroughBytesOrThrow(
-            upstreamResponse,
-            collected.bytes,
-            strict: patch.strict,
-            reason: 'Failed to decompress "$encodingHeader" response: $error',
-            stripContentEncoding: false,
+          return (
+            response: _passthroughBytesOrThrow(
+              upstreamResponse,
+              collected.bytes,
+              strict: patch.strict,
+              reason: 'Failed to decompress "$encodingHeader" response: $error',
+              stripContentEncoding: false,
+            ),
+            applied: false,
           );
         }
       }
@@ -521,23 +543,30 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
       try {
         jsonRoot = jsonDecode(utf8.decode(decodedBytes));
       } on FormatException catch (error) {
-        return _passthroughBytesOrThrow(
-          upstreamResponse,
-          decodedBytes,
-          strict: patch.strict,
-          reason:
-              'Upstream response was not valid UTF-8 JSON: ${error.message}',
+        return (
+          response: _passthroughBytesOrThrow(
+            upstreamResponse,
+            decodedBytes,
+            strict: patch.strict,
+            reason:
+                'Upstream response was not valid UTF-8 JSON: ${error.message}',
+          ),
+          applied: false,
         );
       }
 
       try {
         jsonRoot = _applyJsonPatch(jsonRoot, patch);
       } on FormatException catch (error) {
-        return _passthroughBytesOrThrow(
-          upstreamResponse,
-          decodedBytes,
-          strict: patch.strict,
-          reason: 'Failed to apply world patch "${rule.id}": ${error.message}',
+        return (
+          response: _passthroughBytesOrThrow(
+            upstreamResponse,
+            decodedBytes,
+            strict: patch.strict,
+            reason:
+                'Failed to apply world patch "${rule.id}": ${error.message}',
+          ),
+          applied: false,
         );
       }
 
@@ -548,14 +577,17 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
         upstreamResponse.headers,
         patchedLength: patchedBytes.length,
       );
-      return CockpitHttpWorldResponse.bytes(
-        statusCode: upstreamResponse.statusCode,
-        reasonPhrase: upstreamResponse.reasonPhrase,
-        requestMethod: method,
-        headers: responseHeaders,
-        body: patchedBytes,
-        redirects: upstreamResponse.redirects,
-        follow: _follow,
+      return (
+        response: CockpitHttpWorldResponse.bytes(
+          statusCode: upstreamResponse.statusCode,
+          reasonPhrase: upstreamResponse.reasonPhrase,
+          requestMethod: method,
+          headers: responseHeaders,
+          body: patchedBytes,
+          redirects: upstreamResponse.redirects,
+          follow: _follow,
+        ),
+        applied: true,
       );
     } finally {
       _activeHopRequest = null;

@@ -60,7 +60,8 @@ resources are resolved through Supervisor-owned indexes, never through global
 - CLI and MCP are thin clients. They do not construct drivers or application
   services in process. MCP exposes typed `dev_*` inspection and control tools
   (`dev_inspect`, `dev_inspect_style`, `dev_describe_app`, `dev_network_read`,
-  `dev_errors_read`, `dev_logs_read`, `dev_command`) over the same boundary.
+  `dev_errors_read`, `dev_logs_read`, `dev_world`, `dev_routes`, `dev_goto`,
+  `dev_actions`, `dev_diagnose`, `dev_command`) over the same boundary.
 - Stateless CI verification (`cockpit verify`) executes `cockpit.config/v1`
   plans directly without requiring a persistent `cockpitd`, coordinating shared
   devices through the host coordinator (`--wait-device` / `--isolated`).

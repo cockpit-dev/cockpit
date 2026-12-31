@@ -78,7 +78,8 @@ adapters. For stateless CI verification without a running daemon, use
 `--wait-device`, `--isolated`), `cockpit report merge`, and
 `cockpit perf compare|merge`. When MCP is active, prefer typed `dev_*` tools
 (`dev_inspect`, `dev_inspect_style`, `dev_describe_app`, `dev_network_read`,
-`dev_errors_read`, `dev_logs_read`, `dev_command`).
+`dev_errors_read`, `dev_logs_read`, `dev_world`, `dev_routes`, `dev_goto`,
+`dev_actions`, `dev_diagnose`, `dev_command`).
 
 Use exact text by default. An ambiguous locator fails and returns bounded
 candidates. `dev wait` is UI-only by default; add `--network` only when the

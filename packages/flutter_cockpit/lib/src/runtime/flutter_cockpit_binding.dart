@@ -265,16 +265,19 @@ final class FlutterCockpitBinding {
     }
     _attachedChannelMockHost = host;
     final previous = _channelWorldTransport;
-    if (previous != null) {
-      unawaited(_worldController.unregisterTransport(previous.id));
-      _channelWorldTransport = null;
-    }
     final useDefaultBinding =
         host == null && CockpitWidgetsFlutterBinding.maybeInstance != null;
     if (host != null || useDefaultBinding) {
       final next = CockpitChannelWorldTransport(host: host);
       _channelWorldTransport = next;
-      _worldController.registerTransport(next);
+      if (previous != null) {
+        unawaited(_worldController.replaceTransport(next));
+      } else {
+        _worldController.registerTransport(next);
+      }
+    } else if (previous != null) {
+      _channelWorldTransport = null;
+      unawaited(_worldController.unregisterTransport(previous.id));
     }
   }
 
@@ -604,14 +607,19 @@ final class FlutterCockpitBinding {
         transport.id: transport,
     };
     for (final entry in _registeredExtensionTransports.entries.toList()) {
-      if (!identical(desired[entry.key], entry.value)) {
+      if (!desired.containsKey(entry.key)) {
         unawaited(controller.unregisterTransport(entry.key));
         _registeredExtensionTransports.remove(entry.key);
       }
     }
     for (final entry in desired.entries) {
-      if (!identical(_registeredExtensionTransports[entry.key], entry.value)) {
-        controller.registerTransport(entry.value);
+      final previous = _registeredExtensionTransports[entry.key];
+      if (!identical(previous, entry.value)) {
+        if (previous != null) {
+          unawaited(controller.replaceTransport(entry.value));
+        } else {
+          controller.registerTransport(entry.value);
+        }
         _registeredExtensionTransports[entry.key] = entry.value;
       }
     }
@@ -775,12 +783,11 @@ final class FlutterCockpitBinding {
     if (_sameIdentityList(previous.worldFixtures, next.worldFixtures)) {
       return;
     }
-    unawaited(_worldController.unregisterTransport(_fixturesWorldTransport.id));
     _fixturesWorldTransport = CockpitFixturesWorldTransport(
       fixtures: next.worldFixtures,
       fallbackInvoker: _invokeFixtureFallback,
     );
-    _worldController.registerTransport(_fixturesWorldTransport);
+    unawaited(_worldController.replaceTransport(_fixturesWorldTransport));
   }
 
   void _reconfigureExtensions(

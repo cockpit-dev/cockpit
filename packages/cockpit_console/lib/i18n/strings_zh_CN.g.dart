@@ -1390,7 +1390,7 @@ class _Translations$sessions$extensions$zh_CN extends Translations$sessions$exte
 	final TranslationsZhCn _root; // ignore: unused_field
 
 	// Translations
-	@override String get title => '扩展（RFC-05）';
+	@override String get title => '应用扩展';
 	@override String summary({required Object extensions, required Object actions, required Object routes}) => '${extensions} 个扩展 · ${actions} 个动作 · ${routes} 条路由';
 	@override String get notLoaded => '通过 describeApp 读取扩展信息';
 	@override String get inspect => '读取';
@@ -2242,7 +2242,7 @@ extension on TranslationsZhCn {
 			'sessions.world.transports' => '传输层',
 			'sessions.world.unappliedEnv' => '未应用环境字段',
 			'sessions.world.rulesTitle' => ({required Object count}) => '规则（${count}）',
-			'sessions.extensions.title' => '扩展（RFC-05）',
+			'sessions.extensions.title' => '应用扩展',
 			'sessions.extensions.summary' => ({required Object extensions, required Object actions, required Object routes}) => '${extensions} 个扩展 · ${actions} 个动作 · ${routes} 条路由',
 			'sessions.extensions.notLoaded' => '通过 describeApp 读取扩展信息',
 			'sessions.extensions.inspect' => '读取',

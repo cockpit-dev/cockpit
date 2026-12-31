@@ -386,6 +386,27 @@ final class CockpitHostCoordinator {
       );
     }
 
+    var cancelled = false;
+    final cancelCompleter = !isolated && cancellation != null
+        ? Completer<bool>()
+        : null;
+    if (!isolated) {
+      cancellation?.then<void>(
+        (_) {
+          cancelled = true;
+          if (cancelCompleter != null && !cancelCompleter.isCompleted) {
+            cancelCompleter.complete(true);
+          }
+        },
+        onError: (Object _) {
+          cancelled = true;
+          if (cancelCompleter != null && !cancelCompleter.isCompleted) {
+            cancelCompleter.complete(true);
+          }
+        },
+      );
+    }
+
     final canonicalWorkspace = await _canonicalizeWorkspacePath(workspacePath);
     if (isolated) {
       final now = _clock.utcNow;
@@ -412,15 +433,6 @@ final class CockpitHostCoordinator {
     final deadline = wait && waitTimeout > Duration.zero
         ? CockpitMonotonicDeadline.after(_clock, waitTimeout)
         : null;
-
-    var cancelled = false;
-    final cancelCompleter = cancellation == null ? null : Completer<bool>();
-    cancellation?.then<void>((_) {
-      cancelled = true;
-      if (cancelCompleter != null && !cancelCompleter.isCompleted) {
-        cancelCompleter.complete(true);
-      }
-    });
 
     CockpitCoordinatorLease? confirmedDead;
     CockpitCoordinatorLease? contendedLease;
@@ -569,7 +581,15 @@ final class CockpitHostCoordinator {
         if (cancelled || handle.isReleased || inFlightRenew != null) return;
         inFlightRenew = handle
             .renew(ttl: ttl)
-            .then<void>((_) {}, onError: (Object _) {})
+            .then<void>(
+              (_) {},
+              onError: (Object error) {
+                if (error is StateError) {
+                  cancelled = true;
+                  renewTimer?.cancel();
+                }
+              },
+            )
             .whenComplete(() => inFlightRenew = null);
       });
     }

@@ -253,6 +253,145 @@ void main() {
   );
 
   test(
+    'relaunch with --session preserves --world, --wait-device, --isolated, and resolves sibling bodyFile',
+    () async {
+      final bound = await harness.bindStoppedSession(
+        authenticationEnabled: false,
+        authToken: '',
+      );
+      final worldDir = Directory(
+        p.join(harness.checkoutDirectory.path, 'cockpit', 'worlds'),
+      )..createSync(recursive: true);
+      final assetDir = Directory(p.join(worldDir.path, 'assets'))
+        ..createSync(recursive: true);
+      File(
+        p.join(assetDir.path, 'foo.png'),
+      ).writeAsBytesSync(<int>[1, 2, 3, 4]);
+      final worldFile = File(p.join(worldDir.path, 'captured.yaml'))
+        ..writeAsStringSync('''
+schemaVersion: cockpit.world/v1
+world: captured-sibling
+http:
+  - id: img
+    path: /img.png
+    status: 200
+    bodyFile: assets/foo.png
+''');
+
+      final result = await harness.start(
+        CockpitDevStartRequest(
+          sessionReference: bound.handleId,
+          worldPath: worldFile.path,
+          waitDevice: true,
+          isolated: true,
+        ),
+      );
+
+      expect(result.exitCode, cockpitSuccessExitCode);
+      final launch = harness.stub.launchInputs.single;
+      expect(launch['waitDevice'], isTrue);
+      expect(launch['isolated'], isTrue);
+      final worldPayload = launch['world']! as Map<Object?, Object?>;
+      expect(worldPayload['world'], 'captured-sibling');
+      final httpRules = worldPayload['http']! as List<Object?>;
+      final rule = httpRules.single! as Map<Object?, Object?>;
+      expect(rule['assetSha256'], isA<String>());
+
+      final escapingWorld = File(p.join(worldDir.path, 'escape.yaml'))
+        ..writeAsStringSync('''
+schemaVersion: cockpit.world/v1
+world: escape
+http:
+  - id: img
+    path: /img.png
+    status: 200
+    bodyFile: ../escape.png
+''');
+      await expectLater(
+        harness.start(
+          CockpitDevStartRequest(
+            sessionReference: bound.handleId,
+            worldPath: escapingWorld.path,
+          ),
+        ),
+        throwsA(isA<FormatException>()),
+      );
+    },
+  );
+
+  test(
+    'module-mode relaunch with --session resolves active.entrypoint relative to active.projectPath',
+    () async {
+      final moduleDirectory = Directory(
+        p.join(harness.checkoutDirectory.path, 'cockpit'),
+      );
+      await File(p.join(moduleDirectory.path, 'pubspec.yaml')).writeAsString('''
+name: demo_cockpit
+environment:
+  sdk: ^3.0.0
+dependencies:
+  flutter_cockpit: any
+''');
+      final dartTool = Directory(p.join(moduleDirectory.path, '.dart_tool'))
+        ..createSync(recursive: true);
+      await File(p.join(dartTool.path, 'package_config.json')).writeAsString(
+        jsonEncode(<String, Object?>{
+          'configVersion': 2,
+          'packages': <Object?>[
+            <String, Object?>{
+              'name': 'demo_cockpit',
+              'rootUri': '../',
+              'packageUri': 'lib/',
+            },
+            <String, Object?>{
+              'name': 'flutter_cockpit',
+              'rootUri': '../../../../flutter_cockpit',
+              'packageUri': 'lib/',
+            },
+          ],
+        }),
+      );
+      harness.stub.entrypointOverride = 'main.dart';
+      final checkout = await harness.checkout();
+      final bound = await harness.store.bindDevelopment(
+        activate: true,
+        checkoutIdentity: checkout.value,
+        checkoutPath: checkout.canonicalRoot,
+        projectPath: moduleDirectory.path,
+        workspaceId: 'workspace-module',
+        sessionId: 'session-module',
+        targetId: _StubSupervisorServer.targetId,
+        appId: 'app-module',
+        entrypoint: 'main.dart',
+        platform: 'macos',
+        deviceId: 'macos',
+        lifecycle: 'stopped',
+      );
+      final worldDir = Directory(p.join(moduleDirectory.path, 'worlds'))
+        ..createSync(recursive: true);
+      File(p.join(worldDir.path, 'degraded.yaml')).writeAsStringSync('''
+schemaVersion: cockpit.world/v1
+world: degraded
+''');
+
+      final result = await harness.start(
+        CockpitDevStartRequest(
+          sessionReference: bound.handleId,
+          worldPath: 'cockpit/worlds/degraded.yaml',
+        ),
+      );
+
+      expect(result.exitCode, cockpitSuccessExitCode);
+      final launch = harness.stub.launchInputs.single;
+      final worldPayload = launch['world']! as Map<Object?, Object?>;
+      expect(worldPayload['world'], 'degraded');
+      final handle = await harness.store.find(bound.handleId);
+      expect(handle?.projectPath, moduleDirectory.path);
+      expect(handle?.entrypoint, 'main.dart');
+    },
+  );
+
+  test(
     'a launch receipt carrying a VM service URI reaches the start envelope',
     () async {
       harness.stub.launchVmServiceUri = 'ws://127.0.0.1:57573/launch=/ws';
@@ -595,6 +734,7 @@ final class _StubSupervisorServer {
       <CockpitAutomationTargetResource>[];
   bool failLaunch = false;
   String? launchVmServiceUri;
+  String entrypointOverride = entrypoint;
   List<Map<String, Object?>>? discoverTargets;
   Future<void> Function(Map<String, Object?> input)? onLaunch;
   int healthHits = 0;
@@ -731,7 +871,7 @@ final class _StubSupervisorServer {
       CockpitDocumentResource(
         documentId: 'document-entrypoint',
         workspaceId: workspaceId,
-        relativePath: entrypoint,
+        relativePath: entrypointOverride,
         sha256: entrypointSha256,
         modifiedAt: DateTime.now().toUtc(),
         kind: CockpitIndexedDocumentKind.source,
@@ -777,7 +917,7 @@ final class _StubSupervisorServer {
             targetKind: CockpitTargetKind.flutterApp,
             mode: CockpitAutomationTargetMode.development,
             environment: CockpitAutomationTargetEnvironment.development,
-            entrypoint: entrypoint,
+            entrypoint: entrypointOverride,
             entrypointSha256: entrypointSha256,
           ),
         );

@@ -331,6 +331,40 @@ void main() {
       expect(child.rect.y, 20);
     },
   );
+
+  testWidgets(
+    'maps textField semantics to input and link semantics to button',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: <Widget>[
+                Semantics(
+                  key: const ValueKey<String>('field'),
+                  textField: true,
+                  child: const Text('Email'),
+                ),
+                Semantics(
+                  key: const ValueKey<String>('link'),
+                  link: true,
+                  child: const Text('Docs'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      final snapshot = CockpitStyleInspector.collect(
+        tester.element(find.byType(Scaffold)),
+        viewportSize: const Size(800, 600),
+      );
+      final nodes = _flatten(snapshot.nodes);
+      expect(nodes.firstWhere((n) => n.key == 'field').role, 'input');
+      expect(nodes.firstWhere((n) => n.key == 'link').role, 'button');
+    },
+  );
 }
 
 List<CockpitStyleNode> _flatten(List<CockpitStyleNode> nodes) {

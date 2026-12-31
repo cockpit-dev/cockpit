@@ -2,7 +2,7 @@
 
 ## 5.0.0
 
-- **Breaking:** Replaced legacy `dev mock` workflows with canonical
+- **Breaking:** Replaced unpublished `dev mock` workflows with canonical
   `cockpit.world/v1` host control (`cockpit dev world apply|clear|status|capture`),
   world asset handling, and case/suite world steps.
 - Added `CockpitHostCoordinator`, stateless `cockpit verify` with DAG

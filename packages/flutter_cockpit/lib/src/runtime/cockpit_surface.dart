@@ -244,9 +244,6 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
           }
         }
         lastFailure = resolved;
-        if (!hasRole) {
-          return resolved;
-        }
         continue;
       }
       if (requiredCommand != null && _registry.registeredTargets.isNotEmpty) {
@@ -414,7 +411,7 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
       final orderedTargets = scored
           .map((entry) => entry.target)
           .toList(growable: false);
-      if (requestedIndex >= orderedTargets.length) {
+      if (requestedIndex < 0 || requestedIndex >= orderedTargets.length) {
         return CockpitTargetResolutionResult.failure(
           error: CockpitCommandError.targetNotFound(
             message: 'No matched target exists at the requested locator index.',

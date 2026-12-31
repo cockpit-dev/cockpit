@@ -6,6 +6,7 @@ import 'package:cockpit/src/mcp/cockpit_mcp_dev_tools.dart';
 import 'package:cockpit/src/mcp/core/cockpit_mcp_tool_adapter.dart';
 import 'package:cockpit/src/supervisor/cockpit_supervisor_operation_catalog.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -344,6 +345,128 @@ void main() {
       );
     },
   );
+
+  test(
+    'dev_world rejects reserved keys in apply and requires confined out for includeAssets capture',
+    () async {
+      final stub = await _DevSupervisorStub.create();
+      addTearDown(stub.dispose);
+      final workspaceDir = Directory(
+        p.normalize(
+          (await Directory.systemTemp.createTemp(
+            'cockpit-mcp-ws-',
+          )).resolveSymbolicLinksSync(),
+        ),
+      );
+      addTearDown(() => workspaceDir.delete(recursive: true));
+      stub.workspacePath = workspaceDir.path;
+      final pngBytes = <int>[137, 80, 78, 71, 13, 10, 26, 10];
+      stub.operationOutputs['network.read'] = <String, Object?>{
+        'entries': <Object?>[
+          CockpitNetworkEntry(
+            requestId: '1',
+            method: 'GET',
+            uri: 'https://api.example.com/logo.png',
+            startedAt: DateTime.utc(2026),
+            durationMs: 12,
+            statusCode: 200,
+            responseHeaders: const <String, String>{
+              'content-type': 'image/png',
+            },
+            responseBodyTruncated: true,
+          ).toJson(),
+        ],
+      };
+      stub.operationOutputs['network.body'] = const <String, Object?>{
+        'response': <String, Object?>{
+          'artifact': <String, Object?>{
+            'artifactRef': <String, Object?>{
+              'artifactId': 'art-1',
+              'name': 'logo.png',
+              'mediaType': 'image/png',
+            },
+          },
+        },
+      };
+      stub.artifactBytes = pngBytes;
+
+      final tools = <String, CockpitMcpTool>{
+        for (final tool in cockpitMcpDevTools(() async => stub.client))
+          tool.name: tool,
+      };
+      final worldTool = tools['dev_world']!;
+
+      for (final reserved in const <String>[
+        'sessionId',
+        'persist',
+        'sourceFile',
+      ]) {
+        await expectLater(
+          worldTool.call(<String, Object?>{
+            'workspaceId': 'ws-1',
+            'sessionId': 'sess-1',
+            'action': 'apply',
+            'world': <String, Object?>{'world': 'offline', reserved: 'spoofed'},
+          }),
+          throwsA(
+            isA<CockpitMcpError>().having(
+              (error) => error.code,
+              'code',
+              -32602,
+            ),
+          ),
+        );
+      }
+
+      await expectLater(
+        worldTool.call(const <String, Object?>{
+          'workspaceId': 'ws-1',
+          'sessionId': 'sess-1',
+          'action': 'capture',
+          'includeAssets': true,
+        }),
+        throwsA(
+          isA<CockpitMcpError>().having((error) => error.code, 'code', -32602),
+        ),
+      );
+
+      await expectLater(
+        worldTool.call(const <String, Object?>{
+          'workspaceId': 'ws-1',
+          'sessionId': 'sess-1',
+          'action': 'capture',
+          'includeAssets': true,
+          'out': '../escape.yaml',
+        }),
+        throwsA(
+          isA<CockpitMcpError>().having((error) => error.code, 'code', -32602),
+        ),
+      );
+
+      final captured =
+          (await worldTool.call(const <String, Object?>{
+                'workspaceId': 'ws-1',
+                'sessionId': 'sess-1',
+                'action': 'capture',
+                'name': 'media',
+                'includeAssets': true,
+                'out': 'cockpit/worlds/captured.yaml',
+              }))['structuredContent']!
+              as Map<String, Object?>;
+      expect(captured['out'], 'cockpit/worlds/captured.yaml');
+      final yamlFile = File(
+        p.join(workspaceDir.path, 'cockpit', 'worlds', 'captured.yaml'),
+      );
+      expect(yamlFile.existsSync(), isTrue);
+      expect(captured['bodyFetchErrors'], isNull, reason: '$captured');
+      final assets = captured['assets']! as List<Object?>;
+      expect(assets, hasLength(1));
+      final relPath =
+          (assets.single! as Map<Object?, Object?>)['relativePath']! as String;
+      final assetFile = File(p.join(yamlFile.parent.path, relPath));
+      expect(assetFile.readAsBytesSync(), pngBytes);
+    },
+  );
 }
 
 final class _DevSupervisorStub {
@@ -353,6 +476,10 @@ final class _DevSupervisorStub {
   final HttpServer _server;
   final CockpitSupervisorApiClient client;
   final List<Map<String, Object?>> calls = <Map<String, Object?>>[];
+  final Map<String, Map<String, Object?>> operationOutputs =
+      <String, Map<String, Object?>>{};
+  String? workspacePath;
+  List<int>? artifactBytes;
 
   static Future<_DevSupervisorStub> create() async {
     final created = await Directory.systemTemp.createTemp('cockpit-mcp-dev-');
@@ -374,6 +501,42 @@ final class _DevSupervisorStub {
             startedAt: now,
           ).toJson(),
         );
+        return;
+      }
+      if (path == '/api/v2/workspaces' && request.method == 'GET') {
+        final items = stub.workspacePath == null
+            ? const <Object?>[]
+            : <Object?>[
+                CockpitWorkspaceResource(
+                  workspaceId: 'ws-1',
+                  projectId: 'proj-1',
+                  checkoutId: 'checkout-1',
+                  rootId: 'root-1',
+                  canonicalPath: stub.workspacePath!,
+                  filesystemIdentity: 'fs-1',
+                  state: CockpitWorkspaceState.active,
+                  registeredAt: now,
+                  updatedAt: now,
+                ).toJson(),
+              ];
+        _writeJson(response, HttpStatus.ok, <String, Object?>{
+          'items': items,
+          'totalCount': items.length,
+        });
+        return;
+      }
+      if (path == '/api/v2/workspaces/ws-1/sessions/sess-1/artifacts/art-1' &&
+          request.method == 'GET') {
+        final bytes = stub.artifactBytes ?? const <int>[];
+        response.statusCode = HttpStatus.ok;
+        response.headers.contentType = ContentType('image', 'png');
+        response.contentLength = bytes.length;
+        response.headers.set(
+          'Digest',
+          'sha-256=${sha256.convert(bytes).toString()}',
+        );
+        response.add(bytes);
+        await response.close();
         return;
       }
       if (path == '/api/v2/workspaces/ws-1/operations' &&
@@ -406,7 +569,9 @@ final class _DevSupervisorStub {
             submittedAt: now,
             startedAt: now,
             finishedAt: now,
-            output: <String, Object?>{'ok': true},
+            output:
+                stub.operationOutputs[payload['kind']! as String] ??
+                const <String, Object?>{'ok': true},
           ).toJson(),
         );
         return;

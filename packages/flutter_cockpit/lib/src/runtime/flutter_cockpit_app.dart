@@ -35,7 +35,7 @@ final class FlutterCockpitApp extends StatefulWidget {
   /// App-registered actions forwarded to [FlutterCockpitRoot.appActions].
   final Map<String, CockpitAppAction>? appActions;
 
-  /// Optional RFC-05 extensions overriding [config]'s extension list.
+  /// Optional app extensions overriding [config]'s extension list.
   final List<CockpitAppExtension>? extensions;
 
   /// Optional L4 fixture handlers overriding [config]'s fixture list.

@@ -299,6 +299,12 @@ CockpitLeafCommand cockpitVerifyCommand(
     ..addMultiOption('suite', help: 'Suite document path (repeatable).')
     ..addOption('platform', help: 'Target platform override.')
     ..addOption('device', help: 'Target device identifier override.')
+    ..addOption(
+      'world',
+      help:
+          'Path to a cockpit.world/v1 file or world name overriding '
+          'profile.world.',
+    )
     ..addMultiOption('tag', help: 'Include only matching tags (repeatable).')
     ..addMultiOption('exclude-tag', help: 'Exclude matching tags (repeatable).')
     ..addOption('shard', help: 'CI shard slice formatted as k/N (1 <= k <= N).')
@@ -447,6 +453,11 @@ CockpitLeafCommand cockpitVerifyCommand(
           : runtime.remainingTimeout;
 
       final preflight = arguments.flag('preflight');
+      final rawWorldArg = arguments.option('world');
+      if (rawWorldArg != null && rawWorldArg.trim().isEmpty) {
+        throw const FormatException('--world must not be empty.');
+      }
+      final effectiveWorld = rawWorldArg?.trim() ?? profile?.world;
       final rawPlatform = arguments.option('platform') ?? profile?.platform;
       final rawDevice = arguments.option('device') ?? profile?.device;
       final resolvedPlatform = preflight
@@ -468,7 +479,7 @@ CockpitLeafCommand cockpitVerifyCommand(
         casePaths: casePaths,
         platform: resolvedPlatform,
         device: resolvedDevice,
-        world: profile?.world,
+        world: effectiveWorld,
         tags: tags,
         excludeTags: excludeTags,
         shard: shard,
@@ -1943,6 +1954,11 @@ String _reproduceCommand(CockpitVerifyRequest request) => <String>[
     '--profile',
     request.profileName!,
   ],
+  if (request.world != null &&
+      request.world != request.profile?.world) ...<String>[
+    '--world',
+    request.world!,
+  ],
   if (request.shard != null) ...<String>['--shard', request.shard.toString()],
   if (request.device != null) ...<String>['--device', request.device!],
   if (request.platform != null) ...<String>['--platform', request.platform!],
@@ -1981,13 +1997,13 @@ Future<List<Map<String, Object?>>> _validatePreflightWorlds(
 
   final checkedFiles = <String>{};
 
-  void validateSteps(
+  Future<void> validateSteps(
     List<CockpitTestStepTemplate> steps, {
     required Map<String, Object?> inputs,
     required String caseId,
     required String? caseFilePath,
     required CockpitTestWorldFileReader worldReader,
-  }) {
+  }) async {
     for (final step in steps) {
       final operation = step.operation;
       switch (operation) {
@@ -2009,7 +2025,23 @@ Future<List<Map<String, Object?>>> _validatePreflightWorlds(
           }
           try {
             final source = worldReader(resolvedFile);
-            cockpitDecodeWorld(source, path: resolvedFile);
+            final world = cockpitDecodeWorld(source, path: resolvedFile);
+            final workspaceSandbox = CockpitWorkspaceFileSandbox(
+              request.layout.workspaceRoot,
+            );
+            final assetFallbackDir = _resolveWorldAssetFallbackDirectory(
+              resolvedFile,
+              workspaceRoot: request.layout.workspaceRoot,
+              caseFilePath: caseFilePath,
+            );
+            await cockpitResolveWorldAssets(
+              world,
+              sandbox: workspaceSandbox,
+              fallbackSandbox: assetFallbackDir == null
+                  ? null
+                  : CockpitWorkspaceFileSandbox(assetFallbackDir),
+              path: resolvedFile,
+            );
           } on Object catch (error) {
             final message = switch (error) {
               FormatException(:final message) => message,
@@ -2025,14 +2057,14 @@ Future<List<Map<String, Object?>>> _validatePreflightWorlds(
             });
           }
         case CockpitTestIfOperationTemplate(:final thenSteps, :final elseSteps):
-          validateSteps(
+          await validateSteps(
             thenSteps,
             inputs: inputs,
             caseId: caseId,
             caseFilePath: caseFilePath,
             worldReader: worldReader,
           );
-          validateSteps(
+          await validateSteps(
             elseSteps,
             inputs: inputs,
             caseId: caseId,
@@ -2040,7 +2072,7 @@ Future<List<Map<String, Object?>>> _validatePreflightWorlds(
             worldReader: worldReader,
           );
         case CockpitTestRetryOperationTemplate(:final steps):
-          validateSteps(
+          await validateSteps(
             steps,
             inputs: inputs,
             caseId: caseId,
@@ -2048,7 +2080,7 @@ Future<List<Map<String, Object?>>> _validatePreflightWorlds(
             worldReader: worldReader,
           );
         case CockpitTestLoopOperationTemplate(:final steps):
-          validateSteps(
+          await validateSteps(
             steps,
             inputs: inputs,
             caseId: caseId,
@@ -2071,21 +2103,21 @@ Future<List<Map<String, Object?>>> _validatePreflightWorlds(
         request.layout.workspaceRoot,
         caseFilePath: caseFilePath,
       );
-      validateSteps(
+      await validateSteps(
         testCase.setup,
         inputs: node.inputs,
         caseId: testCase.id,
         caseFilePath: caseFilePath,
         worldReader: worldReader,
       );
-      validateSteps(
+      await validateSteps(
         testCase.steps,
         inputs: node.inputs,
         caseId: testCase.id,
         caseFilePath: caseFilePath,
         worldReader: worldReader,
       );
-      validateSteps(
+      await validateSteps(
         testCase.finallySteps,
         inputs: node.inputs,
         caseId: testCase.id,
@@ -2355,6 +2387,33 @@ List<CockpitTestReportFormat> _reportFormatsFor(CockpitVerifyRequest request) {
   return formats.toList(growable: false);
 }
 
+String? _resolveWorldAssetFallbackDirectory(
+  String worldFile, {
+  required String workspaceRoot,
+  required String? caseFilePath,
+}) {
+  final primarySandbox = CockpitWorkspaceFileSandbox(workspaceRoot);
+  try {
+    final resolved = primarySandbox.resolveFile(worldFile);
+    final dir = p.dirname(resolved.path);
+    final canonicalWorkspace = p.normalize(
+      Directory(workspaceRoot).resolveSymbolicLinksSync(),
+    );
+    return p.equals(dir, canonicalWorkspace) ? null : dir;
+  } on FileSystemException {
+    if (caseFilePath == null) return null;
+    final caseDir = p.dirname(caseFilePath);
+    try {
+      final resolved = CockpitWorkspaceFileSandbox(
+        caseDir,
+      ).resolveFile(worldFile);
+      return p.dirname(resolved.path);
+    } on FileSystemException {
+      return caseDir;
+    }
+  }
+}
+
 Future<CockpitDecodedWorldDocument?> _loadProfileWorld(
   CockpitVerifyRequest request, {
   required CockpitFileSystem fileSystem,
@@ -2367,6 +2426,44 @@ Future<CockpitDecodedWorldDocument?> _loadProfileWorld(
     if (request.layout.projectRoot != request.layout.workspaceRoot)
       request.layout.projectRoot,
   ];
+  if (context.isAbsolute(rawWorld)) {
+    final normalized = context.normalize(rawWorld);
+    for (final root in roots) {
+      if (context.isWithin(root, normalized)) {
+        final relativePath = p.posix.joinAll(
+          context.split(context.relative(normalized, from: root)),
+        );
+        final sandbox = CockpitWorkspaceFileSandbox(root);
+        final resolved = sandbox.resolveFile(relativePath);
+        final worldDir = context.dirname(resolved.path);
+        final source = sandbox.readString(relativePath);
+        return cockpitDecodeWorldWithAssets(
+          source,
+          path: rawWorld,
+          sandbox: sandbox,
+          fallbackSandbox: context.equals(worldDir, root)
+              ? null
+              : CockpitWorkspaceFileSandbox(worldDir),
+        );
+      }
+    }
+    final file = fileSystem.file(normalized);
+    if (!file.existsSync()) {
+      throw FormatException(
+        'World "$rawWorld" referenced by profile could not be found.',
+      );
+    }
+    final canonicalPath = context.normalize(
+      File(normalized).resolveSymbolicLinksSync(),
+    );
+    final worldDir = context.dirname(canonicalPath);
+    final source = await File(canonicalPath).readAsString();
+    return cockpitDecodeWorldWithAssets(
+      source,
+      path: rawWorld,
+      sandbox: CockpitWorkspaceFileSandbox(worldDir),
+    );
+  }
   final hasExtension = const <String>[
     '.yaml',
     '.yml',
@@ -2403,10 +2500,14 @@ Future<CockpitDecodedWorldDocument?> _loadProfileWorld(
         continue;
       }
       final source = sandbox.readString(relativePath);
+      final worldDir = context.dirname(fullPath);
       return cockpitDecodeWorldWithAssets(
         source,
         path: relativePath,
         sandbox: sandbox,
+        fallbackSandbox: context.equals(worldDir, root)
+            ? null
+            : CockpitWorkspaceFileSandbox(worldDir),
       );
     }
   }
@@ -2722,7 +2823,12 @@ Future<CockpitVerifyLaunchedSession> _buildVerifyLaunchedSession({
           ? CockpitRemoteWorldAdapter(
               client: client,
               sandbox: CockpitWorkspaceFileSandbox(
-                request.layout.workspaceRoot,
+                world?.sourceRoot ?? request.layout.workspaceRoot,
+              ),
+              fallbackSandbox: _verifyWorldFallbackSandbox(
+                world: world,
+                primaryRoot: world?.sourceRoot ?? request.layout.workspaceRoot,
+                projectRoot: request.layout.projectRoot,
               ),
               declaredWorld: () async => world?.world,
             )
@@ -2735,6 +2841,20 @@ Future<CockpitVerifyLaunchedSession> _buildVerifyLaunchedSession({
     ),
     close: close,
   );
+}
+
+CockpitWorkspaceFileSandbox? _verifyWorldFallbackSandbox({
+  required CockpitDecodedWorldDocument? world,
+  required String primaryRoot,
+  required String projectRoot,
+}) {
+  final fallbackRoot =
+      world?.fallbackRoot ??
+      (!p.equals(projectRoot, primaryRoot) ? projectRoot : null);
+  if (fallbackRoot == null || p.equals(fallbackRoot, primaryRoot)) {
+    return null;
+  }
+  return CockpitWorkspaceFileSandbox(fallbackRoot);
 }
 
 final class _RecordingPerformanceAdapter implements CockpitPerformanceAdapter {

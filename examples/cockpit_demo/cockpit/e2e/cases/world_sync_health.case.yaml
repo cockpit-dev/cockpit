@@ -82,6 +82,8 @@ steps:
       type: assertVisible
       locator: {text: Relay ready}
 finally:
+  - stepId: clearSyncHealthWorld
+    clearWorld: {}
   - stepId: returnToInbox
     timeoutMs: 20000
     action: {type: back}

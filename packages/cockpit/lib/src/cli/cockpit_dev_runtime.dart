@@ -1461,7 +1461,7 @@ final class CockpitDevRuntime {
 
         for (final selector in gone) {
           final formatted = CockpitSelector.format(selector);
-          if (registry != null && !_hasTextAncestor(selector.ancestor)) {
+          if (registry != null && selector.ancestor == null) {
             final matches = registry.matchingVisibleTargets(selector);
             record(
               check: 'gone',

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:cockpit/src/foundation/cockpit_host_coordinator.dart';
@@ -779,6 +780,100 @@ void main() {
         await coordinator.inspectResource('device:macos:renew-test'),
         isNull,
       );
+    },
+  );
+
+  test(
+    'acquire handles cancellation completed with error without unhandled async error',
+    () async {
+      final holder = _fakeCoordinator(
+        leaseFile,
+        probe: _FakeProcessIdentityProbe(<int, String>{101: 'start-101'}),
+        pid: 101,
+      );
+      final waiter = _fakeCoordinator(
+        leaseFile,
+        probe: _FakeProcessIdentityProbe(<int, String>{
+          101: 'start-101',
+          202: 'start-202',
+        }),
+        pid: 202,
+      );
+      final lease = await holder.acquire(
+        resourceKey: 'device:macos:err-cancel',
+        workspacePath: p.join(root, 'wt-holder'),
+        sessionLabel: 'holder',
+      );
+      addTearDown(lease.release);
+
+      final errors = <Object>[];
+      Object? caught;
+      await runZonedGuarded(() async {
+        final cancel = Completer<void>();
+        final pending = waiter.acquire(
+          resourceKey: 'device:macos:err-cancel',
+          workspacePath: p.join(root, 'wt-waiter'),
+          sessionLabel: 'waiter',
+          wait: true,
+          waitTimeout: const Duration(seconds: 2),
+          cancellation: cancel.future,
+        );
+        cancel.completeError(StateError('boom'));
+        try {
+          await pending;
+        } on Object catch (error) {
+          caught = error;
+        }
+      }, (error, _) => errors.add(error));
+      expect(caught, isA<CockpitHostCoordinatorCancelledException>());
+      expect(errors, isEmpty);
+    },
+  );
+
+  test(
+    'withLease stops renewing once renew throws StateError for lost lease',
+    () async {
+      final probe = _FakeProcessIdentityProbe(<int, String>{101: 'start-101'});
+      final coordinator = _fakeCoordinator(leaseFile, probe: probe, pid: 101);
+      var readCount = 0;
+      await coordinator.withLease(
+        resourceKey: 'device:macos:lost-lease',
+        workspacePath: p.join(root, 'wt-lost'),
+        sessionLabel: 'verify',
+        ttl: const Duration(milliseconds: 90),
+        action: (handle) async {
+          // Overwrite lease file so the stored leaseId no longer matches,
+          // causing handle.renew() to throw StateError while isReleased == false.
+          final replacement = CockpitCoordinatorLease(
+            leaseId: 'lease-replacement',
+            resourceKey: 'device:macos:lost-lease',
+            ownerPid: 999,
+            ownerProcessIdentity: 'start-999',
+            workspacePath: p.join(root, 'wt-other'),
+            sessionLabel: 'other',
+            acquiredAtUtc: DateTime.now().toUtc(),
+            expiresAtUtc: DateTime.now().toUtc().add(
+              const Duration(minutes: 5),
+            ),
+            heartbeatAtUtc: DateTime.now().toUtc(),
+          );
+          await leaseFile.writeAsString(
+            jsonEncode(<String, Object?>{
+              'schemaVersion': CockpitHostCoordinator.schemaVersion,
+              'leases': <String, Object?>{
+                'device:macos:lost-lease': replacement.toJson(),
+              },
+            }),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+          final after = await coordinator.inspectResource(
+            'device:macos:lost-lease',
+          );
+          expect(after?.leaseId, 'lease-replacement');
+          readCount += 1;
+        },
+      );
+      expect(readCount, 1);
     },
   );
 }

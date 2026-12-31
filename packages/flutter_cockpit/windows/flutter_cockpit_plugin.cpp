@@ -733,6 +733,7 @@ class FlutterCockpitWindowRecorder {
                            static_cast<uint32_t>(state->height), &writer,
                            &stream_index);
     if (FAILED(hr)) {
+      writer.Reset();
       PostCallback(mailbox, [on_ready = std::move(on_ready), hr]() {
         on_ready(RecordingStartStatus{
             false, "CreateVideoWriter failed: " + HrToString(hr)});
@@ -743,6 +744,7 @@ class FlutterCockpitWindowRecorder {
     }
 
     if (state->stop_requested.load()) {
+      writer.Reset();
       PostCallback(mailbox, [on_ready = std::move(on_ready)]() {
         on_ready(RecordingStartStatus{false, "recordingStartupCancelled"});
       });
@@ -792,6 +794,7 @@ class FlutterCockpitWindowRecorder {
     }
 
     HRESULT finalize_hr = writer->Finalize();
+    writer.Reset();
     if (run_result.success && FAILED(finalize_hr)) {
       run_result.success = false;
       run_result.failure_reason =

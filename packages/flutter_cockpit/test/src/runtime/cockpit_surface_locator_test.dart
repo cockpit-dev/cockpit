@@ -694,6 +694,67 @@ void main() {
       expect(baseTaps, 0);
     },
   );
+
+  testWidgets(
+    'probe tries fallback locators after an indexed locator misses and '
+    'returns targetNotFound for negative index with text ancestor',
+    (tester) async {
+      await tester.pumpWidget(
+        WidgetsApp(
+          color: const Color(0xFFFFFFFF),
+          builder: (context, child) => CockpitSurface(
+            routeName: '/probe-index',
+            child: Material(
+              child: Directionality(
+                textDirection: TextDirection.ltr,
+                child: Column(
+                  children: <Widget>[
+                    const Text('Row A'),
+                    ElevatedButton(
+                      key: const ValueKey<String>('fallback-btn'),
+                      onPressed: () {},
+                      child: const Text('Open'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final surface = tester.state<CockpitSurfaceState>(
+        find.byType(CockpitSurface),
+      );
+
+      final withFallback = surface.probeVisibleLocator(
+        const CockpitLocator(
+          text: 'Missing',
+          index: 0,
+          fallbacks: <CockpitLocator>[CockpitLocator(key: 'fallback-btn')],
+        ),
+        requiredCommand: CockpitCommandType.tap,
+      );
+      expect(
+        withFallback.isSuccess,
+        isTrue,
+        reason: '${withFallback.error?.details}',
+      );
+      expect(withFallback.target?.keyValue, 'fallback-btn');
+
+      final negativeIndex = surface.probeVisibleLocator(
+        const CockpitLocator(
+          text: 'Open',
+          index: -1,
+          ancestor: CockpitLocator(text: 'Row A'),
+        ),
+        requiredCommand: CockpitCommandType.tap,
+      );
+      expect(negativeIndex.isSuccess, isFalse);
+      expect(negativeIndex.error?.code, CockpitCommandError.targetNotFoundCode);
+    },
+  );
 }
 
 final class SourceOnlyButton extends StatelessWidget {

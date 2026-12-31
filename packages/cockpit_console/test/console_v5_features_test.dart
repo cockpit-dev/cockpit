@@ -8,6 +8,7 @@ import 'package:cockpit_console/src/providers/agent_presets.dart';
 import 'package:cockpit_console/src/providers/core_providers.dart';
 import 'package:cockpit_console/src/providers/preferences_store.dart';
 import 'package:cockpit_console/src/providers/session_monitor_models.dart';
+import 'package:cockpit_console/src/providers/session_monitor_provider.dart';
 import 'package:cockpit_console/src/theme/console_theme.dart';
 import 'package:cockpit_console/src/ui/screens/settings_screen.dart';
 import 'package:cockpit_console/src/ui/widgets/console_copy_button.dart';
@@ -482,6 +483,146 @@ void main() {
       expect(find.text('custom-rpc'), findsOneWidget);
     });
 
+    testWidgets(
+      'App Extensions summary card shows empty/loaded states, i18n title, and triggers inspect',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1100, 1400));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final inspectedKeys = <SessionMonitorKey>[];
+        final container = ProviderContainer(
+          overrides: [
+            sessionMonitorProvider.overrideWith(
+              () => _RecordingSessionMonitorNotifier(inspectedKeys),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final session = MonitoredSession(
+          key: const SessionMonitorKey(workspaceId: 'ws-ext', sessionId: 's-1'),
+          projectPath: '/workspace/demo',
+          projectName: 'demo',
+          targetId: 't-1',
+          platform: 'macos',
+          deviceId: 'mac',
+          targetKind: CockpitTargetKind.flutterApp,
+          entrypoint: 'cockpit/main.dart',
+          flavor: null,
+          appId: 'demo.app',
+          state: 'ready',
+          lastSeenAt: DateTime.utc(2026, 12, 30),
+        );
+        const unloadedDetail = SessionMonitorDetail(
+          identity: <String, Object?>{
+            'status': <String, Object?>{'state': 'ready'},
+          },
+        );
+        const loadedDetail = SessionMonitorDetail(
+          identity: <String, Object?>{
+            'status': <String, Object?>{'state': 'ready'},
+          },
+          extensions: <String, Object?>{
+            'extensions': <Map<String, Object?>>[
+              <String, Object?>{'id': 'demo.ext'},
+            ],
+            'worldTransports': <String>['demoDb'],
+            'stateNamespaces': <Map<String, Object?>>[
+              <String, Object?>{'namespace': 'tasks'},
+            ],
+            'actionDescriptors': <Map<String, Object?>>[
+              <String, Object?>{'name': 'tasks.seed'},
+            ],
+            'routes': <Map<String, Object?>>[
+              <String, Object?>{'name': 'taskDetail', 'path': '/tasks/detail'},
+            ],
+          },
+        );
+
+        Widget buildPane(SessionMonitorDetail detail) => TranslationProvider(
+          child: UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: ConsoleTheme.build(Brightness.dark),
+              home: Scaffold(
+                body: SessionMonitorDetailPane(
+                  session: session,
+                  detail: detail,
+                  section: SessionMonitorSection.overview,
+                  onSectionSelected: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(buildPane(unloadedDetail));
+        await tester.pump();
+
+        final card = find.byKey(const ValueKey('session-extensions-card'));
+        expect(card, findsOneWidget);
+        expect(
+          find.descendant(of: card, matching: find.text('App Extensions')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('RFC-05'), findsNothing);
+        expect(
+          find.descendant(
+            of: card,
+            matching: find.text('Load app metadata via describeApp'),
+          ),
+          findsOneWidget,
+        );
+
+        final inspectButton = find.byKey(
+          const ValueKey('session-extensions-inspect'),
+        );
+        await tester.ensureVisible(inspectButton);
+        await tester.tap(inspectButton);
+        await tester.pump();
+        expect(inspectedKeys, <SessionMonitorKey>[session.key]);
+
+        await tester.pumpWidget(buildPane(loadedDetail));
+        await tester.pump();
+        expect(
+          find.descendant(
+            of: card,
+            matching: find.text('1 extensions · 1 actions · 1 routes'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card, matching: find.text('demo.ext')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card, matching: find.text('demoDb')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card, matching: find.text('tasks')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card, matching: find.text('tasks.seed')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card, matching: find.text('taskDetail')),
+          findsOneWidget,
+        );
+
+        LocaleSettings.setLocaleSync(AppLocale.zhCn);
+        await tester.pumpWidget(buildPane(loadedDetail));
+        await tester.pump();
+        expect(
+          find.descendant(of: card, matching: find.text('应用扩展')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('RFC-05'), findsNothing);
+      },
+    );
+
     testWidgets('network view shows WORLD badge and unmatched hints', (
       tester,
     ) async {
@@ -656,6 +797,17 @@ final class _RunningRestrictedDaemonNotifier extends DaemonNotifier {
     healthy: true,
     authorizationMode: CockpitAuthorizationMode.restricted,
   );
+}
+
+final class _RecordingSessionMonitorNotifier extends SessionMonitorNotifier {
+  _RecordingSessionMonitorNotifier(this.inspectedKeys);
+
+  final List<SessionMonitorKey> inspectedKeys;
+
+  @override
+  Future<void> loadExtensions(SessionMonitorKey key) async {
+    inspectedKeys.add(key);
+  }
 }
 
 Future<Uint8List> _solidPng(Color color) async {

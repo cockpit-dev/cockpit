@@ -263,7 +263,10 @@ final class CockpitSimctlRecordingAdapter
       );
     }
 
-    final timeline = await _probeRecordingTimeline(outputFile.path);
+    final timelineResult = await _probeRecordingTimeline(outputFile.path);
+    final timeline = timelineResult is _TimelineProbeUsable
+        ? timelineResult.probe
+        : null;
     return CockpitRecordingResult(
       state: CockpitRecordingState.completed,
       purpose: request.purpose,
@@ -505,7 +508,12 @@ final class CockpitSimctlRecordingAdapter
     if (!await outputFile.exists() || await outputFile.length() == 0) {
       return false;
     }
-    return await _probeRecordingTimeline(outputFilePath) != null;
+    return switch (await _probeRecordingTimeline(outputFilePath)) {
+      _TimelineProbeUsable(:final probe) => _looksUsableForSimulatorAcceptance(
+        probe,
+      ),
+      _TimelineProbeUnavailable() || _TimelineProbeUnusable() => false,
+    };
   }
 
   Future<Set<int>> _livePids(Iterable<int> pids) async {
@@ -543,21 +551,26 @@ final class CockpitSimctlRecordingAdapter
 
     final deadline = DateTime.now().add(_stopTimeout);
     while (DateTime.now().isBefore(deadline)) {
-      final probe = await _probeRecordingTimeline(outputFile.path);
-      if (probe == null) {
-        return true;
-      }
-      if (_looksUsableForSimulatorAcceptance(probe)) {
-        return true;
+      final result = await _probeRecordingTimeline(outputFile.path);
+      switch (result) {
+        case _TimelineProbeUnavailable():
+          return true;
+        case _TimelineProbeUsable(:final probe)
+            when _looksUsableForSimulatorAcceptance(probe):
+          return true;
+        case _TimelineProbeUsable() || _TimelineProbeUnusable():
+          break;
       }
       await Future<void>.delayed(_finalizationPollInterval);
     }
 
-    final finalProbe = await _probeRecordingTimeline(outputFile.path);
-    if (finalProbe == null) {
-      return true;
-    }
-    return _looksUsableForSimulatorAcceptance(finalProbe);
+    return switch (await _probeRecordingTimeline(outputFile.path)) {
+      _TimelineProbeUnavailable() => true,
+      _TimelineProbeUsable(:final probe) => _looksUsableForSimulatorAcceptance(
+        probe,
+      ),
+      _TimelineProbeUnusable() => false,
+    };
   }
 
   bool _looksUsableForSimulatorAcceptance(
@@ -567,7 +580,7 @@ final class CockpitSimctlRecordingAdapter
         (probe.frameCount == null || probe.frameCount! > 0);
   }
 
-  Future<_CockpitRecordingTimelineProbe?> _probeRecordingTimeline(
+  Future<_CockpitTimelineProbeResult> _probeRecordingTimeline(
     String path,
   ) async {
     try {
@@ -581,23 +594,23 @@ final class CockpitSimctlRecordingAdapter
         path,
       ], timeout: _stopStageTimeout(const Duration(seconds: 3)));
       if (result.exitCode != 0) {
-        return null;
+        return const _TimelineProbeUnusable();
       }
       final decoded = jsonDecode('${result.stdout}');
       if (decoded is! Map<Object?, Object?>) {
-        return null;
+        return const _TimelineProbeUnusable();
       }
       final format = decoded['format'];
       if (format is! Map<Object?, Object?>) {
-        return null;
+        return const _TimelineProbeUnusable();
       }
       final durationValue = format['duration'];
       if (durationValue is! String) {
-        return null;
+        return const _TimelineProbeUnusable();
       }
       final durationSeconds = double.tryParse(durationValue);
       if (durationSeconds == null || durationSeconds <= 0) {
-        return null;
+        return const _TimelineProbeUnusable();
       }
       int? frameCount;
       final streams = decoded['streams'];
@@ -618,14 +631,16 @@ final class CockpitSimctlRecordingAdapter
           break;
         }
       }
-      return _CockpitRecordingTimelineProbe(
-        durationMs: (durationSeconds * 1000).round(),
-        frameCount: frameCount,
+      return _TimelineProbeUsable(
+        _CockpitRecordingTimelineProbe(
+          durationMs: (durationSeconds * 1000).round(),
+          frameCount: frameCount,
+        ),
       );
     } on FormatException {
-      return null;
+      return const _TimelineProbeUnusable();
     } on ProcessException {
-      return null;
+      return const _TimelineProbeUnavailable();
     }
   }
 
@@ -722,6 +737,24 @@ Future<void> _deleteSimctlSessionFile(File file) async {
   } on Object {
     // Best-effort stale session cleanup.
   }
+}
+
+sealed class _CockpitTimelineProbeResult {
+  const _CockpitTimelineProbeResult();
+}
+
+final class _TimelineProbeUnavailable extends _CockpitTimelineProbeResult {
+  const _TimelineProbeUnavailable();
+}
+
+final class _TimelineProbeUnusable extends _CockpitTimelineProbeResult {
+  const _TimelineProbeUnusable();
+}
+
+final class _TimelineProbeUsable extends _CockpitTimelineProbeResult {
+  const _TimelineProbeUsable(this.probe);
+
+  final _CockpitRecordingTimelineProbe probe;
 }
 
 final class _CockpitRecordingTimelineProbe {

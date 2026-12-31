@@ -1,5 +1,6 @@
 {
   "name": "cockpit",
+  "version": "5.0.0",
   "description": "Cockpit skills and MCP setup for Flutter development, black-box application control, E2E suites, reports, and evidence.",
   "author": {
     "name": "Cockpit Dev"

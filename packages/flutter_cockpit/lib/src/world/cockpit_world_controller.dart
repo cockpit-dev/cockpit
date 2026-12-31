@@ -123,6 +123,31 @@ final class CockpitWorldController {
     return _serialize(() => removed.apply(null, _assets));
   }
 
+  /// Replaces any registered transport sharing [transport.id] (or registers
+  /// it if none exists), clearing the previous instance and applying the
+  /// active world to the replacement in the serialized operation queue.
+  Future<void> replaceTransport(CockpitWorldTransport transport) {
+    final previous = _transportsById[transport.id];
+    if (identical(previous, transport)) {
+      return Future<void>.value();
+    }
+    if (previous != null) {
+      _transports.remove(previous);
+    }
+    _transports.add(transport);
+    _transportsById[transport.id] = transport;
+    return _serialize(() async {
+      if (previous != null) {
+        await previous.apply(null, _assets);
+      }
+      final active = _activeWorld;
+      if (active != null &&
+          identical(_transportsById[transport.id], transport)) {
+        await transport.apply(active, _assets);
+      }
+    });
+  }
+
   /// Restores the world this launch should run with.
   ///
   /// A persisted restart record (including an explicit clear written as null)
@@ -224,6 +249,8 @@ final class CockpitWorldController {
 
   /// Disposes every registered transport.
   Future<void> dispose() async {
+    _activeWorld = null;
+    _appliedAt = null;
     for (final transport in List<CockpitWorldTransport>.of(_transports)) {
       await transport.dispose();
     }

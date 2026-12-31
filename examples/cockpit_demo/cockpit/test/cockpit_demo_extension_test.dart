@@ -45,7 +45,7 @@ void main() {
   });
 
   testWidgets(
-    'CockpitDemoExtension exercises all 6 RFC-05 extension points and L2 environment binding',
+    'CockpitDemoExtension exercises all 6 Cockpit 5.0 app extension points and L2 environment binding',
     (tester) async {
       final db = CockpitDemoDatabase.inMemory();
       addCockpitDemoDatabaseTearDown(tester, db);

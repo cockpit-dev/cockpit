@@ -1153,6 +1153,77 @@ void main() {
     );
 
     test(
+      'routes --gone with ancestor selector through live waitFor probe instead of snapshot fast-path',
+      () async {
+        final commands = <CockpitCommand>[];
+        final dev = CockpitDevRuntime(
+          runtime,
+          operationInvoker: (_, kind, input) async {
+            switch (kind) {
+              case 'session.development.get':
+                return readySession();
+              case 'ui.inspect':
+                return ok(
+                  kind,
+                  output: <String, Object?>{'snapshot': snapshotJson()},
+                );
+              case 'command.run':
+                final cmd = CockpitCommand.fromJson(
+                  Map<String, Object?>.from(input['command']! as Map),
+                );
+                commands.add(cmd);
+                final now = DateTime.utc(2026);
+                return CockpitOperationResult(
+                  operationId: 'op-fail',
+                  workspaceId: 'ws-1',
+                  kind: kind,
+                  lifecycle: CockpitOperationLifecycle.completed,
+                  outcome: CockpitOperationOutcome.failed,
+                  submittedAt: now,
+                  startedAt: now,
+                  finishedAt: now,
+                  failure: CockpitFailure(
+                    primary: CockpitApiError(
+                      code: 'targetStillVisible',
+                      category: CockpitErrorCategory.assertion,
+                      message: 'Target is still visible.',
+                      retryable: false,
+                      responsibleLayer: CockpitResponsibleLayer.worker,
+                    ),
+                  ),
+                );
+              default:
+                throw StateError('Unexpected op: $kind');
+            }
+          },
+        );
+        runtime.configureOutput(
+          command: 'dev.assert',
+          selection: const CockpitCliOutputSelection(),
+        );
+        final runner = devRunner(cockpitDevAssertCommand(runtime, dev));
+
+        final exitCode = await runner.run(const <String>[
+          'dev',
+          'assert',
+          '--gone',
+          'Settings >> Spinner',
+          '--session',
+          '1',
+        ]);
+
+        expect(exitCode, cockpitDataExitCode);
+        expect(commands, hasLength(1));
+        expect(commands.single.commandType, CockpitCommandType.waitFor);
+        expect(commands.single.parameters['absent'], isTrue);
+        expect(commands.single.parameters['probe'], isTrue);
+        expect(commands.single.locator?.ancestor, isNotNull);
+        final output = decodeLon();
+        expect(output['passed'], isFalse);
+      },
+    );
+
+    test(
       'requires at least one check option and validates --world-hit',
       () async {
         final dev = CockpitDevRuntime(runtime);

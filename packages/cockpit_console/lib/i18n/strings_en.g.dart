@@ -3089,8 +3089,8 @@ class Translations$sessions$extensions$en {
 
 	// Translations
 
-	/// en: 'Extensions (RFC-05)'
-	String get title => 'Extensions (RFC-05)';
+	/// en: 'App Extensions'
+	String get title => 'App Extensions';
 
 	/// en: '{{extensions}} extensions · {{actions}} actions · {{routes}} routes'
 	String summary({required Object extensions, required Object actions, required Object routes}) => '${extensions} extensions · ${actions} actions · ${routes} routes';
@@ -3998,7 +3998,7 @@ extension on Translations {
 			'sessions.world.transports' => 'Transports',
 			'sessions.world.unappliedEnv' => 'Unapplied env',
 			'sessions.world.rulesTitle' => ({required Object count}) => 'Rules (${count})',
-			'sessions.extensions.title' => 'Extensions (RFC-05)',
+			'sessions.extensions.title' => 'App Extensions',
 			'sessions.extensions.summary' => ({required Object extensions, required Object actions, required Object routes}) => '${extensions} extensions · ${actions} actions · ${routes} routes',
 			'sessions.extensions.notLoaded' => 'Load app metadata via describeApp',
 			'sessions.extensions.inspect' => 'Inspect',

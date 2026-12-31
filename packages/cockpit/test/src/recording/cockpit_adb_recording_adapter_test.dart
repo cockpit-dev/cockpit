@@ -217,6 +217,123 @@ exit 1
       expect(log, contains('-s emulator-5554 shell ps -A'));
     },
   );
+
+  test(
+    'adb adapter fails and sends SIGKILL when screenrecord ignores SIGINT after stopRequested',
+    () async {
+      const deviceId = 'emulator-timeout-sigint';
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit_adb_recording_timeout_',
+      );
+      addTearDown(() async {
+        cockpitClearActiveHostRecordingSession('adb:$deviceId');
+        cockpitClearPersistedHostRecordingSession('adb:$deviceId');
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final commands = <String>[];
+      final executable = await _writeExecutable(
+        directory: tempDir,
+        name: 'adb',
+        body: '#!/bin/sh\nsleep 30\n',
+      );
+      final adapter = CockpitAdbRecordingAdapter(
+        deviceId: deviceId,
+        executable: executable.path,
+        stopTimeout: const Duration(milliseconds: 150),
+        processRunner: (exe, args) async {
+          final joined = args.join(' ');
+          commands.add(joined);
+          if (joined.contains('shell pidof screenrecord')) {
+            return ProcessResult(0, 0, '12345\n', '');
+          }
+          if (joined.contains('shell killall -s INT screenrecord')) {
+            return ProcessResult(0, 0, '', '');
+          }
+          if (joined.contains('shell killall -9 screenrecord')) {
+            return ProcessResult(0, 0, '', '');
+          }
+          if (joined.contains('shell rm ')) {
+            return ProcessResult(0, 0, '', '');
+          }
+          return ProcessResult(0, 1, '', '');
+        },
+        pidSignalSender: (_, _) => true,
+        pidLivenessChecker: (_) async => false,
+      );
+
+      // Test live session stopRecording() timeout path.
+      await adapter.startRecording(
+        const CockpitRecordingRequest(
+          purpose: CockpitRecordingPurpose.acceptance,
+          name: 'timeout-live',
+        ),
+      );
+      final liveResult = await adapter.stopRecording();
+      expect(liveResult.state, CockpitRecordingState.failed);
+      expect(liveResult.failureReason, contains('timeout'));
+      expect(
+        commands.any((cmd) => cmd.contains('killall -9 screenrecord')),
+        isTrue,
+      );
+      expect(commands.any((cmd) => cmd.contains(' pull ')), isFalse);
+
+      // Test persisted session _stopPersistedRecording() timeout path.
+      commands.clear();
+      final sentSignals = <ProcessSignal>[];
+      await cockpitPersistHostRecordingSession(
+        'adb:$deviceId',
+        CockpitHostRecordingPersistedSession(
+          pid: 99999,
+          request: const CockpitRecordingRequest(
+            purpose: CockpitRecordingPurpose.acceptance,
+            name: 'timeout-persisted',
+          ),
+          outputFilePath: '/sdcard/Download/timeout-persisted.mp4',
+          remotePath: '/sdcard/Download/timeout-persisted.mp4',
+          startedAt: DateTime.now().toUtc(),
+        ),
+      );
+      final persistedAdapter = CockpitAdbRecordingAdapter(
+        deviceId: deviceId,
+        executable: executable.path,
+        stopTimeout: const Duration(milliseconds: 150),
+        processRunner: (exe, args) async {
+          final joined = args.join(' ');
+          commands.add(joined);
+          if (joined.contains('shell pidof screenrecord')) {
+            return ProcessResult(0, 0, '12345\n', '');
+          }
+          if (joined.contains('shell killall -s INT screenrecord')) {
+            return ProcessResult(0, 0, '', '');
+          }
+          if (joined.contains('shell killall -9 screenrecord')) {
+            return ProcessResult(0, 0, '', '');
+          }
+          if (joined.contains('shell rm ')) {
+            return ProcessResult(0, 0, '', '');
+          }
+          return ProcessResult(0, 1, '', '');
+        },
+        pidSignalSender: (_, signal) {
+          sentSignals.add(signal);
+          return true;
+        },
+        pidLivenessChecker: (_) async => false,
+      );
+      final persistedResult = await persistedAdapter.stopRecording();
+      expect(persistedResult.state, CockpitRecordingState.failed);
+      expect(persistedResult.failureReason, contains('timeout'));
+      expect(
+        commands.any((cmd) => cmd.contains('killall -9 screenrecord')),
+        isTrue,
+      );
+      expect(sentSignals, contains(ProcessSignal.sigkill));
+      expect(commands.any((cmd) => cmd.contains(' pull ')), isFalse);
+    },
+  );
 }
 
 Future<File> _writeExecutable({

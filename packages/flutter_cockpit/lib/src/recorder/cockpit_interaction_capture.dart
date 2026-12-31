@@ -120,10 +120,13 @@ final class _CockpitInteractionCaptureState
   int? _activePointer;
   _ActiveGesture? _gesture;
   int _viewId = 0;
+  String? _observedSessionId;
 
   @override
   void initState() {
     super.initState();
+    _observedSessionId = widget.recorder.activeSession?.sessionId;
+    widget.recorder.addListener(_handleRecorderChanged);
     _textCapture = CockpitInteractionTextCapture(
       recorder: () => widget.recorder,
       registry: () => widget.registry,
@@ -141,6 +144,12 @@ final class _CockpitInteractionCaptureState
   @override
   void didUpdateWidget(covariant CockpitInteractionCapture oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.recorder != widget.recorder) {
+      oldWidget.recorder.removeListener(_handleRecorderChanged);
+      _cancelSettleWatches();
+      _observedSessionId = widget.recorder.activeSession?.sessionId;
+      widget.recorder.addListener(_handleRecorderChanged);
+    }
     if (oldWidget.routeName != widget.routeName) {
       _recordRouteChange(from: oldWidget.routeName, to: widget.routeName);
     }
@@ -148,10 +157,8 @@ final class _CockpitInteractionCaptureState
 
   @override
   void dispose() {
-    for (final watch in _settleWatches) {
-      watch.cancel();
-    }
-    _settleWatches.clear();
+    widget.recorder.removeListener(_handleRecorderChanged);
+    _cancelSettleWatches();
     _textCapture.detach();
     super.dispose();
   }
@@ -298,14 +305,33 @@ final class _CockpitInteractionCaptureState
     );
   }
 
+  void _handleRecorderChanged() {
+    final currentSessionId = widget.recorder.activeSession?.sessionId;
+    if (widget.recorder.phase == CockpitRecorderPhase.stopped ||
+        currentSessionId != _observedSessionId) {
+      _cancelSettleWatches();
+    }
+    _observedSessionId = currentSessionId;
+  }
+
+  void _cancelSettleWatches() {
+    for (final watch in _settleWatches) {
+      watch.cancel();
+    }
+    _settleWatches.clear();
+  }
+
   void _startSettleWatch(String stepId) {
+    final sessionId = widget.recorder.activeSession?.sessionId;
     final defaults = widget.defaults;
     late final CockpitInteractionSettleWatcher watch;
     watch = CockpitInteractionSettleWatcher(
       quietWindow: Duration(milliseconds: defaults.settleQuietWindowMs),
       timeout: Duration(milliseconds: defaults.settleTimeoutMs),
       onSettled: (settledAfterMs) {
-        _markStepSettled(stepId, settledAfterMs);
+        if (!_markStepSettled(sessionId, stepId, settledAfterMs)) {
+          return;
+        }
         _refreshRouteDiscovery();
       },
       onFinished: () => _settleWatches.remove(watch),
@@ -330,17 +356,19 @@ final class _CockpitInteractionCaptureState
     widget.registry.visibleTargets;
   }
 
-  void _markStepSettled(String stepId, int settledAfterMs) {
+  bool _markStepSettled(String? sessionId, String stepId, int settledAfterMs) {
     final recorder = widget.recorder;
-    // Settling is legal while paused, but a stopped session or a discarded
-    // step no longer accepts the back-fill.
-    if (recorder.phase == CockpitRecorderPhase.stopped) {
-      return;
+    // Settling is legal while paused, but a stopped session, a different
+    // session, or a discarded step no longer accepts the back-fill.
+    if (recorder.phase == CockpitRecorderPhase.stopped ||
+        recorder.activeSession?.sessionId != sessionId) {
+      return false;
     }
     final stillRecorded = recorder.steps.any((step) => step.stepId == stepId);
     if (!stillRecorded) {
-      return;
+      return false;
     }
     recorder.markStepSettled(stepId, settledAfterMs);
+    return true;
   }
 }

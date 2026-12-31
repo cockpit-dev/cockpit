@@ -388,6 +388,7 @@ CockpitMcpApiTool _devWorldTool(
         'maxItems': 64,
         'items': _integer(minimum: 1, maximum: 65535),
       },
+      'out': _string(),
       'includeBinary': _boolean(),
       'includeAssets': _boolean(),
       'idempotencyKey': _string(),
@@ -405,6 +406,7 @@ CockpitMcpApiTool _devWorldTool(
       'name',
       'excludedHosts',
       'excludedPorts',
+      'out',
       'includeBinary',
       'includeAssets',
       'idempotencyKey',
@@ -426,12 +428,14 @@ CockpitMcpApiTool _devWorldTool(
     final name = _optionalString(arguments, 'name');
     final excludedHosts = _optionalStrings(arguments, 'excludedHosts');
     final excludedPorts = _optionalPorts(arguments, 'excludedPorts');
+    final out = _optionalString(arguments, 'out');
     final includeBinary = _optionalBool(arguments, 'includeBinary');
     final includeAssets = _optionalBool(arguments, 'includeAssets');
     final hasCaptureOptions =
         name != null ||
         excludedHosts != null ||
         excludedPorts != null ||
+        out != null ||
         includeBinary != null ||
         includeAssets != null;
 
@@ -468,15 +472,27 @@ CockpitMcpApiTool _devWorldTool(
         if (world == null) {
           throw const FormatException('world is required for action apply.');
         }
+        final sanitizedWorld = Map<String, Object?>.of(world);
+        for (final reserved in const <String>[
+          'sessionId',
+          'persist',
+          'sourceFile',
+        ]) {
+          if (sanitizedWorld.containsKey(reserved)) {
+            throw FormatException(
+              'world must not contain reserved key "$reserved".',
+            );
+          }
+        }
         return (await api.executeOperation(
           CockpitOperationInvocation(
             kind: 'world.apply',
             workspaceId: workspaceId,
             idempotencyKey: key(),
             input: <String, Object?>{
-              'sessionId': sessionId,
-              ...world,
+              ...sanitizedWorld,
               'persist': ?persist,
+              'sessionId': sessionId,
             },
             deadline: deadline,
           ),
@@ -495,6 +511,26 @@ CockpitMcpApiTool _devWorldTool(
           ),
         )).toJson();
       case 'capture':
+        if (includeAssets == true && out == null) {
+          throw const FormatException(
+            'includeAssets: true requires out so asset files are written '
+            'alongside the world YAML.',
+          );
+        }
+        String? workspaceRoot;
+        if (out != null) {
+          final workspaces = await api.workspaces();
+          final workspace = workspaces
+              .where((item) => item.workspaceId == workspaceId)
+              .firstOrNull;
+          if (workspace == null) {
+            throw FormatException('Workspace "$workspaceId" was not found.');
+          }
+          workspaceRoot = p.normalize(
+            Directory(workspace.canonicalPath).resolveSymbolicLinksSync(),
+          );
+          _validateConfinedOutputFile(workspaceRoot, out);
+        }
         final network = await api.executeOperation(
           CockpitOperationInvocation(
             kind: 'network.read',
@@ -540,6 +576,9 @@ CockpitMcpApiTool _devWorldTool(
                   CockpitOperationInvocation(
                     kind: 'network.body',
                     workspaceId: workspaceId,
+                    idempotencyKey: CockpitIdempotencyKey(
+                      CockpitSecureTokenGenerator().nextResourceId('b'),
+                    ),
                     input: <String, Object?>{
                       'sessionId': sessionId,
                       'requestId': entry.requestId,
@@ -630,11 +669,28 @@ CockpitMcpApiTool _devWorldTool(
           includeBinary: includeBinary ?? false,
           includeAssets: includeAssets ?? false,
         );
+        if (out != null && workspaceRoot != null) {
+          final outFile = _validateConfinedOutputFile(workspaceRoot, out);
+          await outFile.parent.create(recursive: true);
+          _verifyParentWithinRoot(workspaceRoot, outFile.parent);
+          await outFile.writeAsString(captured.yaml, flush: true);
+          final outDir = p.dirname(outFile.path);
+          for (final asset in captured.assets) {
+            final assetFile = _validateConfinedOutputFile(
+              outDir,
+              asset.relativePath,
+            );
+            await assetFile.parent.create(recursive: true);
+            _verifyParentWithinRoot(outDir, assetFile.parent);
+            await assetFile.writeAsBytes(asset.bytes, flush: true);
+          }
+        }
         return <String, Object?>{
           'world': captured.world.world,
           'ruleCount': captured.world.http.length,
           'includedExchangeCount': captured.includedExchangeCount,
           'skippedCount': captured.skipped.length,
+          'out': ?out,
           if (captured.skipped.isNotEmpty)
             'skipped': captured.skipped
                 .map((item) => item.toJson())
@@ -935,4 +991,61 @@ Map<String, String>? _optionalStringMap(
     map[entry.key] = value;
   }
   return map;
+}
+
+final RegExp _windowsDrivePrefix = RegExp(r'^[A-Za-z]:');
+final RegExp _outputControlCharPattern = RegExp(r'[\x00-\x1f\x7f]');
+
+File _validateConfinedOutputFile(String canonicalRoot, String relativePath) {
+  if (relativePath.trim().isEmpty || relativePath.length > 4096) {
+    throw const FormatException(
+      'Expected a bounded non-empty workspace-relative output path.',
+    );
+  }
+  if (_outputControlCharPattern.hasMatch(relativePath)) {
+    throw FormatException(
+      'Output path contains control characters: "$relativePath".',
+    );
+  }
+  final segments = relativePath.split('/');
+  if (relativePath.startsWith('/') ||
+      _windowsDrivePrefix.hasMatch(relativePath) ||
+      relativePath.contains(r'\') ||
+      segments.any(
+        (segment) => segment.isEmpty || segment == '.' || segment == '..',
+      )) {
+    throw FormatException(
+      'Output path must be confined inside the workspace: "$relativePath".',
+    );
+  }
+  var current = canonicalRoot;
+  for (var i = 0; i < segments.length - 1; i += 1) {
+    current = p.join(current, segments[i]);
+    final type = FileSystemEntity.typeSync(current, followLinks: false);
+    if (type != FileSystemEntityType.notFound &&
+        type != FileSystemEntityType.directory) {
+      throw FormatException(
+        'Output path "$relativePath" traverses a non-directory or symlink.',
+      );
+    }
+  }
+  final target = p.join(current, segments.last);
+  final targetType = FileSystemEntity.typeSync(target, followLinks: false);
+  if (targetType != FileSystemEntityType.notFound &&
+      targetType != FileSystemEntityType.file) {
+    throw FormatException(
+      'Output path "$relativePath" must target a regular file.',
+    );
+  }
+  return File(target);
+}
+
+void _verifyParentWithinRoot(String canonicalRoot, Directory parent) {
+  final resolved = p.normalize(parent.resolveSymbolicLinksSync());
+  if (!p.equals(canonicalRoot, resolved) &&
+      !p.isWithin(canonicalRoot, resolved)) {
+    throw FormatException(
+      'Output directory escapes workspace root: "$resolved".',
+    );
+  }
 }

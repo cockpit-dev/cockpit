@@ -677,6 +677,7 @@ _applicationRequestSchemas = <String, Map<String, Object?>>{
       'fixtures': _array(_jsonObject, maximum: cockpitWorldFixtureMaximumCount),
       'extensions': _jsonObject,
       'persist': _boolean,
+      'sourceFile': _nonBlankBoundedString(4096),
     },
     required: const <String>['world'],
     precision: 'structural',

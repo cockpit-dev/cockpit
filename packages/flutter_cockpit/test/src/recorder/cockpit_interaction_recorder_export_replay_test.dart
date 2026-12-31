@@ -1513,5 +1513,64 @@ void main() {
       // The capture layer suppressed the replayed tap from re-recording.
       expect(recorder.steps, hasLength(1));
     });
+
+    test(
+      'scroll replay passes when the target appears after the final swipe',
+      () async {
+        final registry = CockpitTargetRegistry(routeName: '/');
+        var swipes = 0;
+        final tappedKeys = <String?>[];
+        final recorder = CockpitInteractionRecorder(
+          registry: registry,
+          waitForIdle:
+              ({
+                required Duration quietWindow,
+                required Duration timeout,
+              }) async => true,
+          gesturePerformer: (action) async {
+            if (action.type == CockpitGestureActionType.swipe) {
+              swipes += 1;
+              if (swipes == 6) {
+                registry.register(
+                  const CockpitTarget(
+                    registrationId: 'late-target',
+                    routeName: '/',
+                    keyValue: 'late-target',
+                  ),
+                );
+              }
+            } else if (action.type == CockpitGestureActionType.tap) {
+              tappedKeys.add(action.target?.keyValue);
+            }
+          },
+        );
+        recorder.start();
+        recorder.recordInteractionStep(
+          _pendingStep(
+            CockpitInteractionStepKind.scroll,
+            direction: CockpitInteractionScrollDirection.up,
+            positionDx: 100,
+            positionDy: 400,
+            routeName: '/',
+          ),
+        );
+        recorder.recordInteractionStep(
+          _pendingStep(
+            CockpitInteractionStepKind.tap,
+            candidates: <CockpitLocatorCandidate>[_keyCandidate('late-target')],
+            routeName: '/',
+          ),
+        );
+
+        final reports = await recorder.verifyReplay();
+
+        expect(swipes, 6);
+        expect(tappedKeys, const <String?>['late-target']);
+        expect(reports.map((report) => report.status), <CockpitReplayStatus>[
+          CockpitReplayStatus.passed,
+          CockpitReplayStatus.passed,
+        ]);
+      },
+    );
   });
 }

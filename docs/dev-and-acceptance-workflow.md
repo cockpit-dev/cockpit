@@ -107,7 +107,7 @@ cockpit dev assert \
 # 精确校验字体/字号/字重/色值/几何尺寸（1:1 对齐 Figma Token）
 cockpit dev inspect-style 'btn["New task"]'
 
-# 截图并做像素级对齐对比（生成 diff 图）
+# 截图并做像素级对齐对比（生成 diff 图；cockpit/baselines/inbox.png 为示例基线路径）
 cockpit dev screenshot --save /tmp/actual.png --compare cockpit/baselines/inbox.png --diff /tmp/diff.png
 ```
 
@@ -186,8 +186,9 @@ cockpit verify --profile smoke --platform web --device chrome \
   --exclude-tag requires-world-http --output-dir reports/web
 ```
 
+- **确定性 World 注入**：在 `cockpit.yaml` 的 `profiles.<name>.world` 中声明默认世界，或通过 `cockpit verify --world <file>` 在单次运行中覆盖它。
 - **确定性 CI 退出码**：`0` 全部通过；`1` 断言/性能预算失败；`2` 环境阻塞/设备被占（`deviceBusy`）；`3` 基础设施异常。
-- **性能回归门禁**：
+- **性能回归门禁**（`cockpit/perf-budget.yaml` 为示例预算文件路径）：
   ```bash
   cockpit perf compare --baseline baselines/perf.json --current reports/macos/perf.json \
     --budget cockpit/perf-budget.yaml --out reports/perf-gate

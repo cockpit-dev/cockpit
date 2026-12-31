@@ -489,6 +489,13 @@ final class CockpitInteractionRecorder extends ChangeNotifier {
         );
       }
     }
+    if (_resolveCandidate(toward, registry) != null) {
+      return CockpitReplayReport(
+        stepId: step.stepId,
+        kind: step.kind,
+        status: CockpitReplayStatus.passed,
+      );
+    }
     return CockpitReplayReport(
       stepId: step.stepId,
       kind: step.kind,

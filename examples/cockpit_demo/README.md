@@ -112,9 +112,56 @@ The command prints normal test progress; the complete machine report is at
 viewer is at `/tmp/cockpit-demo-performance/report.html`. On web, the report
 explicitly marks the VM timeline as unavailable instead of fabricating events.
 
+## Stateless Verify (`cockpit verify`)
+
+The development shell ships a `cockpit.config/v1` manifest at
+`cockpit/cockpit.yaml` with `smoke` and `showcase` profiles (`showcase`
+declares `world: showcase-full`). Run stateless verification directly without
+starting `cockpitd`:
+
+```bash
+cockpit verify \
+  --config cockpit/cockpit.yaml \
+  --profile smoke \
+  --platform macos \
+  --output-dir /tmp/cockpit-demo-smoke
+
+# Override profile.world for a single run (relative to the working directory)
+cockpit verify \
+  --config cockpit/cockpit.yaml \
+  --profile smoke \
+  --world cockpit/worlds/showcase-full.world.yaml \
+  --platform macos \
+  --output-dir /tmp/cockpit-demo-showcase
+```
+
+Add `--preflight` to compile, filter, and shard cases without launching the
+app.
+
 ## Documents
 
-- Cases: `cockpit/e2e/cases/`
+- Project config: `cockpit/cockpit.yaml` (`smoke` and `showcase` profiles)
+- App extension: `cockpit/lib/cockpit_demo_extension.dart` (implements all six
+  Cockpit 5.0 extension points while keeping `lib/` free of `flutter_cockpit`)
+- Worlds: `cockpit/worlds/`
+  - `showcase-full.world.yaml` (HTTP patch/respond, WS script, L2 environment,
+    and `extensions.demoDb` Drift seed)
+  - `showcase-web.world.yaml` (Web-safe L2 environment and `extensions.demoDb`
+    seed without HTTP/WS rules)
+  - `sync-health-degraded.yaml` (503 relay health rule used by
+    `world_sync_health.case.yaml`)
+- Cases: `cockpit/e2e/cases/`, including the 5.0 reference cases:
+  - `showcase_v5_coverage.case.yaml` (`navigate`, `assertStyle`,
+    `openDeepLink`, `simulateLifecycle`, `setClipboard`, `assertWorldHits`, and
+    `assertNoRuntimeErrors` with `showcase-full.world.yaml`)
+  - `showcase_v5_web.case.yaml` (cross-platform/Web-safe variant using
+    `showcase-web.world.yaml`)
+  - `world_sync_health.case.yaml` (`world`/`clearWorld` and `assertWorldHits`
+    against the relay health probe, with `clearWorld` in `finally`)
+  - `custom_controls_selector2.case.yaml` (Selector 2.0 `role` and `testId`
+    coverage over Command Lab custom controls)
+  - `recording_lifecycle.case.yaml` (`startRecording`/`stopRecording` bounded
+    lifecycle with correlated screenshot capture)
 - Suite: `cockpit/e2e/suites/regression.suite.yaml`
 - CI authorization: `cockpit/e2e/authorization.ci.json`
 - Runner: `cockpit/tool/verify.dart`

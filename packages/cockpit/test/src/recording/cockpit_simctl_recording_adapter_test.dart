@@ -236,6 +236,64 @@ void main() {
   });
 
   test(
+    'simctl adapter fails on timeout when ffprobe rejects corrupt MP4 output',
+    () async {
+      const deviceId = 'simulator-corrupt-mp4';
+      await _deletePersistedSession(deviceId);
+      addTearDown(() => _deletePersistedSession(deviceId));
+
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit_simctl_recording_corrupt_',
+      );
+      addTearDown(() async {
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final runtime = _FakeSimctlRuntime(
+        pid: 4399,
+        startupLine: 'Recording started',
+        onStop: (outputPath) async {
+          File(outputPath).writeAsStringSync('truncated-mp4');
+        },
+      );
+      var ffprobeCalls = 0;
+
+      final adapter = CockpitSimctlRecordingAdapter(
+        deviceId: deviceId,
+        processStarter: runtime.start,
+        pidSignalSender: runtime.sendSignal,
+        pidLivenessChecker: runtime.isRunning,
+        tempFileFactory: (basename) async =>
+            File(p.join(tempDir.path, basename)),
+        processRunner: (executable, arguments) async {
+          if (executable == 'ffprobe') {
+            ffprobeCalls += 1;
+            return ProcessResult(0, 1, '', 'moov atom not found');
+          }
+          return runtime.runProcess(executable, arguments);
+        },
+        stopTimeout: const Duration(milliseconds: 250),
+        finalizationPollInterval: const Duration(milliseconds: 15),
+      );
+
+      await adapter.startRecording(
+        const CockpitRecordingRequest(
+          purpose: CockpitRecordingPurpose.acceptance,
+          name: 'host-simctl-corrupt',
+          attachToStep: true,
+        ),
+      );
+      final result = await adapter.stopRecording();
+
+      expect(ffprobeCalls, greaterThan(0));
+      expect(result.state, CockpitRecordingState.failed);
+      expect(result.failureReason, contains('finalize'));
+    },
+  );
+
+  test(
     'simctl adapter accepts finalized video when process liveness lags',
     () async {
       const deviceId = 'simulator-lingering-wrapper';
@@ -724,7 +782,7 @@ Future<ProcessResult> _ffprobeUnavailable(
   List<String> arguments,
 ) async {
   if (executable == 'ffprobe') {
-    return ProcessResult(0, 1, '', 'ffprobe unavailable');
+    throw ProcessException(executable, arguments, 'ffprobe unavailable');
   }
   throw ProcessException(executable, arguments, 'unexpected command');
 }

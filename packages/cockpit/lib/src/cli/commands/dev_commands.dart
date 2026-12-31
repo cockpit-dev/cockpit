@@ -553,6 +553,7 @@ CockpitLeafCommand _world(
         service.world(file, input),
         sessionReference: sessionReference,
         persist: persist,
+        sourceFile: file,
       ),
       'capture' => () {
         if (file != null || input != null) {
@@ -591,6 +592,7 @@ CockpitLeafCommand _world(
             service.world(file, input),
             sessionReference: sessionReference,
             persist: persist,
+            sourceFile: file,
           );
         }
         if (!persist) {

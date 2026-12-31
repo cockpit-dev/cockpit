@@ -912,7 +912,7 @@
       "rules_title": "规则（{{count}}）"
     },
     "extensions": {
-      "title": "扩展（RFC-05）",
+      "title": "应用扩展",
       "summary": "{{extensions}} 个扩展 · {{actions}} 个动作 · {{routes}} 条路由",
       "not_loaded": "通过 describeApp 读取扩展信息",
       "inspect": "读取",

@@ -1966,6 +1966,226 @@ profiles:
       );
     },
   );
+
+  test(
+    '--world overrides profile.world, supports standalone --case --preflight, and resolves sibling bodyFile safely',
+    () async {
+      writeCase('world_override.case.yaml', 'worldOverrideCase');
+      final worldsDir = Directory(p.join(tempDir.path, 'cockpit', 'worlds'))
+        ..createSync(recursive: true);
+      final assetDir = Directory(p.join(worldsDir.path, 'assets'))
+        ..createSync(recursive: true);
+      File(p.join(assetDir.path, 'foo.png')).writeAsBytesSync(<int>[1, 2, 3]);
+      File(p.join(worldsDir.path, 'captured.yaml')).writeAsStringSync('''
+schemaVersion: cockpit.world/v1
+world: captured-world
+http:
+  - id: img
+    path: /img.png
+    status: 200
+    bodyFile: assets/foo.png
+''');
+      File(p.join(worldsDir.path, 'escape.yaml')).writeAsStringSync('''
+schemaVersion: cockpit.world/v1
+world: escape-world
+http:
+  - id: img
+    path: /img.png
+    status: 200
+    bodyFile: ../escape.png
+''');
+      File(p.join(worldsDir.path, 'missing_asset.yaml')).writeAsStringSync('''
+schemaVersion: cockpit.world/v1
+world: missing-asset-world
+http:
+  - id: img
+    path: /img.png
+    status: 200
+    bodyFile: assets/missing.png
+''');
+      File(p.join(tempDir.path, 'cockpit.yaml')).writeAsStringSync('''
+schemaVersion: cockpit.config/v1
+profiles:
+  smoke:
+    platform: macos
+    device: macos
+    world: does-not-exist
+    cases: [cockpit/e2e/cases/world_override.case.yaml]
+''');
+
+      // Override profile.world during preflight.
+      final preflightOut = StringBuffer();
+      final preflightCode = await runVerify(
+        const <String>[
+          'verify',
+          '--profile',
+          'smoke',
+          '--world',
+          'cockpit/worlds/captured.yaml',
+          '--preflight',
+          '--format',
+          'json',
+        ],
+        stdout: preflightOut,
+        stderr: StringBuffer(),
+      );
+      expect(
+        preflightCode,
+        cockpitVerifyPassedExitCode,
+        reason: '$preflightOut',
+      );
+
+      // Override profile.world during live launch.
+      CockpitDecodedWorldDocument? seenWorld;
+      final liveCode = await runVerify(
+        const <String>[
+          'verify',
+          '--profile',
+          'smoke',
+          '--world',
+          'cockpit/worlds/captured.yaml',
+          '--isolated',
+          '--format',
+          'json',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+        sessionLauncher:
+            ({
+              required request,
+              required platform,
+              required deviceId,
+              required world,
+              required timeout,
+            }) async {
+              seenWorld = world;
+              return CockpitVerifyLaunchedSession(
+                session: CockpitWorkerHealthySession(
+                  sessionId: 's_world_override',
+                  targetId: '${platform}_$deviceId',
+                  deviceResourceId: 'device:$platform:$deviceId',
+                  resourceId: 'session:world_override',
+                  environment: CockpitTestTargetEnvironment.test,
+                  automationAdapter: RecordingAutomationAdapter(),
+                  healthCheck: () async => true,
+                ),
+                close: () async {},
+              );
+            },
+      );
+      expect(liveCode, cockpitVerifyPassedExitCode);
+      expect(seenWorld?.world.world, 'captured-world');
+      expect(seenWorld?.assets, hasLength(1));
+
+      // Standalone --case ... --world ... --preflight.
+      final standaloneCode = await runVerify(
+        const <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/world_override.case.yaml',
+          '--world',
+          'cockpit/worlds/captured.yaml',
+          '--preflight',
+          '--format',
+          'json',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+      );
+      expect(standaloneCode, cockpitVerifyPassedExitCode);
+
+      // Traversal bodyFile and missing sibling asset fail fast in preflight.
+      final escapeCode = await runVerify(
+        const <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/world_override.case.yaml',
+          '--world',
+          'cockpit/worlds/escape.yaml',
+          '--preflight',
+          '--format',
+          'json',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+      );
+      expect(escapeCode, cockpitVerifyBlockedExitCode);
+
+      // Case step referencing world file with missing sibling asset fails preflight.
+      File(
+        p.join(
+          tempDir.path,
+          'cockpit',
+          'e2e',
+          'cases',
+          'missing_asset.case.yaml',
+        ),
+      ).writeAsStringSync('''
+schemaVersion: cockpit.test/v2
+kind: case
+id: missingAssetCase
+target:
+  platform: macos
+  targetKind: flutterApp
+  plane: semantic
+steps:
+  - stepId: loadWorld
+    world:
+      file: cockpit/worlds/missing_asset.yaml
+''');
+      final missingOut = StringBuffer();
+      final missingCode = await runVerify(
+        const <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/missing_asset.case.yaml',
+          '--preflight',
+          '--format',
+          'json',
+        ],
+        stdout: missingOut,
+        stderr: StringBuffer(),
+      );
+      expect(missingCode, cockpitVerifyBlockedExitCode);
+      expect(missingOut.toString(), contains('invalidWorld'));
+
+      // Case step referencing world file with sibling asset passes preflight.
+      File(
+        p.join(
+          tempDir.path,
+          'cockpit',
+          'e2e',
+          'cases',
+          'sibling_asset.case.yaml',
+        ),
+      ).writeAsStringSync('''
+schemaVersion: cockpit.test/v2
+kind: case
+id: siblingAssetCase
+target:
+  platform: macos
+  targetKind: flutterApp
+  plane: semantic
+steps:
+  - stepId: loadWorld
+    world:
+      file: cockpit/worlds/captured.yaml
+''');
+      final siblingCode = await runVerify(
+        const <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/sibling_asset.case.yaml',
+          '--preflight',
+          '--format',
+          'json',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+      );
+      expect(siblingCode, cockpitVerifyPassedExitCode);
+    },
+  );
 }
 
 final class _FakeProcessIdentityProbe implements CockpitProcessIdentityProbe {

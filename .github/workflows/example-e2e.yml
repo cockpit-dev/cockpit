@@ -1149,19 +1149,23 @@ jobs:
               os.path.join(os.environ['RUNNER_TEMP'], 'stateless-demo-reports'),
               os.path.join(os.environ['RUNNER_TEMP'], 'stateless-console-reports'),
           ]
-          merged_junit = os.path.join(roots[0], 'merged', 'junit.xml')
-          tree = ET.parse(merged_junit)
-          junit_root = tree.getroot()
-          suites = [junit_root] if junit_root.tag == 'testsuite' else list(junit_root.findall('testsuite'))
-          if not suites:
-              raise SystemExit(f'No <testsuite> elements found in {merged_junit}')
-          total_tests = sum(int(suite.attrib.get('tests', '0')) for suite in suites)
-          failures = sum(int(suite.attrib.get('failures', '0')) for suite in suites)
-          errors = sum(int(suite.attrib.get('errors', '0')) for suite in suites)
-          if total_tests <= 0:
-              raise SystemExit(f'Merged JUnit XML has no tests (tests={total_tests}) in {merged_junit}')
-          if failures != 0 or errors != 0:
-              raise SystemExit(f'Merged JUnit XML reported failures={failures}, errors={errors} in {merged_junit}')
+          junit_paths = [
+              os.path.join(roots[0], 'merged', 'junit.xml'),
+              os.path.join(roots[1], 'junit.xml'),
+          ]
+          for junit_path in junit_paths:
+              tree = ET.parse(junit_path)
+              junit_root = tree.getroot()
+              suites = [junit_root] if junit_root.tag == 'testsuite' else list(junit_root.findall('testsuite'))
+              if not suites:
+                  raise SystemExit(f'No <testsuite> elements found in {junit_path}')
+              total_tests = sum(int(suite.attrib.get('tests', '0')) for suite in suites)
+              failures = sum(int(suite.attrib.get('failures', '0')) for suite in suites)
+              errors = sum(int(suite.attrib.get('errors', '0')) for suite in suites)
+              if total_tests <= 0:
+                  raise SystemExit(f'JUnit XML has no tests (tests={total_tests}) in {junit_path}')
+              if failures != 0 or errors != 0:
+                  raise SystemExit(f'JUnit XML reported failures={failures}, errors={errors} in {junit_path}')
 
           for root in roots:
               for dirpath, _, filenames in os.walk(root):
@@ -1274,6 +1278,32 @@ jobs:
             --platform "${{ matrix.platform }}" \
             --isolated \
             --output-dir "$RUNNER_TEMP/console-e2e-reports"
+
+      - name: Validate Console E2E JUnit XML
+        run: |
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+
+          junit_path = os.path.join(
+              os.environ['RUNNER_TEMP'],
+              'console-e2e-reports',
+              'junit.xml',
+          )
+          tree = ET.parse(junit_path)
+          junit_root = tree.getroot()
+          suites = [junit_root] if junit_root.tag == 'testsuite' else list(junit_root.findall('testsuite'))
+          if not suites:
+              raise SystemExit(f'No <testsuite> elements found in {junit_path}')
+          total_tests = sum(int(suite.attrib.get('tests', '0')) for suite in suites)
+          failures = sum(int(suite.attrib.get('failures', '0')) for suite in suites)
+          errors = sum(int(suite.attrib.get('errors', '0')) for suite in suites)
+          if total_tests <= 0:
+              raise SystemExit(f'Console E2E JUnit XML has no tests (tests={total_tests}) in {junit_path}')
+          if failures != 0 or errors != 0:
+              raise SystemExit(f'Console E2E JUnit XML reported failures={failures}, errors={errors} in {junit_path}')
+          print(f'Console E2E JUnit XML valid (tests={total_tests}).')
+          PY
 
       - name: Stop Cockpit daemon
         if: always()

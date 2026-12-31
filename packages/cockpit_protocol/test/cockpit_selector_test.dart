@@ -381,4 +381,27 @@ void main() {
     expect(CockpitSelector.isExplicit('[role="button"]'), isTrue);
     expect(CockpitSelector.isExplicit('dialog >> btn["OK"]'), isTrue);
   });
+
+  test('escapes backslashes and quotes in registry selector hints', () {
+    const label = r'Path C:\dir "quoted"';
+    final registry = CockpitTargetRegistry(routeName: '/files')
+      ..register(
+        const CockpitTarget(
+          registrationId: 'file-label',
+          routeName: '/files',
+          typeName: 'Text',
+          text: label,
+        ),
+      );
+
+    final result = registry.resolve(
+      const CockpitLocator(type: 'ElevatedButton', text: label),
+    );
+    expect(result.isSuccess, isFalse);
+    final hints = result.error!.details['selectorHints']! as List<Object?>;
+    final selector =
+        (hints.first! as Map<String, Object?>)['selector']! as String;
+    expect(selector, r'Text["Path C:\\dir \"quoted\""]');
+    expect(CockpitSelector.parse(selector).text, label);
+  });
 }

@@ -376,9 +376,11 @@ or retain every frame.
 A `cockpit.world/v1` document (YAML, JSON, or LON) unifies four deterministic
 layers plus an open `extensions` map inside the running app:
 
-- **L1 (`http` / `ws`)**: intercept HTTP (inline responses, scripted SSE,
-  response patches, delays, hit limits, aborts, digest-addressed binary assets)
-  and WebSocket frames.
+- **L1 (`http` / `ws`)**: intercept HTTP rules (inline `body`/`json`,
+  workspace-relative `bodyFile`, scripted `mode: sse` with `events`,
+  JSONPath response edits via `mode: patch` and `patch`, delays, hit limits,
+  connection resets via `mode: abort`, and digest-addressed binary assets) and
+  WebSocket frames.
 - **L2 (`environment`)**: override locale, brightness, text scale, platform,
   viewport, safe area, and feature flags.
 - **L3 (`channel`)**: intercept or emit method/event platform channel traffic
@@ -440,6 +442,7 @@ cockpit record export --out flow.case.yaml --capture-world --generate-assertions
 cockpit init --dry-run
 cockpit doctor
 cockpit verify --profile smoke --shard 1/3 --output-dir reports --wait-device --github-annotations
+cockpit verify --profile smoke --world cockpit/worlds/checkout-error.yaml --output-dir reports
 cockpit verify --profile smoke --preflight --output-dir reports
 cockpit report merge --inputs shard-1,shard-2,shard-3 --out merged-report
 cockpit perf compare --baseline base.json --current cur.json --budget budget.yaml --out reports/perf
@@ -452,8 +455,8 @@ accept `--token` (for direct `--endpoint`), `--exclude-host`, `--include-binary`
 and `--include-assets`; `record start --capture-world` persists capture config
 and baseline across stateless CLI/MCP calls. `verify` executes stateless
 in-process E2E and emits canonical `cockpit.report.bundle/v2` plus `handoff.lon`
-on failure (`--preflight` runs compile/filter/shard only without launching the
-app). `dev start`, `verify`, `case run`, and `suite run` all accept
+on failure (`--world <file>` overrides `profile.world` from `cockpit.yaml`;
+`--preflight` runs compile/filter/shard only without launching the app). `dev start`, `verify`, `case run`, and `suite run` all accept
 `--wait-device` and `--isolated`; use `--isolated` instead of `--wait-device`
 inside isolated CI containers where global host-coordinator waiting is
 unnecessary.

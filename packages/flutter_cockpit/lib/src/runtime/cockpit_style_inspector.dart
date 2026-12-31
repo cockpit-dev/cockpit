@@ -429,8 +429,8 @@ _PendingMeta _mergeMeta(_PendingMeta current, Widget widget) {
 
 String? _inferRole(SemanticsProperties props) {
   if (props.button == true) return 'button';
-  if (props.textField == true) return 'textField';
-  if (props.link == true) return 'link';
+  if (props.textField == true) return 'input';
+  if (props.link == true) return 'button';
   if (props.header == true) return 'header';
   if (props.image == true) return 'image';
   if (props.slider == true) return 'slider';

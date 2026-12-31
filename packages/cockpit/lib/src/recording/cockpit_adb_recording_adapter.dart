@@ -191,7 +191,8 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
       if (!stopRequested && process != null) {
         process.kill(ProcessSignal.sigint);
       }
-      if (!await _waitForRemoteScreenrecordExit() && !stopRequested) {
+      if (!await _waitForRemoteScreenrecordExit(process: process)) {
+        await _forceStopRemoteScreenrecord();
         throw TimeoutException('adb screenrecord did not stop.');
       }
 
@@ -306,7 +307,8 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
         _pidSignalSender(session.pid, ProcessSignal.sigint);
       }
       final stopped = await _waitForRemoteScreenrecordExit();
-      if (!stopped && !stopRequested) {
+      if (!stopped) {
+        await _forceStopRemoteScreenrecord();
         _pidSignalSender(session.pid, ProcessSignal.sigkill);
         return CockpitRecordingResult(
           state: CockpitRecordingState.failed,
@@ -438,18 +440,55 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
     return pkillResult.exitCode == 0;
   }
 
-  Future<bool> _waitForRemoteScreenrecordExit() async {
+  Future<void> _forceStopRemoteScreenrecord() async {
+    try {
+      final killallResult = await _runProcess(_executable, <String>[
+        '-s',
+        _deviceId,
+        'shell',
+        'killall',
+        '-9',
+        'screenrecord',
+      ], timeout: _stopStageTimeout(const Duration(seconds: 3)));
+      if (killallResult.exitCode == 0) {
+        return;
+      }
+      await _runProcess(_executable, <String>[
+        '-s',
+        _deviceId,
+        'shell',
+        'pkill',
+        '-9',
+        'screenrecord',
+      ], timeout: _stopStageTimeout(const Duration(seconds: 3)));
+    } on Object {
+      // Force-kill is best-effort cleanup before returning failure.
+    }
+  }
+
+  Future<bool> _waitForRemoteScreenrecordExit({Process? process}) async {
     final deadline = DateTime.now().add(_stopTimeout);
     while (DateTime.now().isBefore(deadline)) {
-      // Only a definitive "not running" probe counts as exited. An
-      // inconclusive (timed-out) probe must not let stop proceed while
-      // screenrecord may still be finalizing the mp4 moov atom.
-      if (await _probeRemoteScreenrecordRunning() == false) {
+      // Only a definitive "not running" probe (or the owning adb shell
+      // screenrecord process exiting when probes are unavailable) counts
+      // as exited. A probe proving screenrecord still runs, or an
+      // inconclusive probe with a live process, must fail closed.
+      final running = await _probeRemoteScreenrecordRunning();
+      if (running == false) {
+        return true;
+      }
+      if (running == null &&
+          process != null &&
+          !await _pidLivenessChecker(process.pid)) {
         return true;
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
-    return await _probeRemoteScreenrecordRunning() == false;
+    final running = await _probeRemoteScreenrecordRunning();
+    return running == false ||
+        (running == null &&
+            process != null &&
+            !await _pidLivenessChecker(process.pid));
   }
 
   Future<bool> _restoreableSessionExists() async {

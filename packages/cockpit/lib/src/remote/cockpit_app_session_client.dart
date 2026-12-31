@@ -332,6 +332,9 @@ final class CockpitAppSessionClient implements CockpitActiveOperationAborter {
     }
   }
 
+  static final Expando<_CancellationFanout> _externalCancellations =
+      Expando<_CancellationFanout>('cockpit.appSession.externalCancellation');
+
   Future<T> _run<T>(
     Future<T> Function(Future<void> cancellation) action, {
     Future<void>? cancellation,
@@ -339,16 +342,29 @@ final class CockpitAppSessionClient implements CockpitActiveOperationAborter {
     cockpitEnsureHttpRemoteBaseUri(_baseUri);
     final localCancellation = Completer<void>();
     _activeCancellations.add(localCancellation);
-    final effectiveCancellation = cancellation == null
-        ? localCancellation.future
-        : _mergeCancellation(localCancellation.future, cancellation);
+    final fanout = cancellation == null
+        ? null
+        : (_externalCancellations[cancellation] ??= _CancellationFanout(
+            cancellation,
+          ));
+    void onExternalCancel() {
+      if (!localCancellation.isCompleted) {
+        localCancellation.complete();
+      }
+    }
+
+    fanout?.add(onExternalCancel);
     try {
       return await _runLocked(
-        () => action(effectiveCancellation),
-        cancellation: effectiveCancellation,
+        () => action(localCancellation.future),
+        cancellation: localCancellation.future,
       );
     } finally {
+      fanout?.remove(onExternalCancel);
       _activeCancellations.remove(localCancellation);
+      if (!localCancellation.isCompleted) {
+        localCancellation.complete();
+      }
     }
   }
 
@@ -389,20 +405,35 @@ final class CockpitAppSessionClient implements CockpitActiveOperationAborter {
         );
     return completer.future;
   }
+}
 
-  static Future<void> _mergeCancellation(
-    Future<void> first,
-    Future<void> second,
-  ) {
-    final completer = Completer<void>();
-    void complete() {
-      if (!completer.isCompleted) {
-        completer.complete();
-      }
+final class _CancellationFanout {
+  _CancellationFanout(Future<void> source) {
+    source.then<void>((_) => _cancelAll(), onError: (_, _) => _cancelAll());
+  }
+
+  final Set<void Function()> _listeners = <void Function()>{};
+  bool _cancelled = false;
+
+  void add(void Function() listener) {
+    if (_cancelled) {
+      listener();
+      return;
     }
+    _listeners.add(listener);
+  }
 
-    first.then((_) => complete(), onError: (_, _) => complete());
-    second.then((_) => complete(), onError: (_, _) => complete());
-    return completer.future;
+  void remove(void Function() listener) {
+    _listeners.remove(listener);
+  }
+
+  void _cancelAll() {
+    if (_cancelled) return;
+    _cancelled = true;
+    final listeners = _listeners.toList(growable: false);
+    _listeners.clear();
+    for (final listener in listeners) {
+      listener();
+    }
   }
 }

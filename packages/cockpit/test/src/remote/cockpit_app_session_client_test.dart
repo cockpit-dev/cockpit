@@ -228,4 +228,80 @@ void main() {
       throwsA(isA<FormatException>()),
     );
   });
+
+  test(
+    'attaches only one listener to a shared external cancellation future across calls',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        request.response.headers.contentType = ContentType.json;
+        request.response.write('{"ok":true}');
+        await request.response.close();
+      });
+
+      final cancelCompleter = Completer<void>();
+      final countingCancel = _CountingFuture(cancelCompleter.future);
+      final client = CockpitAppSessionClient(
+        baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        authToken: 'tok',
+      );
+
+      for (var i = 0; i < 20; i += 1) {
+        expect(await client.ping(cancellation: countingCancel), isTrue);
+      }
+      expect(countingCancel.thenCallCount, 1);
+
+      // Verify cancelling via error on the shared future cancels in-flight calls cleanly.
+      final holdServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => holdServer.close(force: true));
+      final started = Completer<void>();
+      holdServer.listen((_) async {
+        if (!started.isCompleted) started.complete();
+        await Future<void>.delayed(const Duration(seconds: 5));
+      });
+      final holdClient = CockpitAppSessionClient(
+        baseUri: Uri.parse('http://127.0.0.1:${holdServer.port}'),
+        authToken: 'tok',
+      );
+      final pending = holdClient.ping(cancellation: countingCancel);
+      await started.future;
+      cancelCompleter.completeError(StateError('external abort'));
+      await expectLater(
+        pending,
+        throwsA(isA<CockpitRemoteCommandCancelledException>()),
+      );
+    },
+  );
+}
+
+final class _CountingFuture<T> implements Future<T> {
+  _CountingFuture(this._inner);
+
+  final Future<T> _inner;
+  int thenCallCount = 0;
+
+  @override
+  Future<R> then<R>(
+    FutureOr<R> Function(T value) onValue, {
+    Function? onError,
+  }) {
+    thenCallCount += 1;
+    return _inner.then(onValue, onError: onError);
+  }
+
+  @override
+  Stream<T> asStream() => _inner.asStream();
+
+  @override
+  Future<T> catchError(Function onError, {bool Function(Object error)? test}) =>
+      _inner.catchError(onError, test: test);
+
+  @override
+  Future<T> timeout(Duration timeLimit, {FutureOr<T> Function()? onTimeout}) =>
+      _inner.timeout(timeLimit, onTimeout: onTimeout);
+
+  @override
+  Future<T> whenComplete(FutureOr<void> Function() action) =>
+      _inner.whenComplete(action);
 }

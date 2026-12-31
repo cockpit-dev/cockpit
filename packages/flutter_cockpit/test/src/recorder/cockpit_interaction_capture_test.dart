@@ -1623,6 +1623,49 @@ void main() {
         const FlutterCockpitRecorderConfig(),
       );
     });
+
+    testWidgets('settle watcher from session r1 never stamps r2 s1', (
+      tester,
+    ) async {
+      final recorder = await pumpRecordingApp(
+        tester,
+        child: _homeApp(
+          body: const SizedBox(
+            key: ValueKey<String>('settle-btn'),
+            width: 120,
+            height: 48,
+            child: ColoredBox(color: Colors.blue),
+          ),
+        ),
+      );
+
+      // Start r1 and kick off a settle watcher for r1's s1 (fires at ~350ms).
+      recorder.start();
+      await tester.tap(find.byKey(const ValueKey<String>('settle-btn')));
+      await tester.pump();
+      expect(recorder.activeSession?.sessionId, 'r1');
+      expect(recorder.steps.single.stepId, 's1');
+      expect(recorder.steps.single.settledAfterMs, isNull);
+
+      // Stop r1 after 100ms, start r2, and record r2's s1.
+      await tester.pump(const Duration(milliseconds: 100));
+      recorder.stop();
+      recorder.start();
+      await tester.tap(find.byKey(const ValueKey<String>('settle-btn')));
+      await tester.pump();
+      expect(recorder.activeSession?.sessionId, 'r2');
+      expect(recorder.steps.single.stepId, 's1');
+      expect(recorder.steps.single.settledAfterMs, isNull);
+
+      // Advance 300ms: r1's watch would have fired (400ms >= 350ms), while r2's
+      // watch is still waiting for its full quiet window.
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(recorder.steps.single.settledAfterMs, isNull);
+
+      // Advancing past r2's quiet window lets r2's own watcher stamp s1.
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(recorder.steps.single.settledAfterMs, greaterThanOrEqualTo(300));
+    });
   });
 }
 

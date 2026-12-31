@@ -173,12 +173,7 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
   }
 
   bool captures(String method, Uri uri) {
-    final selfPort = excludedLoopbackPort;
-    if (selfPort != null && _isLoopbackUriToPort(uri, selfPort)) {
-      return false;
-    }
-    final wsPort = wsWorld?.loopbackPort;
-    if (wsPort != null && _isLoopbackUriToPort(uri, wsPort)) {
+    if (_isInternalLoopback(uri)) {
       return false;
     }
     final filter = captureFilter;
@@ -188,6 +183,18 @@ final class CockpitHttpNetworkObserver extends HttpOverrides
     } on Object {
       return true;
     }
+  }
+
+  bool _isInternalLoopback(Uri uri) {
+    final selfPort = excludedLoopbackPort;
+    if (selfPort != null && _isLoopbackUriToPort(uri, selfPort)) {
+      return true;
+    }
+    final wsPort = wsWorld?.loopbackPort;
+    if (wsPort != null && _isLoopbackUriToPort(uri, wsPort)) {
+      return true;
+    }
+    return false;
   }
 
   static bool _isLoopbackUriToPort(Uri uri, int port) {
@@ -417,9 +424,13 @@ final class _CockpitObservedHttpClient implements HttpClient {
       _captureSafely(() => observer._markRequestStarted(pending));
     }
     try {
+      final isInternal = observer._isInternalLoopback(url);
       final wsTransport = observer.wsWorld;
       final HttpClientRequest request;
-      if (wsTransport != null && (url.isScheme('ws') || url.isScheme('wss'))) {
+      if (isInternal) {
+        request = await _delegate.openUrl(normalizedMethod, url);
+      } else if (wsTransport != null &&
+          (url.isScheme('ws') || url.isScheme('wss'))) {
         final match = wsTransport.matchUpgrade(url);
         if (match != null) {
           pending?.setWorldAnswer(
@@ -489,6 +500,9 @@ final class _CockpitObservedHttpClient implements HttpClient {
     List<RedirectInfo> redirects,
     List<RedirectInfo>? networkRedirects,
   ) async {
+    if (observer._isInternalLoopback(url)) {
+      return null;
+    }
     final transport = observer.world;
     if (transport == null) {
       return null;

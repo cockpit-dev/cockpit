@@ -482,6 +482,30 @@ void main() {
         expect(find.byType(ClipRect), findsNothing);
       },
     );
+
+    test('dispose clears an applied native viewport override', () async {
+      final calls = <CockpitWorldViewport?>[];
+      final transport = CockpitEnvironmentWorldTransport(
+        onViewportChange: (viewport) async {
+          calls.add(viewport);
+          return viewport != null;
+        },
+      );
+      final viewport = CockpitWorldViewport(
+        width: 390,
+        height: 844,
+        devicePixelRatio: 3.0,
+      );
+
+      await transport.apply(
+        _worldWithEnvironment(CockpitWorldEnvironment(viewport: viewport)),
+        assets,
+      );
+      expect(calls, <CockpitWorldViewport?>[viewport]);
+
+      await transport.dispose();
+      expect(calls, <CockpitWorldViewport?>[viewport, null]);
+    });
   });
 }
 

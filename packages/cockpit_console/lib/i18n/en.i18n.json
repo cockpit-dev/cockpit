@@ -913,7 +913,7 @@
       "rules_title": "Rules ({{count}})"
     },
     "extensions": {
-      "title": "Extensions (RFC-05)",
+      "title": "App Extensions",
       "summary": "{{extensions}} extensions · {{actions}} actions · {{routes}} routes",
       "not_loaded": "Load app metadata via describeApp",
       "inspect": "Inspect",

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:path/path.dart' as p;
@@ -1373,12 +1374,27 @@ final class CockpitWorkerInteractiveOperations {
         'fixtures',
         'extensions',
         'persist',
+        'sourceFile',
       },
       required: const <String>{'world'},
     );
+    final sourceFile = pair.input.optionalString('sourceFile', maximum: 4096);
+    final workspaceSandbox = CockpitWorkspaceFileSandbox(workspaceRoot);
+    CockpitWorkspaceFileSandbox? fallbackSandbox;
+    if (sourceFile != null) {
+      final resolvedSource = workspaceSandbox.resolveFile(sourceFile);
+      final sourceDir = p.dirname(resolvedSource.path);
+      final canonicalWorkspace = p.normalize(
+        Directory(workspaceRoot).resolveSymbolicLinksSync(),
+      );
+      if (!p.equals(sourceDir, canonicalWorkspace)) {
+        fallbackSandbox = CockpitWorkspaceFileSandbox(sourceDir);
+      }
+    }
     final worldJson = Map<String, Object?>.of(input)
       ..remove('sessionId')
-      ..remove('persist');
+      ..remove('persist')
+      ..remove('sourceFile');
     final parsed = CockpitWorld.fromJson(
       worldJson,
       path: r'$.input',
@@ -1386,7 +1402,8 @@ final class CockpitWorkerInteractiveOperations {
     );
     final resolved = await cockpitResolveWorldAssets(
       parsed,
-      sandbox: CockpitWorkspaceFileSandbox(workspaceRoot),
+      sandbox: workspaceSandbox,
+      fallbackSandbox: fallbackSandbox,
       path: r'$.input',
     );
     final persist = pair.input.boolean('persist', defaultValue: true);

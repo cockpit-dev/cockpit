@@ -281,16 +281,18 @@ final class CockpitWorldSseEvent {
   }) {
     validateDelayMs(delayMs, cockpitWorldDelayMaximumMs, r'$.delayMs');
     if (event != null) {
-      if (event!.isEmpty || event!.length > 256) {
+      if (event!.trim().isEmpty || event!.length > 256) {
         throw const FormatException(
-          'SSE event name must be 1..256 characters.',
+          'SSE event name must be 1..256 non-whitespace characters.',
         );
       }
       rejectControlChars(event!, r'$.event');
     }
     if (id != null) {
-      if (id!.isEmpty || id!.length > 256) {
-        throw const FormatException('SSE event id must be 1..256 characters.');
+      if (id!.trim().isEmpty || id!.length > 256) {
+        throw const FormatException(
+          'SSE event id must be 1..256 non-whitespace characters.',
+        );
       }
       rejectControlChars(id!, r'$.id');
     }

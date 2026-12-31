@@ -123,8 +123,9 @@ target does not advertise performance capture, validation/run is blocked with
 a capability error instead of guessing.
 
 Deterministic world steps apply a `cockpit.world/v1` declaration inside the
-app (L1 HTTP/SSE/WebSocket, L2 environment, L3 platform channels, L4 fixtures,
-and open `extensions`):
+app (L1 HTTP/SSE/WebSocket — including `bodyFile`, `mode: sse` with `events`,
+`mode: patch` with `patch`, and `mode: abort` — plus L2 environment, L3
+platform channels, L4 fixtures, and open `extensions`):
 
 ```yaml
 - stepId: degradeRelay
@@ -261,7 +262,9 @@ cockpit run get --run-id <runId>
 
 Use `suite run` for a suite and
 `suite report --run-id <runId> --output-dir <newOrEmptyDirectory>` after terminal
-completion. Both `case run` and `suite run` accept `--wait-device` and
+completion. For stateless CI runs without `cockpitd`, use `cockpit verify`
+(`--world <file>` overrides `profiles.<name>.world` from `cockpit.yaml`). Both
+`case run` and `suite run` accept `--wait-device` and
 `--isolated` for shared-device host coordination. Case
 runs default to the advertised case budget (normally 30 minutes, maximum 6
 hours); suites normally default to 2 hours, maximum 24 hours. Add

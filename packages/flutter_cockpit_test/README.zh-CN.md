@@ -224,6 +224,46 @@ await cockpit.travel(const [
 ]);
 ```
 
+## World、样式、扩展与性能预算
+
+`FlutterCockpitTester` 在 `integration_test` 内部直接实现了完整的
+`CockpitWorldTestSurface` 与扩展运行时控制 API：
+
+```dart
+await cockpit.withWorld(offlineWorld, () async {
+  await cockpit.tap('#refresh');
+  await cockpit.assertWorldHits('feed-503', minHits: 1, maxHits: 2);
+});
+// 也可以手动管理生命周期：
+await cockpit.applyWorld(offlineWorld);
+await cockpit.clearWorld();
+
+// 实时样式检查、声明式样式断言与运行时错误门禁。
+final style = await cockpit.inspectStyle(target: '#title', maxNodes: 50);
+await cockpit.assertStyle('#title', {'fontSize': 20}, tolerance: 0.5);
+await cockpit.assertNoRuntimeErrors(includeWarnings: false);
+
+// 扩展导航、深链、生命周期、剪贴板与运行时事件等待。
+await cockpit.navigate('/tasks/42', query: {'tab': 'history'});
+await cockpit.openDeepLink('myapp://tasks/42');
+await cockpit.simulateLifecycle('paused');
+await cockpit.setClipboard('copied-value');
+await cockpit.waitForEvent('checkout.completed', where: {'ok': true});
+
+// 针对已采集 CockpitPerformanceReport 的性能预算门禁。
+cockpit.expectPerformanceBudget(
+  report,
+  p95FrameMs: 16.7,
+  p99FrameMs: 33.3,
+  jankRatio: 0.05,
+  peakHeapMb: 256,
+);
+```
+
+即使测试体抛错，`withWorld` 也会在 `finally` 块中恢复之前的 World（或将其清除），
+避免 World 状态在测试之间泄漏。`expectPerformanceBudget` 会校验 `p95FrameMs`、
+`p99FrameMs`、`jankRatio` 和 `peakHeapMb`，并在指标缺失或超出预算时明确失败。
+
 ## VM 调试控制
 
 当测试运行器提供 Dart VM Service 时，`cockpit.debugger` 提供一套可复用的调试会话，

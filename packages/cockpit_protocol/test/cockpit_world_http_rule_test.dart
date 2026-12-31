@@ -294,5 +294,23 @@ void main() {
         );
       },
     );
+
+    test(
+      'CockpitWorldSseEvent constructor rejects whitespace-only event and id',
+      () {
+        expect(
+          () => CockpitWorldSseEvent(event: '   ', data: 'ok'),
+          throwsFormatException,
+        );
+        expect(
+          () => CockpitWorldSseEvent(id: '\t ', data: 'ok'),
+          throwsFormatException,
+        );
+        expect(
+          () => CockpitWorldSseEvent(event: 'delta', id: '1', data: 'ok'),
+          returnsNormally,
+        );
+      },
+    );
   });
 }

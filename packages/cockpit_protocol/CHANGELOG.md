@@ -11,8 +11,7 @@
   control commands, plus `assertWorldHits` and `assertStyle` action specs
   in `cockpit.test/v2`.
 - Attached `CockpitWorldMarker` and `CockpitWorldUnmatchedHint` metadata
-  to `CockpitNetworkEntry` and `CockpitWorldState` to network/status
-  snapshots.
+  to `CockpitNetworkEntry` and `CockpitWorldState` snapshots.
 - Added shared strict JSON reader helpers (`cockpit_json_read.dart`) and
   aligned protocol error/action contracts for Cockpit 5.0.0.
 

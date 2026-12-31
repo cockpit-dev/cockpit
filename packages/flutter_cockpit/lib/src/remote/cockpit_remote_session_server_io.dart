@@ -272,15 +272,6 @@ final class CockpitRemoteSessionServer {
           _bodyReadTimeout,
           onTimeout: () => timedOut = true,
         );
-        if (_isPrepareRestart(request.method, request.uri.path)) {
-          await _writeDetachedJsonResponse(
-            request.response,
-            HttpStatus.ok,
-            const <String, Object?>{'ok': true, 'closing': true},
-            beforeWrite: _releaseServerSocket,
-          );
-          return;
-        }
         final response = await _endpointHandler.handle(
           CockpitRemoteSessionEndpointRequest(
             method: request.method,

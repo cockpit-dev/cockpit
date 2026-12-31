@@ -121,10 +121,13 @@ final class CockpitDevStartService {
         ? request
         : CockpitDevStartRequest(
             sessionReference: request.sessionReference,
-            entrypoint: request.entrypoint ?? active.entrypoint,
+            entrypoint: request.entrypoint ?? _activeEntrypoint(active),
             platform: request.platform ?? active.platform,
             deviceId: request.deviceId ?? active.deviceId,
             flavor: request.flavor ?? active.flavor,
+            worldPath: request.worldPath,
+            waitDevice: request.waitDevice,
+            isolated: request.isolated,
             launchConfiguration: request.launchConfiguration,
             authenticationEnabled:
                 request.authenticationEnabled ?? active.authenticationEnabled,
@@ -557,10 +560,14 @@ final class CockpitDevStartService {
           : p.join(runtime.workingDirectory, rawWorldPath),
     );
     final source = await File(absolute).readAsString();
+    final worldDirectory = p.dirname(absolute);
     return cockpitDecodeWorldWithAssets(
       source,
       path: rawWorldPath,
       sandbox: CockpitWorkspaceFileSandbox(projectDirectory),
+      fallbackSandbox: p.equals(worldDirectory, projectDirectory)
+          ? null
+          : CockpitWorkspaceFileSandbox(worldDirectory),
     );
   }
 
@@ -811,6 +818,15 @@ bool _succeeded(CockpitOperationResult result) =>
 bool cockpitDevSessionRequiresStopBeforeLaunch(
   CockpitCliSessionHandle session,
 ) => session.lifecycle != 'stopped';
+
+String? _activeEntrypoint(CockpitCliSessionHandle active) {
+  final entrypoint = active.entrypoint;
+  if (entrypoint == null) return null;
+  if (p.isAbsolute(entrypoint)) return entrypoint;
+  final projectPath = active.projectPath;
+  if (projectPath == null || projectPath.isEmpty) return entrypoint;
+  return p.normalize(p.join(projectPath, entrypoint));
+}
 
 Future<Map<String, Object?>?> cockpitResolveDevFlutterLaunchConfiguration(
   Map<String, Object?>? configuration, {

@@ -242,7 +242,7 @@ void main() {
       },
     );
 
-    test('rejects all RFC-02 control characters and enforces immutability', () {
+    test('rejects all control characters and enforces immutability', () {
       final headers = CockpitHttpWorldHeaders();
       for (final bad in <String>[
         'a\rb',

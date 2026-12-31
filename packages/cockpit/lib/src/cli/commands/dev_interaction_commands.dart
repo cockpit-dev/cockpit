@@ -517,7 +517,7 @@ CockpitLeafCommand cockpitDevMultiTouchCommand(
       'Sequence schema (JSON/YAML/LON): {"steps":[{"pointer":0,'
       '"phase":"down","atMs":0,"dx":100,"dy":200},{"pointer":0,'
       '"phase":"up","atMs":80,"dx":100,"dy":200}]}. '
-      'Phases: down, move, up, cancel. dx/dy are the pointer position '
+      'Phases: down, move, up. dx/dy are the pointer position '
       'in logical pixels for that step.',
   configure: (parser) {
     _targetOptions(parser);
@@ -527,7 +527,7 @@ CockpitLeafCommand cockpitDevMultiTouchCommand(
         'sequence-file',
         help:
             'Read sequence from a LON/JSON/YAML file. '
-            'Schema: steps[] each {pointer:int, phase:down|move|up|cancel, '
+            'Schema: steps[] each {pointer:int, phase:down|move|up, '
             'atMs:int, dx:double, dy:double}.',
       )
       ..addOption('at', help: 'Optional origin as X,Y.');

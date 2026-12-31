@@ -140,6 +140,61 @@ void main() {
       );
     },
   );
+
+  test(
+    'replaceTransport clears old transport, applies active world to new transport, '
+    'and dispose clears activeWorld and appliedAt',
+    () async {
+      final first = _RecordingTransport('custom');
+      final second = _RecordingTransport('custom');
+      final controller = CockpitWorldController(
+        transports: <CockpitWorldTransport>[first],
+      );
+      final world = CockpitWorld(
+        world: 'hot-swap',
+        extensions: const <String, Object?>{
+          'custom': <String, Object?>{'enabled': true},
+        },
+      );
+
+      await controller.apply(world);
+      expect(first.applied, <CockpitWorld?>[world]);
+      expect(second.applied, isEmpty);
+      expect(controller.state.appliedAt, isNotNull);
+
+      await controller.replaceTransport(second);
+      expect(first.applied, <CockpitWorld?>[world, null]);
+      expect(second.applied, <CockpitWorld?>[world]);
+      expect(controller.activeWorld, world);
+
+      await controller.dispose();
+      expect(controller.activeWorld, isNull);
+      expect(controller.state.active, isFalse);
+      expect(controller.state.appliedAt, isNull);
+    },
+  );
+}
+
+final class _RecordingTransport implements CockpitWorldTransport {
+  _RecordingTransport(this.id);
+
+  @override
+  final String id;
+  final List<CockpitWorld?> applied = <CockpitWorld?>[];
+
+  @override
+  Future<void> apply(CockpitWorld? world, CockpitWorldAssetStore assets) async {
+    applied.add(world);
+  }
+
+  @override
+  List<CockpitWorldRuleState> get ruleStates => const <CockpitWorldRuleState>[];
+
+  @override
+  int get unmatchedCount => 0;
+
+  @override
+  Future<void> dispose() async {}
 }
 
 final class _SilentObserver implements CockpitNetworkObserver {

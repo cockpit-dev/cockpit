@@ -29,10 +29,14 @@ final class CockpitDecodedWorldDocument {
   CockpitDecodedWorldDocument({
     required this.world,
     List<CockpitWorldAssetUpload> assets = const <CockpitWorldAssetUpload>[],
+    this.sourceRoot,
+    this.fallbackRoot,
   }) : assets = List<CockpitWorldAssetUpload>.unmodifiable(assets);
 
   final CockpitWorld world;
   final List<CockpitWorldAssetUpload> assets;
+  final String? sourceRoot;
+  final String? fallbackRoot;
 }
 
 /// Decodes a `cockpit.world/v1` document without resolving `bodyFile` assets.
@@ -58,6 +62,7 @@ Future<CockpitDecodedWorldDocument> cockpitDecodeWorldWithAssets(
   String source, {
   required String path,
   required CockpitWorkspaceFileSandbox sandbox,
+  CockpitWorkspaceFileSandbox? fallbackSandbox,
   bool requireSchemaVersion = true,
 }) async {
   final document = decodeCockpitStructuredInput(source);
@@ -69,7 +74,12 @@ Future<CockpitDecodedWorldDocument> cockpitDecodeWorldWithAssets(
     path: path,
     requireSchemaVersion: requireSchemaVersion,
   );
-  return cockpitResolveWorldAssets(world, sandbox: sandbox, path: path);
+  return cockpitResolveWorldAssets(
+    world,
+    sandbox: sandbox,
+    fallbackSandbox: fallbackSandbox,
+    path: path,
+  );
 }
 
 /// Resolves `http[*].bodyFile` assets on an already-decoded [world] through
@@ -84,7 +94,11 @@ Future<CockpitDecodedWorldDocument> cockpitResolveWorldAssets(
 }) async {
   final hasBodyFile = world.http.any((rule) => rule.bodyFile != null);
   if (!hasBodyFile) {
-    return CockpitDecodedWorldDocument(world: world);
+    return CockpitDecodedWorldDocument(
+      world: world,
+      sourceRoot: sandbox.workspaceRoot,
+      fallbackRoot: fallbackSandbox?.workspaceRoot,
+    );
   }
 
   final uploadsByDigest = <String, CockpitWorldAssetUpload>{};
@@ -153,6 +167,8 @@ Future<CockpitDecodedWorldDocument> cockpitResolveWorldAssets(
   return CockpitDecodedWorldDocument(
     world: normalized,
     assets: uploadsByDigest.values.toList(growable: false),
+    sourceRoot: sandbox.workspaceRoot,
+    fallbackRoot: fallbackSandbox?.workspaceRoot,
   );
 }
 
