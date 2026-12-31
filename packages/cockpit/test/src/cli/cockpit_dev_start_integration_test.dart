@@ -7,6 +7,7 @@ import 'package:cockpit/src/cli/cockpit_cli_session_handles.dart';
 import 'package:cockpit/src/cli/cockpit_dev_start.dart';
 import 'package:cockpit/src/development/cockpit_checkout_identity.dart';
 import 'package:cockpit/src/foundation/cockpit_home.dart';
+import 'package:cockpit/src/foundation/cockpit_host_coordinator.dart';
 import 'package:cockpit/src/foundation/cockpit_locked_json_store.dart';
 import 'package:cockpit/src/foundation/cockpit_permissions.dart';
 import 'package:cockpit/src/supervisor/cockpit_daemon_client.dart';
@@ -270,6 +271,75 @@ void main() {
     final state = result.envelope['state']! as Map<Object?, Object?>;
     expect(state, isNot(contains('vmServiceUri')));
   });
+
+  test(
+    'dev start leaves device leasing to the worker and forwards waitDevice and isolated',
+    () async {
+      final homePaths = CockpitHomePaths(harness.homeDirectory.path);
+      final workerCoordinator = CockpitHostCoordinator(
+        file: File(
+          p.join(
+            homePaths.leasesDirectory,
+            CockpitHostCoordinator.defaultFileName,
+          ),
+        ),
+        currentPid: 999999,
+        processIdentityProbe: const _StaticProcessIdentityProbe('worker-id'),
+      );
+      for (final target in const <({String platform, String id})>[
+        (platform: 'ios', id: 'sim-ios-1'),
+        (platform: 'android', id: 'emulator-5554'),
+      ]) {
+        harness.stub.discoverTargets = <Map<String, Object?>>[
+          <String, Object?>{
+            'id': target.id,
+            'name': 'Device ${target.id}',
+            'platform': target.platform,
+            'platformType': target.platform,
+            'emulator': true,
+            'ephemeral': false,
+            'sdk': target.platform,
+          },
+        ];
+        CockpitCoordinatorLeaseHandle? workerLease;
+        harness.stub.onLaunch = (wireInput) async {
+          workerLease = await workerCoordinator.acquire(
+            resourceKey: 'device:${target.platform}:${target.id}',
+            workspacePath: harness.checkoutDirectory.path,
+            sessionLabel: 'worker-session',
+          );
+          await workerLease!.release();
+        };
+
+        final nonIsolated = await harness.start(
+          CockpitDevStartRequest(
+            platform: target.platform,
+            deviceId: target.id,
+          ),
+        );
+        expect(nonIsolated.exitCode, cockpitSuccessExitCode);
+        expect(
+          harness.stub.launchInputs.last.containsKey('waitDevice'),
+          isFalse,
+        );
+        expect(harness.stub.launchInputs.last.containsKey('isolated'), isFalse);
+        expect(workerLease, isNotNull);
+        expect(workerLease!.isReleased, isTrue);
+
+        final forwarded = await harness.start(
+          CockpitDevStartRequest(
+            platform: target.platform,
+            deviceId: target.id,
+            waitDevice: true,
+            isolated: true,
+          ),
+        );
+        expect(forwarded.exitCode, cockpitSuccessExitCode);
+        expect(harness.stub.launchInputs.last['waitDevice'], isTrue);
+        expect(harness.stub.launchInputs.last['isolated'], isTrue);
+      }
+    },
+  );
 }
 
 final class _DevStartIntegrationHarness {
@@ -525,6 +595,8 @@ final class _StubSupervisorServer {
       <CockpitAutomationTargetResource>[];
   bool failLaunch = false;
   String? launchVmServiceUri;
+  List<Map<String, Object?>>? discoverTargets;
+  Future<void> Function(Map<String, Object?> input)? onLaunch;
   int healthHits = 0;
   int serverHits = 0;
 
@@ -543,7 +615,7 @@ final class _StubSupervisorServer {
     try {
       final response = request.response;
       final body = await _readBody(request);
-      final outcome = _route(request.method, request.uri.path, body);
+      final outcome = await _route(request.method, request.uri.path, body);
       response.statusCode = HttpStatus.ok;
       response.headers.contentType = ContentType.json;
       response.write(jsonEncode(outcome));
@@ -560,11 +632,11 @@ final class _StubSupervisorServer {
     return jsonDecode(text) as Map<Object?, Object?>;
   }
 
-  Map<String, Object?> _route(
+  Future<Map<String, Object?>> _route(
     String method,
     String path,
     Map<Object?, Object?>? body,
-  ) {
+  ) async {
     if (method == 'GET' && path == '/_cockpit/health') {
       healthHits += 1;
       return _serverInfo();
@@ -602,14 +674,14 @@ final class _StubSupervisorServer {
         return _page(<Object?>[_documentResource(workspaceId).toJson()]);
       }
       if (method == 'POST' && tail == '/operations') {
-        return _execute(workspaceId, body).toJson();
+        return (await _execute(workspaceId, body)).toJson();
       }
     }
     if (method == 'GET' && path == '/api/v2/operations') {
       return _page(_descriptorJson());
     }
     if (method == 'POST' && path == '/api/v2/operations') {
-      return _execute(null, body).toJson();
+      return (await _execute(null, body)).toJson();
     }
     throw StateError('Unexpected supervisor request $method $path');
   }
@@ -665,10 +737,10 @@ final class _StubSupervisorServer {
         kind: CockpitIndexedDocumentKind.source,
       );
 
-  CockpitOperationResult _execute(
+  Future<CockpitOperationResult> _execute(
     String? workspaceId,
     Map<Object?, Object?>? body,
-  ) {
+  ) async {
     final kind = (body?['kind'] ?? '') as String;
     final input = body?['input'];
     final wireInput = input is Map<Object?, Object?>
@@ -680,17 +752,19 @@ final class _StubSupervisorServer {
           kind,
           workspaceId,
           output: <String, Object?>{
-            'targets': <Object?>[
-              <String, Object?>{
-                'id': 'macos',
-                'name': 'Mac desktop',
-                'platform': 'macos',
-                'platformType': 'darwin',
-                'emulator': false,
-                'ephemeral': false,
-                'sdk': 'macos',
-              },
-            ],
+            'targets':
+                discoverTargets ??
+                <Object?>[
+                  <String, Object?>{
+                    'id': 'macos',
+                    'name': 'Mac desktop',
+                    'platform': 'macos',
+                    'platformType': 'darwin',
+                    'emulator': false,
+                    'ephemeral': false,
+                    'sdk': 'macos',
+                  },
+                ],
           },
         );
       case 'target.register':
@@ -710,6 +784,7 @@ final class _StubSupervisorServer {
         return _operationResult(kind, workspaceId);
       case 'target.launch':
         launchInputs.add(wireInput);
+        await onLaunch?.call(wireInput);
         if (failLaunch) {
           return _operationResult(
             kind,
@@ -783,4 +858,13 @@ final class _NoopDirectorySyncer implements CockpitDirectorySyncer {
 
   @override
   Future<void> sync(String directoryPath) async {}
+}
+
+final class _StaticProcessIdentityProbe implements CockpitProcessIdentityProbe {
+  const _StaticProcessIdentityProbe(this.identity);
+
+  final String identity;
+
+  @override
+  Future<String?> readStartIdentity(int processId) async => identity;
 }

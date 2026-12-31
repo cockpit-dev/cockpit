@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_cockpit/flutter_cockpit.dart';
 import 'package:flutter_cockpit/src/recording/cockpit_native_recording.dart';
@@ -312,4 +315,313 @@ void main() {
     expect(result.bytes, isNull);
     expect(result.sourceFilePath, isNull);
   });
+
+  test(
+    'startRecordingWithFrameMode negotiates flutterPush only when requested',
+    () async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel(channelName);
+      final calls = <Map<Object?, Object?>>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'startRecording');
+        calls.add(call.arguments as Map<Object?, Object?>);
+        return <String, Object?>{
+          'state': 'recording',
+          'frameMode': 'flutterPush',
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      const request = CockpitRecordingRequest(
+        purpose: CockpitRecordingPurpose.acceptance,
+        name: 'macos-push',
+      );
+      const recording = CockpitNativeRecording(channel: channel);
+
+      final withoutPush = await recording.startRecordingWithFrameMode(
+        request: request,
+      );
+      final withPush = await recording.startRecordingWithFrameMode(
+        request: request,
+        supportsFlutterFramePush: true,
+      );
+
+      expect(calls[0].containsKey('supportsFlutterFramePush'), isFalse);
+      expect(calls[1]['supportsFlutterFramePush'], isTrue);
+      expect(withoutPush.usesFlutterFramePush, isTrue);
+      expect(withPush.usesFlutterFramePush, isTrue);
+      expect(withPush.session.state, CockpitRecordingState.recording);
+    },
+  );
+
+  test('appendFrame sends RGBA frame payload and returns acceptance', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel(channelName);
+    Map<Object?, Object?>? sent;
+    var response = true;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'appendRecordingFrame');
+      sent = call.arguments as Map<Object?, Object?>;
+      return response;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    const recording = CockpitNativeRecording(channel: channel);
+    final frameBytes = Uint8List.fromList(<int>[255, 0, 0, 255]);
+
+    expect(
+      await recording.appendFrame(
+        bytes: frameBytes,
+        width: 1,
+        height: 1,
+        timestampMs: 42,
+      ),
+      isTrue,
+    );
+    expect(sent?['bytes'], frameBytes);
+    expect(sent?['width'], 1);
+    expect(sent?['height'], 1);
+    expect(sent?['timestampMs'], 42);
+
+    response = false;
+    expect(
+      await recording.appendFrame(
+        bytes: frameBytes,
+        width: 1,
+        height: 1,
+        timestampMs: 84,
+      ),
+      isFalse,
+    );
+  });
+
+  testWidgets(
+    'CockpitRecordingFramePump captures initial, periodic, and final frames',
+    (tester) async {
+      final boundaryKey = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: RepaintBoundary(
+              key: boundaryKey,
+              child: const ColoredBox(
+                color: Color(0xFF112233),
+                child: SizedBox(width: 24, height: 16),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final frames = <({Uint8List bytes, int width, int height, int ts})>[];
+      final pump = CockpitRecordingFramePump(
+        repaintBoundaryKey: boundaryKey,
+        frameInterval: const Duration(milliseconds: 25),
+        onFrame:
+            ({
+              required Uint8List bytes,
+              required int width,
+              required int height,
+              required int timestampMs,
+            }) async {
+              frames.add((
+                bytes: bytes,
+                width: width,
+                height: height,
+                ts: timestampMs,
+              ));
+              return true;
+            },
+      );
+      addTearDown(pump.cancel);
+
+      await tester.runAsync(() async {
+        pump.start();
+        await Future<void>.delayed(const Duration(milliseconds: 90));
+        await pump.stop();
+        final countAfterStop = frames.length;
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(frames.length, countAfterStop);
+      });
+
+      expect(pump.isActive, isFalse);
+      expect(frames.length, greaterThanOrEqualTo(3));
+      for (var index = 0; index < frames.length; index += 1) {
+        final frame = frames[index];
+        expect(frame.width, 24);
+        expect(frame.height, 16);
+        expect(frame.bytes.length, 24 * 16 * 4);
+        // Verify real non-zero painted RGBA pixels were captured (alpha > 0).
+        expect(frame.bytes[3], 255);
+        if (index > 0) {
+          expect(frame.ts, greaterThan(frames[index - 1].ts));
+        }
+      }
+    },
+  );
+
+  testWidgets(
+    'CockpitRecordingFramePump skips overlapping captures and flushes on stop',
+    (tester) async {
+      final boundaryKey = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: RepaintBoundary(
+              key: boundaryKey,
+              child: const ColoredBox(
+                color: Color(0xFF44AA55),
+                child: SizedBox(width: 12, height: 12),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final firstFrameGate = Completer<bool>.sync();
+      final firstFrameStarted = Completer<void>.sync();
+      var calls = 0;
+      final pump = CockpitRecordingFramePump(
+        repaintBoundaryKey: boundaryKey,
+        frameInterval: const Duration(milliseconds: 15),
+        onFrame:
+            ({
+              required Uint8List bytes,
+              required int width,
+              required int height,
+              required int timestampMs,
+            }) {
+              calls += 1;
+              if (calls == 1) {
+                firstFrameStarted.complete();
+                return firstFrameGate.future;
+              }
+              return Future<bool>.value(true);
+            },
+      );
+      addTearDown(pump.cancel);
+
+      await tester.runAsync(() async {
+        pump.start();
+        await firstFrameStarted.future.timeout(const Duration(seconds: 2));
+        // Several intervals elapse while frame 1 is still in flight.
+        await Future<void>.delayed(const Duration(milliseconds: 70));
+        expect(calls, 1);
+
+        final stopFuture = pump.stop();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(calls, 1);
+
+        firstFrameGate.complete(true);
+        await stopFuture.timeout(const Duration(seconds: 2));
+        // Exactly one final frame is flushed after the in-flight frame settles.
+        expect(calls, 2);
+
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(calls, 2);
+      });
+    },
+  );
+
+  testWidgets(
+    'CockpitRecordingFramePump cancels cleanly without sending a final frame',
+    (tester) async {
+      final boundaryKey = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: RepaintBoundary(
+              key: boundaryKey,
+              child: const ColoredBox(
+                color: Color(0xFF883322),
+                child: SizedBox(width: 10, height: 10),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final gate = Completer<bool>.sync();
+      final started = Completer<void>.sync();
+      var calls = 0;
+      final pump = CockpitRecordingFramePump(
+        repaintBoundaryKey: boundaryKey,
+        frameInterval: const Duration(milliseconds: 15),
+        onFrame:
+            ({
+              required Uint8List bytes,
+              required int width,
+              required int height,
+              required int timestampMs,
+            }) {
+              calls += 1;
+              if (!started.isCompleted) started.complete();
+              return gate.future;
+            },
+      );
+
+      await tester.runAsync(() async {
+        pump.start();
+        await started.future;
+        pump.cancel();
+        gate.complete(true);
+        await pump.stop();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+
+      expect(pump.isActive, isFalse);
+      expect(calls, 1);
+    },
+  );
+
+  testWidgets(
+    'CockpitRecordingFramePump stops ticking when native session is inactive',
+    (tester) async {
+      final boundaryKey = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: RepaintBoundary(
+              key: boundaryKey,
+              child: const ColoredBox(
+                color: Color(0xFF0055FF),
+                child: SizedBox(width: 8, height: 8),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      var calls = 0;
+      final pump = CockpitRecordingFramePump(
+        repaintBoundaryKey: boundaryKey,
+        frameInterval: const Duration(milliseconds: 15),
+        onFrame:
+            ({
+              required Uint8List bytes,
+              required int width,
+              required int height,
+              required int timestampMs,
+            }) async {
+              calls += 1;
+              throw PlatformException(code: 'recordingNotActive');
+            },
+      );
+      addTearDown(pump.cancel);
+
+      await tester.runAsync(() async {
+        pump.start();
+        await Future<void>.delayed(const Duration(milliseconds: 70));
+      });
+
+      expect(pump.isActive, isFalse);
+      expect(calls, 1);
+    },
+  );
 }

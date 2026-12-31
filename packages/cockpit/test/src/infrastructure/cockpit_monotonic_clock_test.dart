@@ -47,12 +47,64 @@ void main() {
         ),
       ),
     );
+    expect(clock.activeTimers, 0);
   });
+
+  test(
+    'deadline race cancels pending timer immediately when operation wins',
+    () async {
+      final clock = _ControlledClock();
+      final result = await cockpitRaceDeadline<String>(
+        operation: Future<String>.value('done'),
+        clock: clock,
+        deadline: CockpitMonotonicDeadline.after(
+          clock,
+          const Duration(hours: 1),
+        ),
+      );
+
+      expect(result, 'done');
+      expect(clock.activeTimers, 0);
+    },
+  );
+
+  test(
+    'system monotonic clock cancels underlying dart Timer when operation wins',
+    () async {
+      final created = <Timer>[];
+      await runZoned(
+        () async {
+          final clock = CockpitSystemMonotonicClock();
+          final result = await cockpitRaceDeadline<int>(
+            operation: Future<int>.value(42),
+            clock: clock,
+            deadline: CockpitMonotonicDeadline.after(
+              clock,
+              const Duration(hours: 1),
+            ),
+          );
+          expect(result, 42);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            final timer = parent.createTimer(zone, duration, callback);
+            created.add(timer);
+            return timer;
+          },
+        ),
+      );
+
+      expect(created, hasLength(1));
+      expect(created.single.isActive, isFalse);
+    },
+  );
 }
 
 final class _ControlledClock implements CockpitMonotonicClock {
   Duration _elapsed = Duration.zero;
   final List<_ControlledDelay> _delays = <_ControlledDelay>[];
+
+  int get activeTimers => _delays.where((delay) => !delay.cancelled).length;
 
   @override
   Duration get elapsed => _elapsed;
@@ -62,24 +114,39 @@ final class _ControlledClock implements CockpitMonotonicClock {
 
   @override
   Future<void> delay(Duration duration) {
-    final delay = _ControlledDelay(_elapsed + duration);
+    final completer = Completer<void>();
+    _delays.add(_ControlledDelay(_elapsed + duration, completer.complete));
+    return completer.future;
+  }
+
+  @override
+  CockpitCancellable schedule(Duration duration, void Function() callback) {
+    final delay = _ControlledDelay(_elapsed + duration, callback);
     _delays.add(delay);
-    return delay.completer.future;
+    return delay;
   }
 
   void advance(Duration duration) {
     _elapsed += duration;
-    for (final delay in _delays) {
-      if (!delay.completer.isCompleted && delay.deadline <= _elapsed) {
-        delay.completer.complete();
+    for (final delay in _delays.toList(growable: false)) {
+      if (!delay.cancelled && delay.deadline <= _elapsed) {
+        delay.cancelled = true;
+        _delays.remove(delay);
+        delay.callback();
       }
     }
   }
 }
 
-final class _ControlledDelay {
-  _ControlledDelay(this.deadline);
+final class _ControlledDelay implements CockpitCancellable {
+  _ControlledDelay(this.deadline, this.callback);
 
   final Duration deadline;
-  final Completer<void> completer = Completer<void>();
+  final void Function() callback;
+  bool cancelled = false;
+
+  @override
+  void cancel() {
+    cancelled = true;
+  }
 }

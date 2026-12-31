@@ -14,6 +14,7 @@ import 'package:cockpit/src/foundation/cockpit_host_coordinator.dart';
 import 'package:cockpit/src/foundation/cockpit_ids.dart';
 import 'package:cockpit/src/foundation/cockpit_permissions.dart';
 import 'package:cockpit/src/foundation/cockpit_locked_json_store.dart';
+import 'package:cockpit/src/infrastructure/cockpit_sdk_environment.dart';
 import 'package:cockpit/src/platform/ios/cockpit_ios_device_connection.dart';
 import 'package:cockpit/src/remote/cockpit_android_port_forwarder.dart';
 import 'package:cockpit/src/remote/cockpit_ios_port_forwarder.dart';
@@ -868,6 +869,216 @@ void main() {
       expect(startedIproxyPath, fakeIproxy.resolveSymbolicLinksSync());
     },
   );
+
+  test(
+    'iOS Simulator probes and restarts never invoke iproxy while physical iOS devices do',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      var prepareRestartCount = 0;
+      final serverSubscription = server.listen((request) async {
+        if (request.method == 'POST' &&
+            request.uri.path == '/prepare-restart') {
+          prepareRestartCount += 1;
+        }
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode(<String, Object?>{
+            'ok': true,
+            if (request.uri.path == '/ready') 'ready': true,
+            if (request.uri.path == '/prepare-restart') 'closing': true,
+          }),
+        );
+        await request.response.close();
+      });
+      addTearDown(() async {
+        await serverSubscription.cancel();
+        await server.close(force: true);
+      });
+
+      final tempRoot = await Directory.systemTemp.createTemp(
+        'cockpit-worker-ios-sim-vs-physical-',
+      );
+      addTearDown(() => tempRoot.delete(recursive: true));
+      final fakeSdk = Directory(p.join(tempRoot.path, 'flutter-sdk'));
+      final fakeFlutter = File(p.join(fakeSdk.path, 'bin', 'flutter'))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('#!/bin/sh\nexit 0\n');
+      File(
+          p.join(
+            fakeSdk.path,
+            'bin',
+            'cache',
+            'artifacts',
+            'libusbmuxd',
+            'iproxy',
+          ),
+        )
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('#!/bin/sh\nexit 0\n');
+
+      final startedArgs = <List<String>>[];
+      final startedProcesses = <_FakeIproxyProcess>[];
+      final iosForwarder = CockpitIosPortForwarder(
+        flutterExecutableResolver: () => fakeFlutter.path,
+        hostPortAvailabilityChecker: (_) async => true,
+        listenProbe: (_) async {},
+        processStarter: (executable, arguments, {environment}) async {
+          startedArgs.add(List<String>.from(arguments));
+          final process = _FakeIproxyProcess();
+          startedProcesses.add(process);
+          return process;
+        },
+      );
+
+      final stdoutController = StreamController<String>();
+      final stderrController = StreamController<String>();
+      final exitCode = Completer<int>();
+      late final CockpitFlutterRunMachineClient machineClient;
+      machineClient = CockpitFlutterRunMachineClient(
+        stdoutLines: stdoutController.stream,
+        stderrLines: stderrController.stream,
+        exitCode: exitCode.future,
+        requestWriter: (payload) async {
+          final request = Map<String, Object?>.from(
+            (jsonDecode(payload.trim()) as List<Object?>).single!
+                as Map<Object?, Object?>,
+          );
+          final result = request['method'] == 'app.detach'
+              ? true
+              : <String, Object?>{'code': 0};
+          scheduleMicrotask(() {
+            stdoutController.add(
+              jsonEncode(<Object?>[
+                <String, Object?>{'id': request['id'], 'result': result},
+              ]),
+            );
+          });
+        },
+        closeProcess: () async {},
+      );
+      addTearDown(() async {
+        await stdoutController.close();
+        await stderrController.close();
+        if (!exitCode.isCompleted) exitCode.complete(0);
+        await machineClient.dispose(terminateProcess: false);
+      });
+
+      final runtime = CockpitWorkerDevelopmentSessionRuntime(
+        appTempStore: _appTempStore(tempRoot),
+        iosPortForwarder: iosForwarder,
+        sdkEnvironment: CockpitSdkEnvironment(
+          flutterExecutable: fakeFlutter.path,
+        ),
+        machineClientAttacher: (handle, environment) async {
+          stdoutController.add(
+            '[{"event":"app.start","params":{"appId":"ios-app"}}]',
+          );
+          stdoutController.add('[{"event":"app.started","params":{}}]');
+          await Future<void>.delayed(Duration.zero);
+          return machineClient;
+        },
+      );
+      addTearDown(runtime.dispose);
+
+      CockpitDevelopmentSessionHandle iosHandle({
+        required String sessionId,
+        required String deviceId,
+      }) {
+        final remote = CockpitRemoteSessionHandle(
+          platform: 'ios',
+          deviceId: deviceId,
+          projectDir: '/workspace/example',
+          target: 'cockpit/main.dart',
+          appId: 'old-ios-app',
+          platformAppId: 'dev.example.ios',
+          host: '127.0.0.1',
+          hostPort: server.port,
+          devicePort: server.port,
+          baseUrl: 'http://127.0.0.1:${server.port}',
+          launchedAt: DateTime.utc(2026, 12, 31),
+        );
+        return CockpitDevelopmentSessionHandle(
+          developmentSessionId: sessionId,
+          platform: 'ios',
+          deviceId: deviceId,
+          projectDir: '/workspace/example',
+          target: 'cockpit/main.dart',
+          appId: 'old-ios-app',
+          appBaseUrl: remote.baseUrl,
+          supervisorBaseUrl: 'cockpit-worker://development/$sessionId',
+          remoteSessionHandle: remote,
+          launchedAt: DateTime.utc(2026, 12, 31),
+          reloadGeneration: 0,
+        );
+      }
+
+      const simulatorId = '11111111-2222-3333-4444-555555555555';
+      final simulatorHandle = iosHandle(
+        sessionId: 'ds-ios-sim',
+        deviceId: simulatorId,
+      );
+      final simulatorRecovered = await runtime.query(simulatorHandle);
+      expect(
+        simulatorRecovered.status.state,
+        CockpitDevelopmentSessionState.ready,
+      );
+      await runtime.reload(
+        simulatorRecovered.handle,
+        CockpitDevelopmentReloadMode.hotRestart,
+      );
+      await runtime.stop(simulatorRecovered.handle);
+      expect(prepareRestartCount, 1);
+      expect(startedArgs, isEmpty);
+
+      const physicalDeviceId = '00008110-001234567890ABCD';
+      final physicalHandle = iosHandle(
+        sessionId: 'ds-ios-physical',
+        deviceId: physicalDeviceId,
+      );
+      final physicalRecovered = await runtime.query(physicalHandle);
+      expect(
+        physicalRecovered.status.state,
+        CockpitDevelopmentSessionState.ready,
+      );
+      expect(startedArgs, hasLength(1));
+      expect(startedArgs.single, <String>[
+        '${server.port}:${server.port}',
+        '--udid',
+        physicalDeviceId,
+      ]);
+      await runtime.stop(physicalRecovered.handle);
+      expect(startedProcesses.single.killed, isTrue);
+    },
+  );
+}
+
+final class _FakeIproxyProcess implements Process {
+  final Completer<int> _exitCode = Completer<int>();
+  bool killed = false;
+
+  @override
+  Future<int> get exitCode => _exitCode.future;
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    killed = true;
+    if (!_exitCode.isCompleted) {
+      _exitCode.complete(0);
+    }
+    return true;
+  }
+
+  @override
+  int get pid => 99999;
+
+  @override
+  IOSink get stdin => throw UnimplementedError();
+
+  @override
+  Stream<List<int>> get stderr => const Stream<List<int>>.empty();
+
+  @override
+  Stream<List<int>> get stdout => const Stream<List<int>>.empty();
 }
 
 final class _FakeProcessIdentityProbe implements CockpitProcessIdentityProbe {

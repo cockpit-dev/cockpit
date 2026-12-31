@@ -5,8 +5,6 @@ import 'package:path/path.dart' as p;
 
 import '../application/cockpit_list_launch_targets_service.dart';
 import '../development/cockpit_checkout_identity.dart';
-import '../foundation/cockpit_home.dart';
-import '../foundation/cockpit_host_coordinator.dart';
 import '../foundation/cockpit_world_document.dart';
 import '../foundation/cockpit_workspace_file_sandbox.dart';
 import '../supervisor/cockpit_supervisor_api_client.dart';
@@ -64,15 +62,12 @@ final class CockpitDevStartService {
   CockpitDevStartService(
     this.runtime, {
     CockpitFlutterBridgeShellInspector? bridgeShellInspector,
-    CockpitHostCoordinator? coordinator,
   }) : bridgeShellInspector =
            bridgeShellInspector ?? const CockpitFlutterBridgeShellInspector(),
-       _coordinator = coordinator,
        dev = CockpitDevRuntime(runtime);
 
   final CockpitCliRuntime runtime;
   final CockpitFlutterBridgeShellInspector bridgeShellInspector;
-  final CockpitHostCoordinator? _coordinator;
   final CockpitDevRuntime dev;
 
   Future<int> start(CockpitDevStartRequest request) async {
@@ -323,7 +318,7 @@ final class CockpitDevStartService {
         'pass --auth <token> to set one.',
       );
     }
-    Future<CockpitOperationResult> performLaunch() => _invokeWorkspace(
+    final launched = await _invokeWorkspace(
       client,
       workspace.workspaceId,
       'target.launch',
@@ -331,26 +326,14 @@ final class CockpitDevStartService {
         'targetId': target.targetId,
         'mode': 'development',
         'launchTimeoutMs': request.launchTimeoutMilliseconds,
+        if (request.waitDevice) 'waitDevice': true,
+        if (request.isolated) 'isolated': true,
         if (decodedWorld != null) 'world': decodedWorld.world.toJson(),
         if (authenticationEnabled) 'authenticationEnabled': true,
         if (authenticationEnabled) 'authToken': authToken,
         'launchConfiguration': ?launchConfiguration,
       },
     );
-    final launched = !request.isolated || _coordinator != null
-        ? await (_coordinator ?? _defaultDevStartHostCoordinator()).withLease(
-            resourceKey:
-                'device:${device.platform.trim().toLowerCase()}:${device.id.trim()}',
-            workspacePath: projectDirectory,
-            sessionLabel: 'dev-start',
-            wait: request.waitDevice,
-            waitTimeout: Duration(
-              milliseconds: request.launchTimeoutMilliseconds,
-            ),
-            isolated: request.isolated,
-            action: (_) => performLaunch(),
-          )
-        : await performLaunch();
     if (!_succeeded(launched)) {
       return _writePreSessionFailure(
         'start',
@@ -579,21 +562,6 @@ final class CockpitDevStartService {
       path: rawWorldPath,
       sandbox: CockpitWorkspaceFileSandbox(projectDirectory),
     );
-  }
-
-  CockpitHostCoordinator _defaultDevStartHostCoordinator() {
-    final env = Platform.environment;
-    final platform = Platform.isWindows
-        ? CockpitHostPlatform.windows
-        : Platform.isMacOS
-        ? CockpitHostPlatform.macos
-        : CockpitHostPlatform.linux;
-    final home = CockpitHomeResolver(
-      platform: platform,
-      environment: env,
-      userHome: env[Platform.isWindows ? 'USERPROFILE' : 'HOME'] ?? '',
-    ).resolve();
-    return CockpitHostCoordinator.forHome(CockpitHomePaths(home));
   }
 
   Future<({String id, String platform})> _device(

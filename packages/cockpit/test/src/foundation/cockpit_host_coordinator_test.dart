@@ -806,6 +806,26 @@ final class _FakeClock implements CockpitMonotonicClock {
   Future<void> delay(Duration duration) async {
     advance(duration);
   }
+
+  @override
+  CockpitCancellable schedule(Duration duration, void Function() callback) {
+    final timer = _FakeTimer();
+    scheduleMicrotask(() {
+      if (timer.cancelled) return;
+      advance(duration);
+      callback();
+    });
+    return timer;
+  }
+}
+
+final class _FakeTimer implements CockpitCancellable {
+  bool cancelled = false;
+
+  @override
+  void cancel() {
+    cancelled = true;
+  }
 }
 
 final class _CountingPermissionHardener implements CockpitPermissionHardener {

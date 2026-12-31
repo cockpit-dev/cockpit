@@ -159,9 +159,10 @@ final class CockpitSupervisorWorkerPortBridge {
     final result = CockpitWorkerOperationResult.fromJson(raw).result;
     if (result.outcome != CockpitOperationOutcome.succeeded ||
         result.output == null) {
-      throw const CockpitLeaseException(
-        code: 'portWorkerOperationFailed',
-        message: 'Worker port handoff operation failed.',
+      final primary = result.failure?.primary;
+      throw CockpitLeaseException(
+        code: primary?.code ?? 'portWorkerOperationFailed',
+        message: primary?.message ?? 'Worker port handoff operation failed.',
       );
     }
     return result.output!;

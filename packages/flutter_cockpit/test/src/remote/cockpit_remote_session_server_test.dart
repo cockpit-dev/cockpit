@@ -2322,6 +2322,192 @@ void main() {
       expect(stopRecordingCount, 1);
     },
   );
+
+  test(
+    'POST /prepare-restart requires auth, respects routePrefix, and releases the port immediately',
+    () async {
+      CockpitRemoteSessionServer createServer({
+        required int port,
+        String authToken = 'restart-secret',
+        String routePrefix = '/cockpit',
+        int bindMaxAttempts = 1,
+      }) {
+        return CockpitRemoteSessionServer(
+          configuration: CockpitRemoteSessionConfiguration(
+            enabled: true,
+            autoStart: false,
+            host: '127.0.0.1',
+            port: port,
+            routePrefix: routePrefix,
+            authToken: authToken,
+          ),
+          statusProvider: () async => CockpitRemoteSessionStatus(
+            sessionId: 'prepare-restart-session',
+            platform: 'ios',
+            transportType: 'remoteHttp',
+            currentRouteName: '/home',
+            capabilities: CockpitCapabilities(
+              platform: 'ios',
+              transportType: 'remoteHttp',
+              supportsInAppControl: true,
+              supportsFlutterViewCapture: true,
+              supportsNativeScreenCapture: true,
+              supportsHostAutomation: false,
+            ),
+            recordingCapabilities: CockpitRecordingCapabilities(
+              supportsNativeRecording: true,
+            ),
+            snapshot: CockpitSnapshot(routeName: '/home'),
+          ),
+          snapshotProvider: ({required options}) async =>
+              CockpitSnapshot(routeName: '/home'),
+          commandExecutor: (command) async => CockpitCommandExecution(
+            result: CockpitCommandResult(
+              success: true,
+              commandId: command.commandId,
+              commandType: command.commandType,
+              durationMs: 0,
+            ),
+          ),
+          startRecording: (request) async => CockpitRecordingSession(
+            request: request,
+            state: CockpitRecordingState.recording,
+          ),
+          stopRecording: () async => CockpitRecordingResult(
+            state: CockpitRecordingState.completed,
+            purpose: CockpitRecordingPurpose.acceptance,
+            recordingKind: CockpitRecordingKind.nativeScreen,
+          ),
+          bindMaxAttempts: bindMaxAttempts,
+        );
+      }
+
+      final server = createServer(port: 0);
+      addTearDown(server.close);
+      await server.start();
+
+      final boundPort = server.baseUri!.port;
+      final prepareUri = Uri.parse(
+        'http://127.0.0.1:$boundPort/cockpit/prepare-restart',
+      );
+      final wrongPrefixUri = Uri.parse(
+        'http://127.0.0.1:$boundPort/prepare-restart',
+      );
+
+      final unauthenticated = await _postRawResponse(prepareUri, const <int>[]);
+      expect(unauthenticated.statusCode, HttpStatus.unauthorized);
+      expect(server.isRunning, isTrue);
+
+      final wrongPrefix = await _postRawResponse(
+        wrongPrefixUri,
+        const <int>[],
+        headers: const <String, String>{'x-cockpit-token': 'restart-secret'},
+      );
+      expect(wrongPrefix.statusCode, HttpStatus.notFound);
+      expect(server.isRunning, isTrue);
+
+      final prepared = await _postRawResponse(
+        prepareUri,
+        const <int>[],
+        headers: const <String, String>{'x-cockpit-token': 'restart-secret'},
+      );
+      expect(prepared.statusCode, HttpStatus.ok);
+      expect(prepared.body, <String, Object?>{'ok': true, 'closing': true});
+      expect(server.isRunning, isFalse);
+      expect(server.baseUri, isNull);
+
+      final replacement = createServer(port: boundPort, bindMaxAttempts: 1);
+      addTearDown(replacement.close);
+      await replacement.start();
+      expect(replacement.isRunning, isTrue);
+      expect(replacement.baseUri?.port, boundPort);
+    },
+  );
+
+  test(
+    'start retries transient EADDRINUSE and rethrows when attempts are exhausted',
+    () async {
+      CockpitRemoteSessionServer createServer({
+        required int port,
+        required int bindMaxAttempts,
+        required Duration bindRetryDelay,
+      }) {
+        return CockpitRemoteSessionServer(
+          configuration: CockpitRemoteSessionConfiguration(
+            enabled: true,
+            autoStart: false,
+            host: '127.0.0.1',
+            port: port,
+          ),
+          statusProvider: () async => CockpitRemoteSessionStatus(
+            sessionId: 'bind-retry-session',
+            platform: 'ios',
+            transportType: 'remoteHttp',
+            currentRouteName: '/home',
+            capabilities: CockpitCapabilities(
+              platform: 'ios',
+              transportType: 'remoteHttp',
+              supportsInAppControl: true,
+              supportsFlutterViewCapture: true,
+              supportsNativeScreenCapture: true,
+              supportsHostAutomation: false,
+            ),
+            recordingCapabilities: CockpitRecordingCapabilities(
+              supportsNativeRecording: true,
+            ),
+            snapshot: CockpitSnapshot(routeName: '/home'),
+          ),
+          snapshotProvider: ({required options}) async =>
+              CockpitSnapshot(routeName: '/home'),
+          commandExecutor: (command) async => CockpitCommandExecution(
+            result: CockpitCommandResult(
+              success: true,
+              commandId: command.commandId,
+              commandType: command.commandType,
+              durationMs: 0,
+            ),
+          ),
+          startRecording: (request) async => CockpitRecordingSession(
+            request: request,
+            state: CockpitRecordingState.recording,
+          ),
+          stopRecording: () async => CockpitRecordingResult(
+            state: CockpitRecordingState.completed,
+            purpose: CockpitRecordingPurpose.acceptance,
+            recordingKind: CockpitRecordingKind.nativeScreen,
+          ),
+          bindMaxAttempts: bindMaxAttempts,
+          bindRetryDelay: bindRetryDelay,
+        );
+      }
+
+      final blocker = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => blocker.close(force: true));
+      final port = blocker.port;
+
+      final exhausting = createServer(
+        port: port,
+        bindMaxAttempts: 2,
+        bindRetryDelay: const Duration(milliseconds: 15),
+      );
+      await expectLater(exhausting.start(), throwsA(isA<SocketException>()));
+      expect(exhausting.isRunning, isFalse);
+
+      Timer(
+        const Duration(milliseconds: 150),
+        () => unawaited(blocker.close(force: true)),
+      );
+      final server = createServer(
+        port: port,
+        bindMaxAttempts: 12,
+        bindRetryDelay: const Duration(milliseconds: 40),
+      );
+      addTearDown(server.close);
+      await server.start();
+      expect(server.isRunning, isTrue);
+      expect(server.baseUri?.port, port);
+    },
+  );
 }
 
 CockpitRemoteSessionEndpointHandler _recordingEndpointHandler({

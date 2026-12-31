@@ -169,6 +169,7 @@ final class FlutterCockpitBinding {
   final Set<_FlutterCockpitRouteInformationBinding> _routeInformationBindings =
       <_FlutterCockpitRouteInformationBinding>{};
   CockpitRecordingSession? _activeRecordingSession;
+  CockpitRecordingFramePump? _activeRecordingFramePump;
   Future<CockpitRecordingResult>? _recordingStop;
   CockpitPerformanceCaptureSession? _activePerformanceSession;
   CockpitPerformancePluginCapture? _activePerformancePluginCapture;
@@ -194,6 +195,7 @@ final class FlutterCockpitBinding {
   CockpitRemoteSessionServer? _ownedRemoteSessionServer;
   CockpitRemoteSessionRootDelegate? _rootDelegate;
   BuildContext? Function()? _rootContextProvider;
+  GlobalKey? Function()? _repaintBoundaryKeyProvider;
   Completer<void>? _bootstrapReleaseCompleter;
   bool _bootstrapGateCompleted = false;
   ({int width, int height})? _savedNativeViewportSize;
@@ -285,6 +287,19 @@ final class FlutterCockpitBinding {
   void clearRootContextProvider(BuildContext? Function() provider) {
     if (_rootContextProvider == provider) {
       _rootContextProvider = null;
+    }
+  }
+
+  /// Records the active [CockpitSurface] repaint boundary key provider used for
+  /// `flutterPush` recording on platforms whose native view capture is blank.
+  void setRepaintBoundaryKeyProvider(GlobalKey? Function()? provider) {
+    _repaintBoundaryKeyProvider = provider;
+  }
+
+  /// Clears [provider] only if it is still the registered boundary source.
+  void clearRepaintBoundaryKeyProvider(GlobalKey? Function() provider) {
+    if (_repaintBoundaryKeyProvider == provider) {
+      _repaintBoundaryKeyProvider = null;
     }
   }
 
@@ -827,7 +842,20 @@ final class FlutterCockpitBinding {
     }
     _recordingStarting = true;
     try {
-      final session = await nativeRecording.startRecording(request: request);
+      final initialBoundaryKey = _repaintBoundaryKeyProvider?.call();
+      // Keep subclasses that only override `startRecording` untouched.
+      final usesDefaultChannel =
+          nativeRecording.runtimeType == CockpitNativeRecording;
+      final started = usesDefaultChannel
+          ? await nativeRecording.startRecordingWithFrameMode(
+              request: request,
+              supportsFlutterFramePush: initialBoundaryKey != null,
+            )
+          : (
+              session: await nativeRecording.startRecording(request: request),
+              usesFlutterFramePush: false,
+            );
+      final session = started.session;
       if (_isDisposed) {
         if (session.state == CockpitRecordingState.recording) {
           final recorder = nativeRecording;
@@ -841,9 +869,20 @@ final class FlutterCockpitBinding {
           'FlutterCockpitBinding was disposed while starting recording.',
         );
       }
-      _activeRecordingSession = session.state == CockpitRecordingState.recording
-          ? session
-          : null;
+      if (session.state == CockpitRecordingState.recording) {
+        _activeRecordingSession = session;
+        final activeBoundaryKey = _repaintBoundaryKeyProvider?.call();
+        if (started.usesFlutterFramePush && activeBoundaryKey != null) {
+          final pump = CockpitRecordingFramePump(
+            repaintBoundaryKey: activeBoundaryKey,
+            onFrame: nativeRecording.appendFrame,
+          );
+          _activeRecordingFramePump = pump;
+          pump.start();
+        }
+      } else {
+        _activeRecordingSession = null;
+      }
       return session;
     } finally {
       _recordingStarting = false;
@@ -869,18 +908,28 @@ final class FlutterCockpitBinding {
     }
 
     final recorder = nativeRecording;
+    final framePump = _activeRecordingFramePump;
     late final Future<CockpitRecordingResult> operation;
     operation =
-        Future<CockpitRecordingResult>.sync(
-          () => recorder.stopRecording(session: session),
-        ).whenComplete(() {
-          if (identical(_activeRecordingSession, session)) {
-            _activeRecordingSession = null;
-          }
-          if (identical(_recordingStop, operation)) {
-            _recordingStop = null;
-          }
-        });
+        (framePump == null
+                ? Future<CockpitRecordingResult>.sync(
+                    () => recorder.stopRecording(session: session),
+                  )
+                : framePump.stop().then(
+                    (_) => recorder.stopRecording(session: session),
+                  ))
+            .whenComplete(() {
+              framePump?.cancel();
+              if (identical(_activeRecordingFramePump, framePump)) {
+                _activeRecordingFramePump = null;
+              }
+              if (identical(_activeRecordingSession, session)) {
+                _activeRecordingSession = null;
+              }
+              if (identical(_recordingStop, operation)) {
+                _recordingStop = null;
+              }
+            });
     _recordingStop = operation;
     return operation;
   }
@@ -1000,6 +1049,7 @@ final class FlutterCockpitBinding {
     _ownedRemoteSessionServer = null;
     _rootDelegate = null;
     _rootContextProvider = null;
+    _repaintBoundaryKeyProvider = null;
     if (ownedServer != null) {
       unawaited(ownedServer.close());
     }
@@ -1042,9 +1092,12 @@ final class FlutterCockpitBinding {
     }
     _routeInformationBindings.clear();
     final activeRecording = _activeRecordingSession;
+    final activeFramePump = _activeRecordingFramePump;
     final inFlightRecordingStop = _recordingStop;
     _activeRecordingSession = null;
+    _activeRecordingFramePump = null;
     _recordingStop = null;
+    activeFramePump?.cancel();
     if (activeRecording != null && inFlightRecordingStop == null) {
       final recorder = nativeRecording;
       unawaited(

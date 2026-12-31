@@ -29,8 +29,12 @@ final class CockpitRemoteSessionServer {
     CockpitRemoteArtifactTempFileFactory? artifactTempFileFactory,
     void Function(String reason)? onCommandTimeout,
     Duration bodyReadTimeout = _defaultBodyReadTimeout,
+    int bindMaxAttempts = _defaultBindMaxAttempts,
+    Duration bindRetryDelay = _defaultBindRetryDelay,
   }) : _configuration = configuration,
        _bodyReadTimeout = _validateBodyReadTimeout(bodyReadTimeout),
+       _bindMaxAttempts = _validateBindMaxAttempts(bindMaxAttempts),
+       _bindRetryDelay = _validateBindRetryDelay(bindRetryDelay),
        _endpointHandler = CockpitRemoteSessionEndpointHandler(
          configuration: configuration,
          statusProvider: statusProvider,
@@ -54,11 +58,14 @@ final class CockpitRemoteSessionServer {
 
   final CockpitRemoteSessionConfiguration _configuration;
   final Duration _bodyReadTimeout;
+  final int _bindMaxAttempts;
+  final Duration _bindRetryDelay;
   final CockpitRemoteSessionEndpointHandler _endpointHandler;
 
   HttpServer? _server;
   StreamSubscription<HttpRequest>? _subscription;
   Uri? _baseUri;
+  Future<void>? _socketCloseFuture;
 
   bool get isRunning => _server != null;
   Uri? get baseUri => _baseUri;
@@ -68,10 +75,7 @@ final class CockpitRemoteSessionServer {
       return;
     }
 
-    final server = await HttpServer.bind(
-      _configuration.host,
-      _configuration.port,
-    );
+    final server = await _bindServer();
     _server = server;
     _baseUri = Uri(
       scheme: 'http',
@@ -84,11 +88,53 @@ final class CockpitRemoteSessionServer {
 
   Future<void> close() async {
     await _endpointHandler.close();
-    await _subscription?.cancel();
-    await _server?.close(force: true);
+    await _releaseServerSocket();
+  }
+
+  Future<HttpServer> _bindServer() async {
+    final maxAttempts = _configuration.port == 0 ? 1 : _bindMaxAttempts;
+    for (var attempt = 1; ; attempt += 1) {
+      try {
+        return await HttpServer.bind(_configuration.host, _configuration.port);
+      } on SocketException catch (error) {
+        if (attempt >= maxAttempts || !_isAddressInUse(error)) {
+          rethrow;
+        }
+        if (_bindRetryDelay > Duration.zero) {
+          await Future<void>.delayed(_bindRetryDelay);
+        }
+      }
+    }
+  }
+
+  Future<void> _releaseServerSocket() {
+    final pending = _socketCloseFuture;
+    if (pending != null) {
+      return pending;
+    }
+    final subscription = _subscription;
+    final server = _server;
     _subscription = null;
     _server = null;
     _baseUri = null;
+    if (subscription == null && server == null) {
+      return Future<void>.value();
+    }
+    late final Future<void> closing;
+    closing =
+        () async {
+          try {
+            await subscription?.cancel();
+          } finally {
+            await server?.close(force: true);
+          }
+        }().whenComplete(() {
+          if (identical(_socketCloseFuture, closing)) {
+            _socketCloseFuture = null;
+          }
+        });
+    _socketCloseFuture = closing;
+    return closing;
   }
 
   Future<void> _handleRequest(HttpRequest request) async {
@@ -226,6 +272,15 @@ final class CockpitRemoteSessionServer {
           _bodyReadTimeout,
           onTimeout: () => timedOut = true,
         );
+        if (_isPrepareRestart(request.method, request.uri.path)) {
+          await _writeDetachedJsonResponse(
+            request.response,
+            HttpStatus.ok,
+            const <String, Object?>{'ok': true, 'closing': true},
+            beforeWrite: _releaseServerSocket,
+          );
+          return;
+        }
         final response = await _endpointHandler.handle(
           CockpitRemoteSessionEndpointRequest(
             method: request.method,
@@ -319,6 +374,15 @@ final class CockpitRemoteSessionServer {
         }
         jsonBody = Map<String, Object?>.from(decoded);
       }
+      if (_isPrepareRestart(request.method, request.uri.path)) {
+        await _writeDetachedJsonResponse(
+          request.response,
+          HttpStatus.ok,
+          const <String, Object?>{'ok': true, 'closing': true},
+          beforeWrite: _releaseServerSocket,
+        );
+        return;
+      }
       final response = await _endpointHandler.handle(
         CockpitRemoteSessionEndpointRequest(
           method: request.method,
@@ -393,14 +457,29 @@ final class CockpitRemoteSessionServer {
     headers.set(HttpHeaders.varyHeader, 'Origin');
   }
 
+  String? _routePathFor(String path) {
+    final prefix = _configuration.normalizedRoutePrefix;
+    if (prefix.isEmpty) {
+      return path;
+    }
+    if (path == prefix) {
+      return '/';
+    }
+    if (path.startsWith('$prefix/')) {
+      return path.substring(prefix.length);
+    }
+    return null;
+  }
+
+  bool _isPrepareRestart(String method, String path) {
+    return method == 'POST' && _routePathFor(path) == '/prepare-restart';
+  }
+
   bool _isWorldAssetUpload(String method, String path) {
     if (method != 'PUT') {
       return false;
     }
-    final prefix = _configuration.normalizedRoutePrefix;
-    final routePath = prefix.isEmpty
-        ? path
-        : (path.startsWith('$prefix/') ? path.substring(prefix.length) : null);
+    final routePath = _routePathFor(path);
     if (routePath == null || !routePath.startsWith('/world/assets/')) {
       return false;
     }
@@ -516,12 +595,20 @@ final class CockpitRemoteSessionServer {
     HttpResponse response,
     int statusCode,
     Map<String, Object?> body,
-  ) async {
+  ) => _writeDetachedJsonResponse(response, statusCode, body);
+
+  Future<void> _writeDetachedJsonResponse(
+    HttpResponse response,
+    int statusCode,
+    Map<String, Object?> body, {
+    Future<void> Function()? beforeWrite,
+  }) async {
     // dart:io waits for or drops HTTP responses when closing an unconsumed
     // request body via HttpResponse.close(). Detach first and write a
-    // self-contained HTTP/1.1 response directly so 413/408 return immediately
-    // with Connection: close.
+    // self-contained HTTP/1.1 response directly so 413/408 and prepare-restart
+    // return immediately with Connection: close.
     final reasonPhrase = switch (statusCode) {
+      HttpStatus.ok => 'OK',
       HttpStatus.requestEntityTooLarge => 'Payload Too Large',
       HttpStatus.requestTimeout => 'Request Timeout',
       _ => 'Error',
@@ -543,6 +630,9 @@ final class CockpitRemoteSessionServer {
     header.write('\r\n');
     final socket = await response.detachSocket(writeHeaders: false);
     try {
+      if (beforeWrite != null) {
+        await beforeWrite();
+      }
       socket.write(header.toString());
       socket.add(encoded);
       await socket.flush();
@@ -585,6 +675,8 @@ final class CockpitRemoteSessionServer {
 
 const int _maxRequestBytes = 1 << 20;
 const Duration _defaultBodyReadTimeout = Duration(seconds: 10);
+const int _defaultBindMaxAttempts = 20;
+const Duration _defaultBindRetryDelay = Duration(milliseconds: 100);
 final RegExp _bearerAuthPattern = RegExp(
   r'^bearer[ \t]+(.+)$',
   caseSensitive: false,
@@ -602,6 +694,38 @@ Duration _validateBodyReadTimeout(Duration timeout) {
     );
   }
   return timeout;
+}
+
+int _validateBindMaxAttempts(int attempts) {
+  if (attempts < 1) {
+    throw ArgumentError.value(
+      attempts,
+      'bindMaxAttempts',
+      'Must be at least 1.',
+    );
+  }
+  return attempts;
+}
+
+Duration _validateBindRetryDelay(Duration delay) {
+  if (delay.isNegative) {
+    throw ArgumentError.value(delay, 'bindRetryDelay', 'Must not be negative.');
+  }
+  return delay;
+}
+
+bool _isAddressInUse(SocketException error) {
+  final errorCode = error.osError?.errorCode;
+  if (errorCode == 48 || errorCode == 98 || errorCode == 10048) {
+    return true;
+  }
+  final message = error.message.toLowerCase();
+  final osMessage = error.osError?.message.toLowerCase() ?? '';
+  // dart:io reports overlapping same-process binds as a "shared flag" OSError
+  // instead of EADDRINUSE, which can occur briefly during hot restart.
+  return message.contains('address already in use') ||
+      osMessage.contains('address already in use') ||
+      osMessage.contains('shared flag to bind()');
 }
 
 ({_HeaderReadStatus status, String? value}) _readSingleHeader(

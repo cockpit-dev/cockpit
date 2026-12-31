@@ -111,6 +111,46 @@ final class CockpitRemoteSessionClient {
         payload['supportsInAppControl'] != false;
   }
 
+  /// Requests that the remote HTTP server release its listening socket before
+  /// a hot restart.
+  ///
+  /// Returns `true` only when the endpoint responds with HTTP 200; older app
+  /// builds, web bridges, and unreachable endpoints return `false` so restart
+  /// proceeds unaffected.
+  Future<bool> prepareRestart({Duration? requestTimeout}) async {
+    if (_baseUri.scheme.toLowerCase() == 'cockpit-system') {
+      return false;
+    }
+    final client = _httpClientFactory();
+    try {
+      final responseFuture =
+          (() async {
+            final request = await client.openUrl(
+              'POST',
+              _resolveRemotePath('/prepare-restart'),
+            );
+            _applyAuthenticationHeaders(request);
+            request.headers.set(HttpHeaders.connectionHeader, 'close');
+            request.headers.contentType = ContentType.json;
+            request.contentLength = 0;
+            final response = await request.close();
+            await response.drain<void>();
+            return response.statusCode == HttpStatus.ok;
+          })().timeout(
+            requestTimeout ?? _defaultPrepareRestartTimeout,
+            onTimeout: () {
+              client.close(force: true);
+              return false;
+            },
+          );
+      return await responseFuture;
+    } on Object {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<CockpitViewportResizeResult> resizeViewport(
     CockpitViewportResizeRequest request, {
     Duration? requestTimeout,
@@ -1249,6 +1289,7 @@ void cockpitEnsureHttpRemoteBaseUri(Uri baseUri) {
 }
 
 const int _artifactDownloadMaxAttempts = 3;
+const Duration _defaultPrepareRestartTimeout = Duration(seconds: 2);
 
 Duration _artifactDownloadRetryDelay(int attempt) {
   return Duration(milliseconds: 100 * (attempt + 1));

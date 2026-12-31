@@ -123,6 +123,9 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
   final GlobalKey _boundaryKey = GlobalKey(
     debugLabel: 'CockpitSurfaceBoundary',
   );
+
+  /// Repaint boundary wrapping the rendered application subtree.
+  GlobalKey get repaintBoundaryKey => _boundaryKey;
   final FlutterViewCapture _capture = const FlutterViewCapture();
   final CockpitDiagnosticBuilder _diagnosticBuilder =
       const CockpitDiagnosticBuilder();

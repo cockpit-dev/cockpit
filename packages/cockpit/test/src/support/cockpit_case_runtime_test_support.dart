@@ -20,18 +20,27 @@ final class ManualCockpitClock implements CockpitMonotonicClock {
   @override
   Future<void> delay(Duration duration) {
     final completer = Completer<void>();
-    _delays.add(_ScheduledDelay(_elapsed + duration, completer));
+    _delays.add(_ScheduledDelay(_elapsed + duration, completer.complete));
     return completer.future;
+  }
+
+  @override
+  CockpitCancellable schedule(Duration duration, void Function() callback) {
+    final delay = _ScheduledDelay(_elapsed + duration, callback);
+    _delays.add(delay);
+    return delay;
   }
 
   void elapse(Duration duration) {
     _elapsed += duration;
     for (final delay in _delays.toList(growable: false)) {
-      if (!delay.completer.isCompleted && delay.due <= _elapsed) {
-        delay.completer.complete();
+      if (!delay.cancelled && delay.due <= _elapsed) {
+        delay.cancelled = true;
+        _delays.remove(delay);
+        delay.callback();
       }
     }
-    _delays.removeWhere((delay) => delay.completer.isCompleted);
+    _delays.removeWhere((delay) => delay.cancelled);
   }
 }
 
@@ -244,9 +253,15 @@ CockpitTestError testDriverError(String stepId) => CockpitTestError(
   stepId: stepId,
 );
 
-final class _ScheduledDelay {
-  const _ScheduledDelay(this.due, this.completer);
+final class _ScheduledDelay implements CockpitCancellable {
+  _ScheduledDelay(this.due, this.callback);
 
   final Duration due;
-  final Completer<void> completer;
+  final void Function() callback;
+  bool cancelled = false;
+
+  @override
+  void cancel() {
+    cancelled = true;
+  }
 }

@@ -243,10 +243,35 @@ extension CockpitLeaseAdmissionOperations on CockpitLeaseRegistry {
               includeQuarantined: false,
             )
           : null;
-      final waits = <Future<void>>[_clock.delay(delay)];
-      if (recovery != null) waits.add(recovery);
-      if (cancellation != null) waits.add(cancellation.whenCancelled);
-      await Future.any<void>(waits);
+      final waits = <Future<void>>[
+        ?recovery,
+        if (cancellation != null) cancellation.whenCancelled,
+      ];
+      if (waits.isEmpty) {
+        await _clock.delay(delay);
+      } else {
+        final done = Completer<void>.sync();
+        final timer = _clock.schedule(delay, () {
+          scheduleMicrotask(() {
+            if (!done.isCompleted) done.complete();
+          });
+        });
+        for (final wait in waits) {
+          unawaited(
+            wait.then<void>(
+              (_) {
+                timer.cancel();
+                if (!done.isCompleted) done.complete();
+              },
+              onError: (Object error, StackTrace stackTrace) {
+                timer.cancel();
+                if (!done.isCompleted) done.completeError(error, stackTrace);
+              },
+            ),
+          );
+        }
+        await done.future;
+      }
     }
   }
 

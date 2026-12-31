@@ -552,3 +552,11 @@ Future<void> cockpitCancelRecordingSubscription<T>(
     // Releasing parent-side diagnostics must not break a started recording.
   }
 }
+
+Future<void> cockpitCloseRecordingProcessStdin(Process process) async {
+  try {
+    await process.stdin.close().timeout(const Duration(milliseconds: 500));
+  } on Object {
+    // Releasing the unused stdin pipe must not mask startup or stop results.
+  }
+}

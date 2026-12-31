@@ -440,9 +440,16 @@ _applicationRequestSchemas = <String, Map<String, Object?>>{
     ],
   ),
   for (final kind in <String>['app.launch', 'target.launch'])
-    kind: _launchRequest(allowMode: true, allowWorld: kind == 'target.launch'),
+    kind: _launchRequest(
+      allowMode: true,
+      allowWorld: kind == 'target.launch',
+      allowLeaseOptions: true,
+    ),
   'session.remote.launch': _launchRequest(),
-  'session.development.launch': _launchRequest(allowWorld: true),
+  'session.development.launch': _launchRequest(
+    allowWorld: true,
+    allowLeaseOptions: true,
+  ),
   'app.stop': _object(
     properties: const <String, Object?>{'appId': _id},
     required: const <String>['appId'],
@@ -737,11 +744,14 @@ _applicationRequestSchemas = <String, Map<String, Object?>>{
 Map<String, Object?> _launchRequest({
   bool allowMode = false,
   bool allowWorld = false,
+  bool allowLeaseOptions = false,
 }) => _object(
   properties: <String, Object?>{
     'targetId': _id,
     if (allowMode) 'mode': _enum(<String>['development', 'automation']),
     if (allowWorld) 'world': _jsonObject,
+    if (allowLeaseOptions) 'waitDevice': _boolean,
+    if (allowLeaseOptions) 'isolated': _boolean,
     'launchTimeoutMs': _positiveTimeout,
     'launchConfiguration': _launchConfiguration,
     'authenticationEnabled': <String, Object?>{..._boolean, 'default': false},

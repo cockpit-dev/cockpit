@@ -69,6 +69,9 @@ public final class FlutterCockpitPlugin: NSObject, FlutterPlugin {
     case "startRecording":
       let arguments = call.arguments as? [String: Any] ?? [:]
       recordingManager.startRecording(arguments: arguments, result: result)
+    case "appendRecordingFrame":
+      let arguments = call.arguments as? [String: Any] ?? [:]
+      recordingManager.appendFrame(arguments: arguments, result: result)
     case "cancelRecordingStart":
       result(false)
     case "stopRecording":
@@ -218,7 +221,21 @@ public final class FlutterCockpitPlugin: NSObject, FlutterPlugin {
         return
       }
 
-      guard let pngData = self.captureWindowPNG(window: window) else {
+      switch self.captureWindowPNG(window: window) {
+      case let .success(pngData):
+        result([
+          "bytes": FlutterStandardTypedData(bytes: pngData),
+        ])
+      case .blankMetalSurface:
+        result(
+          FlutterError(
+            code: "metalSurfaceUnavailable",
+            message:
+              "macOS native window cacheDisplay returned a blank Metal surface; fall back to FlutterViewCapture.",
+            details: nil
+          )
+        )
+      case .encodeFailed:
         result(
           FlutterError(
             code: "encodeFailed",
@@ -226,12 +243,7 @@ public final class FlutterCockpitPlugin: NSObject, FlutterPlugin {
             details: nil
           )
         )
-        return
       }
-
-      result([
-        "bytes": FlutterStandardTypedData(bytes: pngData),
-      ])
     }
   }
 
@@ -258,23 +270,68 @@ public final class FlutterCockpitPlugin: NSObject, FlutterPlugin {
     })
   }
 
-  private func captureWindowPNG(window: NSWindow) -> Data? {
+  private enum WindowCaptureResult {
+    case success(Data)
+    case blankMetalSurface
+    case encodeFailed
+  }
+
+  private func captureWindowPNG(window: NSWindow) -> WindowCaptureResult {
     guard let contentView = window.contentView else {
-      return nil
+      return .encodeFailed
     }
 
     let bounds = contentView.bounds
     guard bounds.width > 0, bounds.height > 0 else {
-      return nil
+      return .encodeFailed
     }
 
     contentView.layoutSubtreeIfNeeded()
-    let bitmap = contentView.bitmapImageRepForCachingDisplay(in: bounds)
-    guard let bitmap else {
-      return nil
+    guard let bitmap = contentView.bitmapImageRepForCachingDisplay(in: bounds) else {
+      return .encodeFailed
     }
 
     contentView.cacheDisplay(in: bounds, to: bitmap)
-    return bitmap.representation(using: .png, properties: [:])
+    guard Self.hasNonZeroPixelData(bitmap) else {
+      return .blankMetalSurface
+    }
+    guard let pngData = bitmap.representation(using: .png, properties: [:]) else {
+      return .encodeFailed
+    }
+    return .success(pngData)
+  }
+
+  private static func hasNonZeroPixelData(_ bitmap: NSBitmapImageRep) -> Bool {
+    if bitmap.isPlanar {
+      return true
+    }
+    guard let bitmapData = bitmap.bitmapData,
+      bitmap.pixelsWide > 0,
+      bitmap.pixelsHigh > 0,
+      bitmap.bytesPerRow > 0
+    else {
+      return false
+    }
+    let rowBytes: Int
+    if bitmap.bitsPerPixel > 0 && bitmap.bitsPerPixel.isMultiple(of: 8) {
+      rowBytes = min(bitmap.pixelsWide * (bitmap.bitsPerPixel / 8), bitmap.bytesPerRow)
+    } else {
+      rowBytes = bitmap.bytesPerRow
+    }
+    guard rowBytes > 0 else {
+      return false
+    }
+    let zeroRow = Data(count: rowBytes)
+    return zeroRow.withUnsafeBytes { zeroBuffer in
+      guard let zeroPointer = zeroBuffer.baseAddress else {
+        return false
+      }
+      for row in 0..<bitmap.pixelsHigh {
+        if memcmp(bitmapData.advanced(by: row * bitmap.bytesPerRow), zeroPointer, rowBytes) != 0 {
+          return true
+        }
+      }
+      return false
+    }
   }
 }

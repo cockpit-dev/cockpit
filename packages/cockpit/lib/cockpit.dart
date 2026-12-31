@@ -8,7 +8,7 @@ export 'src/infrastructure/cockpit_clock.dart';
 export 'src/infrastructure/cockpit_file_system.dart';
 export 'src/infrastructure/cockpit_http_client.dart';
 export 'src/infrastructure/cockpit_monotonic_clock.dart'
-    show CockpitMonotonicClock, CockpitSystemMonotonicClock;
+    show CockpitCancellable, CockpitMonotonicClock, CockpitSystemMonotonicClock;
 export 'src/infrastructure/cockpit_process_manager.dart';
 export 'src/foundation/cockpit_home.dart';
 export 'src/foundation/cockpit_permissions.dart';

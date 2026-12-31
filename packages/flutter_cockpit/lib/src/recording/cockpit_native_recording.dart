@@ -1,4 +1,11 @@
+import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
 import '../model/cockpit_artifact_ref.dart';
 import 'cockpit_recording_capabilities.dart';
@@ -34,6 +41,18 @@ class CockpitNativeRecording {
   Future<CockpitRecordingSession> startRecording({
     required CockpitRecordingRequest request,
   }) async {
+    final started = await startRecordingWithFrameMode(request: request);
+    return started.session;
+  }
+
+  /// Starts a recording session and reports whether the platform selected
+  /// `flutterPush` frame streaming (used on macOS Metal/Impeller where native
+  /// `NSView.cacheDisplay` returns blank frames).
+  Future<({CockpitRecordingSession session, bool usesFlutterFramePush})>
+  startRecordingWithFrameMode({
+    required CockpitRecordingRequest request,
+    bool supportsFlutterFramePush = false,
+  }) async {
     final payload = await _channel
         .invokeMethod<Object?>('startRecording', <String, Object?>{
           'purpose': request.purpose.name,
@@ -43,6 +62,7 @@ class CockpitNativeRecording {
           'allowFallback': request.allowFallback,
           'attachToStep': request.attachToStep,
           'relativePath': cockpitRecordingRelativePathFor(request),
+          if (supportsFlutterFramePush) 'supportsFlutterFramePush': true,
         });
     if (payload is! Map<Object?, Object?>) {
       throw StateError('Start recording returned an invalid payload.');
@@ -51,7 +71,29 @@ class CockpitNativeRecording {
     final state = payload['state'] == null
         ? CockpitRecordingState.recording
         : CockpitRecordingState.fromJson(payload['state']);
-    return CockpitRecordingSession(request: request, state: state);
+    return (
+      session: CockpitRecordingSession(request: request, state: state),
+      usesFlutterFramePush: payload['frameMode'] == 'flutterPush',
+    );
+  }
+
+  /// Sends one premultiplied RGBA8888 frame to a `flutterPush` native session.
+  Future<bool> appendFrame({
+    required Uint8List bytes,
+    required int width,
+    required int height,
+    required int timestampMs,
+  }) async {
+    final payload = await _channel.invokeMethod<Object?>(
+      'appendRecordingFrame',
+      <String, Object?>{
+        'bytes': bytes,
+        'width': width,
+        'height': height,
+        'timestampMs': timestampMs,
+      },
+    );
+    return payload == true;
   }
 
   /// Cancels a pending native recording consent/start request.
@@ -149,5 +191,195 @@ class CockpitNativeRecording {
       throw StateError('Stop recording returned an invalid $name field.');
     }
     return value as T;
+  }
+}
+
+typedef CockpitRecordingFrameSink =
+    Future<bool> Function({
+      required Uint8List bytes,
+      required int width,
+      required int height,
+      required int timestampMs,
+    });
+
+/// Periodically rasterizes a [RenderRepaintBoundary] as RGBA8888 frames and
+/// pushes them to a native recorder operating in `flutterPush` mode.
+final class CockpitRecordingFramePump {
+  CockpitRecordingFramePump({
+    required GlobalKey repaintBoundaryKey,
+    required CockpitRecordingFrameSink onFrame,
+    Duration frameInterval = defaultFrameInterval,
+    Duration stopTimeout = defaultStopTimeout,
+    double pixelRatio = 1.0,
+  }) : _repaintBoundaryKey = repaintBoundaryKey,
+       _onFrame = onFrame,
+       _frameInterval = frameInterval,
+       _stopTimeout = stopTimeout,
+       _pixelRatio = pixelRatio;
+
+  static const Duration defaultFrameInterval = Duration(milliseconds: 80);
+  static const Duration defaultStopTimeout = Duration(seconds: 3);
+
+  final GlobalKey _repaintBoundaryKey;
+  final CockpitRecordingFrameSink _onFrame;
+  final Duration _frameInterval;
+  final Duration _stopTimeout;
+  final double _pixelRatio;
+
+  final Stopwatch _stopwatch = Stopwatch();
+  Timer? _timer;
+  Future<void>? _inFlight;
+  Future<void>? _stopFuture;
+  bool _started = false;
+  bool _stopped = false;
+  bool _disposed = false;
+  bool _capturing = false;
+  int _lastTimestampMs = -1;
+
+  bool get isActive => _started && !_stopped && !_disposed;
+
+  void start() {
+    if (_started || _stopped || _disposed) {
+      return;
+    }
+    _started = true;
+    _stopwatch.start();
+    if (_resolveReadyBoundary() != null) {
+      unawaited(_captureFrame());
+    } else {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (!_stopped && !_disposed) {
+          unawaited(_captureFrame());
+        }
+      });
+    }
+    _timer = Timer.periodic(_frameInterval, (_) {
+      unawaited(_captureFrame());
+    });
+  }
+
+  /// Stops periodic capture, waits for any in-flight frame, and attempts one
+  /// final frame push before returning.
+  Future<void> stop() {
+    final existing = _stopFuture;
+    if (existing != null) {
+      return existing;
+    }
+    _stopped = true;
+    _timer?.cancel();
+    _timer = null;
+    final future = _finishStop();
+    _stopFuture = future;
+    return future;
+  }
+
+  /// Immediately aborts capture and cancels the timer without pushing a final frame.
+  void cancel() {
+    _disposed = true;
+    _stopped = true;
+    _timer?.cancel();
+    _timer = null;
+    _stopwatch.stop();
+  }
+
+  Future<void> _finishStop() async {
+    final inFlight = _inFlight;
+    if (!_disposed && inFlight != null) {
+      await inFlight.timeout(_stopTimeout, onTimeout: () {});
+    }
+    if (!_disposed && !_capturing) {
+      await _captureFrame(
+        allowWhileStopped: true,
+      ).timeout(_stopTimeout, onTimeout: () {});
+    }
+    _stopwatch.stop();
+  }
+
+  RenderRepaintBoundary? _resolveReadyBoundary() {
+    final renderObject = _repaintBoundaryKey.currentContext?.findRenderObject();
+    if (renderObject is! RenderRepaintBoundary ||
+        !renderObject.attached ||
+        renderObject.debugNeedsPaint ||
+        !renderObject.hasSize ||
+        renderObject.size.isEmpty) {
+      return null;
+    }
+    return renderObject;
+  }
+
+  Future<void> _captureFrame({bool allowWhileStopped = false}) {
+    if (_disposed || (_stopped && !allowWhileStopped) || _capturing) {
+      return Future<void>.value();
+    }
+    final boundary = _resolveReadyBoundary();
+    if (boundary == null) {
+      return Future<void>.value();
+    }
+    _capturing = true;
+    late final Future<void> work;
+    work = _encodeAndSendFrame(boundary).whenComplete(() {
+      _capturing = false;
+      if (identical(_inFlight, work)) {
+        _inFlight = null;
+      }
+    });
+    _inFlight = work;
+    return work;
+  }
+
+  Future<void> _encodeAndSendFrame(RenderRepaintBoundary boundary) async {
+    ui.Image? image;
+    try {
+      image = await boundary.toImage(pixelRatio: _pixelRatio);
+      if (_disposed) {
+        return;
+      }
+      final width = image.width;
+      final height = image.height;
+      if (width <= 0 || height <= 0) {
+        return;
+      }
+      final byteData = await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      if (byteData == null || _disposed) {
+        return;
+      }
+      final bytes = byteData.buffer.asUint8List(
+        byteData.offsetInBytes,
+        byteData.lengthInBytes,
+      );
+      if (bytes.isEmpty) {
+        return;
+      }
+      var timestampMs = _stopwatch.elapsedMilliseconds;
+      if (timestampMs <= _lastTimestampMs) {
+        timestampMs = _lastTimestampMs + 1;
+      }
+      _lastTimestampMs = timestampMs;
+      await _onFrame(
+        bytes: bytes,
+        width: width,
+        height: height,
+        timestampMs: timestampMs,
+      );
+    } on MissingPluginException {
+      cancel();
+    } on PlatformException catch (error) {
+      if (error.code == 'recordingNotActive') {
+        cancel();
+      } else if (!_disposed) {
+        debugPrint(
+          'flutter_cockpit recording frame push failed: '
+          '${error.message ?? error.code}',
+        );
+      }
+    } on Object catch (error) {
+      if (!_disposed) {
+        debugPrint('flutter_cockpit recording frame capture failed: $error');
+      }
+    } finally {
+      image?.dispose();
+    }
   }
 }

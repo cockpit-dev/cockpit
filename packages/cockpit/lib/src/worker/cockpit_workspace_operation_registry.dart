@@ -629,12 +629,15 @@ CockpitFailure _operationFailure(
     );
   }
   if (error is CockpitApplicationServiceException) {
+    final deviceBusy = error.code == 'deviceBusy';
     return CockpitFailure(
       primary: CockpitApiError(
         code: error.code,
-        category: CockpitErrorCategory.application,
+        category: deviceBusy
+            ? CockpitErrorCategory.resource
+            : CockpitErrorCategory.application,
         message: redactor.redact(error.message) as String,
-        retryable: false,
+        retryable: deviceBusy,
         responsibleLayer: CockpitResponsibleLayer.worker,
         redactedDetails: Map<String, Object?>.from(
           redactor.redact(error.details) as Map<String, Object?>,
@@ -700,10 +703,12 @@ final class _ResourceHeartbeatFailure implements Exception {
 
 Future<bool> _completesWithin(Future<void> terminal, Duration grace) async {
   if (grace <= Duration.zero) return false;
-  return Future.any<bool>(<Future<bool>>[
-    terminal.then((_) => true),
-    Future<bool>.delayed(grace, () => false),
-  ]);
+  try {
+    await terminal.timeout(grace);
+    return true;
+  } on TimeoutException {
+    return false;
+  }
 }
 
 CockpitFailure _withUnsafeExecutionWarning(CockpitFailure? failure) {

@@ -1366,6 +1366,125 @@ void main() {
     );
     expect((await supervisor.currentHandle()).vmServiceUri, isNull);
   });
+
+  test(
+    'hotRestart calls prepareRestart before machineClient.hotRestart and ignores prepare failures',
+    () async {
+      final harness = _MachineHarness();
+      addTearDown(harness.dispose);
+      final events = <String>[];
+      var throwOnPrepare = false;
+
+      final supervisor = CockpitDevelopmentSessionSupervisor(
+        initialHandle: harness.handle,
+        machineClient: harness.client,
+        remoteReachabilityProbe: (_) async => true,
+        prepareRestart: (baseUri) async {
+          events.add('prepare:$baseUri');
+          if (throwOnPrepare) {
+            throw StateError('prepare failed');
+          }
+          return true;
+        },
+        settleTimeout: const Duration(seconds: 2),
+        settlePollInterval: const Duration(milliseconds: 10),
+      );
+      addTearDown(supervisor.dispose);
+
+      await supervisor.start();
+      await supervisor.waitForState(CockpitDevelopmentSessionState.ready);
+
+      final reloadFuture = supervisor.reload(
+        CockpitDevelopmentReloadMode.hotReload,
+      );
+      await Future<void>.delayed(Duration.zero);
+      harness.stdoutController.add('[{"id":0,"result":{"code":0}}]');
+      await reloadFuture;
+      expect(events, isEmpty);
+
+      final firstRestart = supervisor.reload(
+        CockpitDevelopmentReloadMode.hotRestart,
+      );
+      await Future<void>.delayed(Duration.zero);
+      events.add('write:${harness.writes.last}');
+      expect(events.first, 'prepare:http://127.0.0.1:57331');
+      expect(events.last, contains('"fullRestart":true'));
+      harness.stdoutController.add('[{"id":1,"result":{"code":0}}]');
+      final firstStatus = await firstRestart;
+      expect(firstStatus.state, CockpitDevelopmentSessionState.ready);
+
+      throwOnPrepare = true;
+      final secondRestart = supervisor.reload(
+        CockpitDevelopmentReloadMode.hotRestart,
+      );
+      await Future<void>.delayed(Duration.zero);
+      harness.stdoutController.add('[{"id":2,"result":{"code":0}}]');
+      final secondStatus = await secondRestart;
+      expect(secondStatus.state, CockpitDevelopmentSessionState.ready);
+      expect(
+        events.where((entry) => entry.startsWith('prepare:')),
+        hasLength(2),
+      );
+    },
+  );
+
+  test(
+    'hotRestart fails fast on remote session startup failure stdout and clears it on next restart',
+    () async {
+      final harness = _MachineHarness();
+      addTearDown(harness.dispose);
+      var reachable = true;
+
+      final supervisor = CockpitDevelopmentSessionSupervisor(
+        initialHandle: harness.handle,
+        machineClient: harness.client,
+        remoteReachabilityProbe: (_) async => reachable,
+        settleTimeout: const Duration(seconds: 30),
+        settlePollInterval: const Duration(milliseconds: 10),
+      );
+      addTearDown(supervisor.dispose);
+
+      await supervisor.start();
+      await supervisor.waitForState(CockpitDevelopmentSessionState.ready);
+
+      reachable = false;
+      final failingRestart = supervisor.reload(
+        CockpitDevelopmentReloadMode.hotRestart,
+      );
+      await Future<void>.delayed(Duration.zero);
+      harness.stdoutController.add('[{"id":0,"result":{"code":0}}]');
+      harness.stdoutController.add(
+        'flutter: flutter_cockpit remote session startup failed: '
+        'SocketException: Address already in use',
+      );
+
+      await expectLater(
+        failingRestart.timeout(const Duration(seconds: 2)),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            contains('flutter_cockpit remote session startup failed:'),
+          ),
+        ),
+      );
+      final failedStatus = await supervisor.currentStatus();
+      expect(failedStatus.state, CockpitDevelopmentSessionState.failed);
+      expect(failedStatus.lastReloadSucceeded, isFalse);
+      expect(failedStatus.lastError, contains('Address already in use'));
+
+      reachable = true;
+      final recoveryRestart = supervisor.reload(
+        CockpitDevelopmentReloadMode.hotRestart,
+      );
+      await Future<void>.delayed(Duration.zero);
+      harness.stdoutController.add('[{"id":1,"result":{"code":0}}]');
+      final recoveredStatus = await recoveryRestart;
+      expect(recoveredStatus.state, CockpitDevelopmentSessionState.ready);
+      expect(recoveredStatus.lastReloadSucceeded, isTrue);
+      expect(recoveredStatus.lastError, isNull);
+    },
+  );
 }
 
 final class _MachineHarness {

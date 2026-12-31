@@ -88,30 +88,46 @@ Future<T> cockpitRacePrimaryControl<T>({
       throw const CockpitCaseHardShutdown();
     case _PrimaryCancellation<T>():
       var operationSettled = false;
-      final settled = operation.then<void>(
+      final graceDone = Completer<void>.sync();
+      final graceTimer = clock.schedule(control.cancellationGrace, () {
+        scheduleMicrotask(() {
+          if (!operationSettled) {
+            unawaited(
+              control.forceAbortActive().catchError(
+                (Object _, StackTrace _) {},
+              ),
+            );
+          }
+          if (!graceDone.isCompleted) {
+            graceDone.complete();
+          }
+        });
+      });
+      void completeGrace() {
+        graceTimer.cancel();
+        if (!graceDone.isCompleted) {
+          graceDone.complete();
+        }
+      }
+      operation.then<void>(
         (_) {
           operationSettled = true;
+          completeGrace();
         },
         onError: (Object _, StackTrace _) {
           operationSettled = true;
+          completeGrace();
         },
       );
-      final graceExpired = clock.delay(control.cancellationGrace).then<void>((
-        _,
-      ) {
-        if (!operationSettled) {
-          unawaited(
-            control.forceAbortActive().catchError((Object _, StackTrace _) {}),
-          );
-        }
-      });
-      await Future.any<void>(<Future<void>>[
-        settled,
-        graceExpired,
-        control.hardShutdownSignal.then<void>(
-          (_) => throw const CockpitCaseHardShutdown(),
-        ),
-      ]);
+      unawaited(
+        control.hardShutdownSignal.then<void>((_) {
+          graceTimer.cancel();
+          if (!graceDone.isCompleted) {
+            graceDone.completeError(const CockpitCaseHardShutdown());
+          }
+        }),
+      );
+      await graceDone.future;
       if (control.isHardShutdownRequested) {
         throw const CockpitCaseHardShutdown();
       }

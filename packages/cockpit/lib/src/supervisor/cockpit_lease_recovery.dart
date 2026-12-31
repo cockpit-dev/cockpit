@@ -231,21 +231,34 @@ extension CockpitLeaseRecoveryOperations on CockpitLeaseRegistry {
         await localCleanup?.call();
         return probe.cleanupAndVerify(context);
       }();
-      result = await Future.any<CockpitLeaseCleanupResult>(
-        <Future<CockpitLeaseCleanupResult>>[
-          cleanup,
-          _clock
-              .delay(_cleanupTimeout)
-              .then(
-                (_) => CockpitLeaseCleanupResult.quarantined(
-                  _cleanupFailure(
-                    'leaseCleanupTimeout',
-                    'Resource cleanup exceeded its bounded deadline.',
-                  ),
+      final cleanupCompleter = Completer<CockpitLeaseCleanupResult>.sync();
+      final timer = _clock.schedule(_cleanupTimeout, () {
+        scheduleMicrotask(() {
+          if (!cleanupCompleter.isCompleted) {
+            cleanupCompleter.complete(
+              CockpitLeaseCleanupResult.quarantined(
+                _cleanupFailure(
+                  'leaseCleanupTimeout',
+                  'Resource cleanup exceeded its bounded deadline.',
                 ),
               ),
-        ],
+            );
+          }
+        });
+      });
+      cleanup.then<void>(
+        (value) {
+          timer.cancel();
+          if (!cleanupCompleter.isCompleted) cleanupCompleter.complete(value);
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          timer.cancel();
+          if (!cleanupCompleter.isCompleted) {
+            cleanupCompleter.completeError(error, stackTrace);
+          }
+        },
       );
+      result = await cleanupCompleter.future;
       result.validate();
     } on Object {
       result = CockpitLeaseCleanupResult.quarantined(

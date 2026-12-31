@@ -634,9 +634,21 @@ final class CockpitHostCoordinator {
     Duration delay,
     Completer<bool>? cancelCompleter,
   ) {
-    final sleep = _clock.delay(delay).then<bool>((_) => false);
-    if (cancelCompleter == null) return sleep;
-    return Future.any<bool>(<Future<bool>>[sleep, cancelCompleter.future]);
+    if (cancelCompleter == null) {
+      return _clock.delay(delay).then<bool>((_) => false);
+    }
+    if (cancelCompleter.isCompleted) return cancelCompleter.future;
+    final completer = Completer<bool>.sync();
+    final timer = _clock.schedule(delay, () {
+      scheduleMicrotask(() {
+        if (!completer.isCompleted) completer.complete(false);
+      });
+    });
+    cancelCompleter.future.then<void>((cancelled) {
+      timer.cancel();
+      if (!completer.isCompleted) completer.complete(cancelled);
+    });
+    return completer.future;
   }
 }
 

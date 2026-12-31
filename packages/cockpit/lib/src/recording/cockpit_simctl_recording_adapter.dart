@@ -166,6 +166,7 @@ final class CockpitSimctlRecordingAdapter
         stdoutSubscription: stdoutSubscription,
         stderrSubscription: stderrSubscription,
       );
+      await cockpitCloseRecordingProcessStdin(process);
       try {
         _pidSignalSender(process.pid, ProcessSignal.sigkill);
       } on Object {
@@ -184,6 +185,7 @@ final class CockpitSimctlRecordingAdapter
       stdoutSubscription: stdoutSubscription,
       stderrSubscription: stderrSubscription,
     );
+    await cockpitCloseRecordingProcessStdin(process);
 
     return CockpitRecordingSession(
       request: request,

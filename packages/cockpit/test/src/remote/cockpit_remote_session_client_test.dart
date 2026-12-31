@@ -2166,4 +2166,54 @@ void main() {
       );
     },
   );
+
+  test(
+    'prepareRestart sends authenticated POST with Connection: close and treats 404/failures as false',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      var responseStatus = HttpStatus.ok;
+      String? seenMethod;
+      String? seenPath;
+      String? seenToken;
+      String? seenConnection;
+
+      server.listen((request) async {
+        seenMethod = request.method;
+        seenPath = request.uri.path;
+        seenToken = request.headers.value('x-cockpit-token');
+        seenConnection = request.headers.value(HttpHeaders.connectionHeader);
+        request.response.statusCode = responseStatus;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          responseStatus == HttpStatus.ok
+              ? '{"ok":true,"closing":true}'
+              : '{"error":"notFound"}',
+        );
+        await request.response.close();
+      });
+
+      final client = CockpitRemoteSessionClient(
+        baseUri: Uri.parse('http://127.0.0.1:${server.port}/cockpit'),
+        authToken: 'token-123',
+      );
+
+      expect(await client.prepareRestart(), isTrue);
+      expect(seenMethod, 'POST');
+      expect(seenPath, '/cockpit/prepare-restart');
+      expect(seenToken, 'token-123');
+      expect(seenConnection?.toLowerCase(), 'close');
+
+      responseStatus = HttpStatus.notFound;
+      expect(await client.prepareRestart(), isFalse);
+
+      await server.close(force: true);
+      expect(
+        await client.prepareRestart(
+          requestTimeout: const Duration(milliseconds: 200),
+        ),
+        isFalse,
+      );
+    },
+  );
 }

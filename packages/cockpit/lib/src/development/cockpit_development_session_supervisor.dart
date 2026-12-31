@@ -14,6 +14,7 @@ import '../session/cockpit_remote_session_handle.dart';
 
 typedef CockpitRemoteReachabilityProbe = Future<bool> Function(Uri baseUri);
 typedef CockpitRemoteControlReadinessProbe = Future<bool> Function(Uri baseUri);
+typedef CockpitRemoteRestartPreparer = Future<bool> Function(Uri baseUri);
 typedef CockpitDevelopmentAppReachabilityProbe =
     Future<bool?> Function(CockpitDevelopmentSessionHandle handle);
 typedef CockpitAppStopper = Future<void> Function(String appId);
@@ -32,6 +33,7 @@ final class CockpitDevelopmentSessionSupervisor {
     required CockpitFlutterRunMachineClient? machineClient,
     required CockpitRemoteReachabilityProbe remoteReachabilityProbe,
     CockpitRemoteControlReadinessProbe? remoteControlReadinessProbe,
+    CockpitRemoteRestartPreparer? prepareRestart,
     CockpitDevelopmentAppReachabilityProbe? appReachabilityProbe,
     CockpitMachineClientConnector? machineClientConnector,
     CockpitAppStopper? appStopper,
@@ -52,6 +54,7 @@ final class CockpitDevelopmentSessionSupervisor {
        _remoteReachabilityProbe = remoteReachabilityProbe,
        _remoteControlReadinessProbe =
            remoteControlReadinessProbe ?? remoteReachabilityProbe,
+       _prepareRestart = prepareRestart,
        _appReachabilityProbe = appReachabilityProbe,
        _machineClientConnector = machineClientConnector,
        _appStopper = appStopper,
@@ -81,6 +84,7 @@ final class CockpitDevelopmentSessionSupervisor {
   CockpitFlutterRunMachineClient? _machineClient;
   final CockpitRemoteReachabilityProbe _remoteReachabilityProbe;
   final CockpitRemoteControlReadinessProbe _remoteControlReadinessProbe;
+  final CockpitRemoteRestartPreparer? _prepareRestart;
   final CockpitDevelopmentAppReachabilityProbe? _appReachabilityProbe;
   final CockpitMachineClientConnector? _machineClientConnector;
   final CockpitAppStopper? _appStopper;
@@ -110,6 +114,7 @@ final class CockpitDevelopmentSessionSupervisor {
   bool _controlPlaneClosed = false;
   bool _resourcesDisposed = false;
   bool _appStartedObserved = false;
+  String? _remoteSessionStartupFailure;
 
   Future<void> start() async {
     if (_handle.platform == 'web') {
@@ -185,10 +190,7 @@ final class CockpitDevelopmentSessionSupervisor {
       if (maximumWait == null) {
         await pending;
       } else {
-        await Future.any<void>(<Future<void>>[
-          pending.then((_) {}),
-          Future<void>.delayed(maximumWait),
-        ]);
+        await pending.timeout(maximumWait, onTimeout: () => false);
       }
     }
     return _status;
@@ -315,6 +317,7 @@ final class CockpitDevelopmentSessionSupervisor {
   ) async {
     final machineClient = await _requireMachineClient();
     final appId = machineClient.currentAppId ?? _handle.appId;
+    _remoteSessionStartupFailure = null;
     _setStatus(
       _status.copyWith(
         state: mode == CockpitDevelopmentReloadMode.hotReload
@@ -331,6 +334,12 @@ final class CockpitDevelopmentSessionSupervisor {
         case CockpitDevelopmentReloadMode.hotReload:
           await machineClient.hotReload(appId: appId).timeout(_reloadTimeout);
         case CockpitDevelopmentReloadMode.hotRestart:
+          final prepareRestart = _prepareRestart;
+          if (prepareRestart != null &&
+              _canProbeRemoteSession &&
+              _handle.platform != 'web') {
+            await _prepareRemoteSessionRestart(prepareRestart);
+          }
           await machineClient.hotRestart(appId: appId).timeout(_reloadTimeout);
       }
       final settled = await _requestSettle(
@@ -377,12 +386,9 @@ final class CockpitDevelopmentSessionSupervisor {
     final machineClient = _machineClient;
     if (machineClient != null) {
       try {
-        await Future.any<Object?>(<Future<Object?>>[
-          machineClient.stop(
-            appId: machineClient.currentAppId ?? _handle.appId,
-          ),
-          Future<Object?>.delayed(const Duration(milliseconds: 200)),
-        ]);
+        await machineClient
+            .stop(appId: machineClient.currentAppId ?? _handle.appId)
+            .timeout(const Duration(milliseconds: 200), onTimeout: () => null);
       } on Object {
         // The process may already be gone.
       }
@@ -502,7 +508,12 @@ final class CockpitDevelopmentSessionSupervisor {
           ),
         );
       case CockpitFlutterRunMachineEventKind.stderr:
-        _log('machine stderr ${event.message ?? ''}');
+        if (event.message case final message? when message.isNotEmpty) {
+          _log('machine stderr $message');
+          _recordRemoteSessionStartupFailureIfPresent(message);
+        } else {
+          _log('machine stderr ');
+        }
         _setStatus(_status.copyWith(lastError: event.message));
       case CockpitFlutterRunMachineEventKind.processExit:
         _appStartedObserved = false;
@@ -549,6 +560,7 @@ final class CockpitDevelopmentSessionSupervisor {
       case CockpitFlutterRunMachineEventKind.stdout:
         if (event.message case final message? when message.isNotEmpty) {
           _log('machine stdout $message');
+          _recordRemoteSessionStartupFailureIfPresent(message);
         }
       case CockpitFlutterRunMachineEventKind.request:
       case CockpitFlutterRunMachineEventKind.response:
@@ -580,11 +592,15 @@ final class CockpitDevelopmentSessionSupervisor {
         !_controlPlaneClosed &&
         !_explicitStopRequested &&
         !_detachRequested &&
+        _remoteSessionStartupFailure == null &&
         _now().isBefore(deadline)) {
       remoteReachable = await _runSettleProbe(
         label: 'remote_reachability',
         probe: () => _remoteReachabilityProbe(_handle.baseUri),
       );
+      if (_remoteSessionStartupFailure != null) {
+        break;
+      }
       stableRemoteReachableChecks = remoteReachable
           ? stableRemoteReachableChecks + 1
           : 0;
@@ -594,15 +610,41 @@ final class CockpitDevelopmentSessionSupervisor {
               probe: () => _remoteControlReadinessProbe(_handle.baseUri),
             )
           : false;
+      if (_remoteSessionStartupFailure != null) {
+        break;
+      }
       stableRemoteControlReadyChecks = remoteReachable && remoteControlReady
           ? stableRemoteControlReadyChecks + 1
           : 0;
       ready =
           stableRemoteReachableChecks >= 2 &&
           stableRemoteControlReadyChecks >= 2;
-      if (!ready) {
+      if (!ready && _remoteSessionStartupFailure == null) {
         await Future<void>.delayed(_settlePollInterval);
       }
+    }
+
+    if (_controlPlaneClosed || _explicitStopRequested || _detachRequested) {
+      return false;
+    }
+    final startupFailure = _remoteSessionStartupFailure;
+    if (startupFailure != null) {
+      final appReachability = await _probeAppReachability();
+      _setStatus(
+        _status.copyWith(
+          state: CockpitDevelopmentSessionState.failed,
+          appReachable: appReachability,
+          remoteSessionReachable: false,
+          lastReloadMode: lastReloadMode ?? _status.lastReloadMode,
+          lastReloadSucceeded: false,
+          lastError: startupFailure,
+        ),
+      );
+      _log(
+        'settle aborted due to remote session startup failure '
+        'error=$startupFailure',
+      );
+      return false;
     }
 
     if (bumpGeneration && ready) {
@@ -610,9 +652,6 @@ final class CockpitDevelopmentSessionSupervisor {
         reloadGeneration: _handle.reloadGeneration + 1,
         lastReloadAt: _now().toUtc(),
       );
-    }
-    if (_controlPlaneClosed || _explicitStopRequested || _detachRequested) {
-      return false;
     }
     if (!ready &&
         (_status.state == CockpitDevelopmentSessionState.failed ||
@@ -731,6 +770,30 @@ final class CockpitDevelopmentSessionSupervisor {
         });
     _pendingStartupSettle = settle;
     return settle;
+  }
+
+  Future<void> _prepareRemoteSessionRestart(
+    CockpitRemoteRestartPreparer prepareRestart,
+  ) async {
+    try {
+      final prepared = await prepareRestart(
+        _handle.baseUri,
+      ).timeout(_prepareRestartTimeout);
+      _log('prepare-restart completed prepared=$prepared');
+    } on Object catch (error) {
+      _log('prepare-restart failed error=$error');
+    }
+  }
+
+  void _recordRemoteSessionStartupFailureIfPresent(String message) {
+    if (!message.contains(_remoteSessionStartupFailureMarker)) {
+      return;
+    }
+    if (_status.state != CockpitDevelopmentSessionState.starting &&
+        _status.state != CockpitDevelopmentSessionState.restarting) {
+      return;
+    }
+    _remoteSessionStartupFailure = message.trim();
   }
 
   bool get _canProbeRemoteSession {
@@ -973,6 +1036,9 @@ final class CockpitDevelopmentSessionSupervisor {
 }
 
 const int _maxSupervisorRequestBytes = 1 << 20;
+const Duration _prepareRestartTimeout = Duration(seconds: 2);
+const String _remoteSessionStartupFailureMarker =
+    'flutter_cockpit remote session startup failed:';
 
 final class _SupervisorRequestTooLarge implements Exception {
   const _SupervisorRequestTooLarge();

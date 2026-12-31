@@ -1,9 +1,14 @@
 import 'dart:async';
 
+abstract interface class CockpitCancellable {
+  void cancel();
+}
+
 abstract interface class CockpitMonotonicClock {
   Duration get elapsed;
   DateTime get utcNow;
   Future<void> delay(Duration duration);
+  CockpitCancellable schedule(Duration duration, void Function() callback);
 }
 
 final class CockpitSystemMonotonicClock implements CockpitMonotonicClock {
@@ -19,6 +24,19 @@ final class CockpitSystemMonotonicClock implements CockpitMonotonicClock {
 
   @override
   Future<void> delay(Duration duration) => Future<void>.delayed(duration);
+
+  @override
+  CockpitCancellable schedule(Duration duration, void Function() callback) =>
+      _SystemCockpitTimer(Timer(duration, callback));
+}
+
+final class _SystemCockpitTimer implements CockpitCancellable {
+  const _SystemCockpitTimer(this._timer);
+
+  final Timer _timer;
+
+  @override
+  void cancel() => _timer.cancel();
 }
 
 final class CockpitMonotonicDeadline {
@@ -54,48 +72,32 @@ Future<T> cockpitRaceDeadline<T>({
   required Future<T> operation,
   required CockpitMonotonicClock clock,
   required CockpitMonotonicDeadline deadline,
-}) async {
+}) {
   final remaining = deadline.remaining;
   if (remaining == Duration.zero) {
-    throw const CockpitDeadlineExceeded();
+    return Future<T>.error(const CockpitDeadlineExceeded());
   }
-  final first = await Future.any<_CockpitDeadlineRace<T>>(
-    <Future<_CockpitDeadlineRace<T>>>[
-      operation.then<_CockpitDeadlineRace<T>>(
-        _CockpitDeadlineResult<T>.new,
-        onError: (Object error, StackTrace stackTrace) =>
-            _CockpitDeadlineError<T>(error, stackTrace),
-      ),
-      clock
-          .delay(remaining)
-          .then<_CockpitDeadlineRace<T>>((_) => _CockpitDeadlineTimeout<T>()),
-    ],
+  final completer = Completer<T>.sync();
+  final timer = clock.schedule(remaining, () {
+    scheduleMicrotask(() {
+      if (!completer.isCompleted) {
+        completer.completeError(const CockpitDeadlineExceeded());
+      }
+    });
+  });
+  operation.then<void>(
+    (value) {
+      timer.cancel();
+      if (!completer.isCompleted) {
+        completer.complete(value);
+      }
+    },
+    onError: (Object error, StackTrace stackTrace) {
+      timer.cancel();
+      if (!completer.isCompleted) {
+        completer.completeError(error, stackTrace);
+      }
+    },
   );
-  return switch (first) {
-    _CockpitDeadlineResult<T>(:final value) => value,
-    _CockpitDeadlineError<T>(:final error, :final stackTrace) =>
-      Error.throwWithStackTrace(error, stackTrace),
-    _CockpitDeadlineTimeout<T>() => throw const CockpitDeadlineExceeded(),
-  };
-}
-
-sealed class _CockpitDeadlineRace<T> {
-  const _CockpitDeadlineRace();
-}
-
-final class _CockpitDeadlineResult<T> extends _CockpitDeadlineRace<T> {
-  const _CockpitDeadlineResult(this.value);
-
-  final T value;
-}
-
-final class _CockpitDeadlineError<T> extends _CockpitDeadlineRace<T> {
-  const _CockpitDeadlineError(this.error, this.stackTrace);
-
-  final Object error;
-  final StackTrace stackTrace;
-}
-
-final class _CockpitDeadlineTimeout<T> extends _CockpitDeadlineRace<T> {
-  const _CockpitDeadlineTimeout();
+  return completer.future;
 }

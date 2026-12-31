@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:cockpit/src/application/cockpit_application_service_exception.dart';
 import 'package:cockpit/src/supervisor/cockpit_safe_port_allocator.dart';
 import 'package:cockpit/src/supervisor/cockpit_supervisor_worker_endpoint.dart';
 import 'package:cockpit/src/supervisor/cockpit_supervisor_worker_port_bridge.dart';
@@ -177,6 +178,150 @@ void main() {
         CockpitLeaseState.released,
       );
       expect(ownedSocket?.port, launched.output!['port']);
+    },
+  );
+
+  test(
+    'deviceBusy thrown during forwarded-port launch propagates with details',
+    () async {
+      final fixture = await CockpitLeaseTestFixture.create();
+      final channels = _PeerChannels();
+      late CockpitJsonRpcPeer supervisorPeer;
+      late CockpitJsonRpcPeer workerPeer;
+      late CockpitWorkerServer server;
+      final bridge = CockpitSupervisorWorkerPortBridge(
+        workspaceId: 'workspaceA',
+        workerOwnerId: 'workerA',
+        workerProcessId: 4242,
+        processStartIdentity: 'processA',
+        ownershipInspector: _PortInspector(),
+        call: ({required method, required params, required deadline}) =>
+            supervisorPeer.call(
+              method: method,
+              params: params,
+              deadline: deadline,
+            ),
+      );
+      final authority = CockpitLeaseWorkerResourceAuthority(
+        workspaceId: 'workspaceA',
+        leases: fixture.registry,
+        ports: CockpitSafePortAllocator(leases: fixture.registry),
+        portBridge: bridge,
+      );
+      final endpoint = CockpitSupervisorWorkerEndpoint(
+        workspaceId: 'workspaceA',
+        events: CockpitWorkerMemoryEventExchange(),
+        resourceAuthority: authority,
+      );
+      supervisorPeer = CockpitJsonRpcPeer(
+        input: channels.supervisorInput.stream,
+        output: channels.workerInput.sink,
+        requestHandler: endpoint.handle,
+      );
+      workerPeer = CockpitJsonRpcPeer(
+        input: channels.workerInput.stream,
+        output: channels.supervisorInput.sink,
+        requestHandler: (request, cancellation) =>
+            server.handle(request, cancellation),
+      );
+      final handoff = CockpitRpcWorkerForwardedPortHandoff(
+        workspaceId: 'workspaceA',
+        peer: workerPeer,
+      );
+      final workspaceOperations = CockpitWorkspaceOperationRegistry(
+        workspaceId: 'workspaceA',
+        workspaceRoot: '/workspace/a',
+        adapters: <CockpitWorkspaceOperationAdapter>[
+          CockpitWorkspaceOperationAdapter(
+            kind: 'test.forwarded.busy',
+            mutationClass: CockpitMutationClass.mutating,
+            resourceKinds: const <String>['test.forwarded'],
+            prepare: (context, _) => CockpitPreparedWorkspaceOperation(
+              resources: <CockpitWorkerResourceRequest>[
+                CockpitWorkerResourceRequest(
+                  resourceKind: CockpitLeaseResourceKind.forwardedPort,
+                  resourceId: 'workspaceA:app.launch',
+                  requiresPort: true,
+                ),
+              ],
+              execute: (grants) =>
+                  handoff.launchWithGrant<Map<String, Object?>>(
+                    grant: grants.single,
+                    deadline: context.deadline,
+                    launch: (_) async {
+                      throw const CockpitApplicationServiceException(
+                        code: 'deviceBusy',
+                        message: 'Resource "device:ios:sim-1" is busy.',
+                        details: <String, Object?>{
+                          'resourceKey': 'device:ios:sim-1',
+                          'ownerPid': 9999,
+                          'sessionLabel': 'other-session',
+                        },
+                      );
+                    },
+                  ),
+            ),
+          ),
+        ],
+        resourceAuthority: CockpitRpcResourceAuthorityClient(
+          workspaceId: 'workspaceA',
+          peer: workerPeer,
+        ),
+        operationJournal: CockpitInMemoryWorkerOperationJournal(),
+        terminateUnsafeWorker: workerPeer.close,
+      );
+      server = CockpitWorkerServer(
+        workspaceId: 'workspaceA',
+        engineVersion: 'engineA',
+        workspaceRoot: '/workspace/a',
+        supportedFeatures: const <String>[],
+        operations: CockpitWorkerOperationRouter(
+          workspaceOperations: workspaceOperations,
+          internalDispatchers: <CockpitWorkerInternalOperationDispatcher>[
+            handoff,
+          ],
+        ),
+        events: CockpitWorkerMemoryEventExchange(),
+      );
+      server.bindPeer(workerPeer);
+      supervisorPeer.start();
+      workerPeer.start();
+      addTearDown(() async {
+        await supervisorPeer.close();
+        await workerPeer.close(closeOutput: false);
+        await fixture.dispose();
+      });
+      await _initialize(supervisorPeer);
+
+      final deadline = _deadline();
+      final result = CockpitWorkerOperationResult.fromJson(
+        await supervisorPeer.call(
+          method: 'operation',
+          params: <String, Object?>{
+            'protocolVersion': cockpitWorkerProtocolVersion,
+            'workspaceId': 'workspaceA',
+            'idempotencyKey': 'registry-port-busy',
+            'invocation': CockpitOperationInvocation(
+              kind: 'test.forwarded.busy',
+              workspaceId: 'workspaceA',
+              idempotencyKey: CockpitIdempotencyKey('registry-port-busy'),
+              deadline: deadline,
+            ).toJson(),
+          },
+          deadline: deadline,
+        ),
+      ).result;
+
+      expect(result.outcome, CockpitOperationOutcome.failed);
+      final primary = result.failure!.primary;
+      expect(primary.code, 'deviceBusy');
+      expect(primary.category, CockpitErrorCategory.resource);
+      expect(primary.retryable, isTrue);
+      expect(primary.redactedDetails, const <String, Object?>{
+        'resourceKey': 'device:ios:sim-1',
+        'ownerPid': 9999,
+        'sessionLabel': 'other-session',
+      });
     },
   );
 }

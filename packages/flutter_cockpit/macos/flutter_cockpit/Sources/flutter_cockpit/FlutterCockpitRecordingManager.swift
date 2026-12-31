@@ -78,6 +78,10 @@ final class FlutterCockpitRecordingManager {
       }
 
       let relativePath = arguments["relativePath"] as? String ?? "recordings/flutter_cockpit.mp4"
+      let usesFlutterFramePush = (arguments["supportsFlutterFramePush"] as? Bool) == true
+      let frameMode: FlutterCockpitWindowRecorder.FrameMode = usesFlutterFramePush
+        ? .flutterPush
+        : .windowSnapshot
 
       do {
         let outputURL = try self.temporaryRecordingURL(relativePath: relativePath)
@@ -91,7 +95,8 @@ final class FlutterCockpitRecordingManager {
 
         let recorder = try FlutterCockpitWindowRecorder(
           window: window,
-          outputURL: outputURL
+          outputURL: outputURL,
+          frameMode: frameMode
         )
         try recorder.start()
         guard token == self.sessionToken else {
@@ -109,9 +114,11 @@ final class FlutterCockpitRecordingManager {
         self.activeRecorder = recorder
         self.startedAt = Date()
         self.state = .recording
-        result([
-          "state": "recording",
-        ])
+        var response: [String: Any] = ["state": "recording"]
+        if usesFlutterFramePush {
+          response["frameMode"] = "flutterPush"
+        }
+        result(response)
       } catch {
         self.clearSession()
         let errorCode = (error as? FlutterCockpitRecordingError)?.message == "recordingInvalidPath"
@@ -125,6 +132,26 @@ final class FlutterCockpitRecordingManager {
           )
         )
       }
+    }
+  }
+
+  func appendFrame(arguments: [String: Any], result: @escaping FlutterResult) {
+    DispatchQueue.main.async {
+      guard self.state == .recording, let recorder = self.activeRecorder else {
+        if self.state == .stopping {
+          result(false)
+          return
+        }
+        result(
+          FlutterError(
+            code: "recordingNotActive",
+            message: "No recording session is currently active.",
+            details: nil
+          )
+        )
+        return
+      }
+      recorder.appendFrame(arguments: arguments, result: result)
     }
   }
 
@@ -222,84 +249,93 @@ final class FlutterCockpitRecordingManager {
 }
 
 private final class FlutterCockpitWindowRecorder {
-  init(window: NSWindow, outputURL: URL) throws {
+  enum FrameMode {
+    case windowSnapshot
+    case flutterPush
+  }
+
+  private struct WriterComponents {
+    let writer: AVAssetWriter
+    let input: AVAssetWriterInput
+    let adaptor: AVAssetWriterInputPixelBufferAdaptor
+  }
+
+  init(window: NSWindow, outputURL: URL, frameMode: FrameMode) throws {
     self.window = window
     self.outputURL = outputURL
+    self.frameMode = frameMode
 
-    guard let contentView = window.contentView else {
-      throw FlutterCockpitRecordingError("Native recording requires an active contentView.")
+    if frameMode == .windowSnapshot {
+      guard let contentView = window.contentView else {
+        throw FlutterCockpitRecordingError("Native recording requires an active contentView.")
+      }
+
+      let bounds = contentView.bounds
+      guard bounds.width > 0, bounds.height > 0 else {
+        throw FlutterCockpitRecordingError("Native recording requires a visible contentView.")
+      }
+
+      let backingBounds = contentView.convertToBacking(bounds)
+      let width = Self.evenDimension(Int(backingBounds.width.rounded(.up)))
+      let height = Self.evenDimension(Int(backingBounds.height.rounded(.up)))
+      let components = try Self.makeWriterComponents(
+        outputURL: outputURL,
+        width: width,
+        height: height,
+        presentationTimeScale: presentationTimeScale
+      )
+      renderWidth = width
+      renderHeight = height
+      writer = components.writer
+      input = components.input
+      adaptor = components.adaptor
     }
-
-    let bounds = contentView.bounds
-    guard bounds.width > 0, bounds.height > 0 else {
-      throw FlutterCockpitRecordingError("Native recording requires a visible contentView.")
-    }
-
-    let backingBounds = contentView.convertToBacking(bounds)
-    renderWidth = Self.evenDimension(Int(backingBounds.width.rounded(.up)))
-    renderHeight = Self.evenDimension(Int(backingBounds.height.rounded(.up)))
-
-    writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
-    let outputSettings: [String: Any] = [
-      AVVideoCodecKey: AVVideoCodecType.h264,
-      AVVideoWidthKey: renderWidth,
-      AVVideoHeightKey: renderHeight,
-      AVVideoCompressionPropertiesKey: [
-        AVVideoAverageBitRateKey: max(renderWidth * renderHeight * 8, 2_000_000),
-        AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-      ],
-    ]
-    input = AVAssetWriterInput(mediaType: .video, outputSettings: outputSettings)
-    input.expectsMediaDataInRealTime = true
-    input.mediaTimeScale = presentationTimeScale
-    adaptor = AVAssetWriterInputPixelBufferAdaptor(
-      assetWriterInput: input,
-      sourcePixelBufferAttributes: [
-        kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
-        kCVPixelBufferWidthKey as String: renderWidth,
-        kCVPixelBufferHeightKey as String: renderHeight,
-        kCVPixelBufferCGImageCompatibilityKey as String: true,
-        kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
-      ]
-    )
-
-    guard writer.canAdd(input) else {
-      throw FlutterCockpitRecordingError("AVAssetWriter cannot add the macOS video input.")
-    }
-    writer.add(input)
   }
 
   private weak var window: NSWindow?
   private let outputURL: URL
-  private let writer: AVAssetWriter
-  private let input: AVAssetWriterInput
-  private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+  private let frameMode: FrameMode
+  private var writer: AVAssetWriter?
+  private var input: AVAssetWriterInput?
+  private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
+  private var writerSetupError: String?
   private var timer: DispatchSourceTimer?
   private var startMediaTime: CFTimeInterval = 0
+  private var firstFrameTimestampMs: Int64?
   private var lastPresentationTime: CMTime?
   private var isStopping = false
   private var capturedFrameCount = 0
   private let frameLock = NSLock()
   private var framePending = false
+  private let colorSpace = CGColorSpaceCreateDeviceRGB()
 
   private let encodeQueue = DispatchQueue(
     label: "dev.cockpit.flutter_cockpit.macos-recording"
   )
 
-  private let renderWidth: Int
-  private let renderHeight: Int
+  private var renderWidth = 0
+  private var renderHeight = 0
 
   private let presentationTimeScale: CMTimeScale = 600
   private let frameInterval: DispatchTimeInterval = .milliseconds(67)
 
   func start() throws {
+    startMediaTime = CACurrentMediaTime()
+    firstFrameTimestampMs = nil
+    lastPresentationTime = nil
+
+    if frameMode == .flutterPush {
+      return
+    }
+
+    guard let writer else {
+      throw FlutterCockpitRecordingError("AVAssetWriter failed to initialize.")
+    }
     if !writer.startWriting() {
       throw FlutterCockpitRecordingError(
         writer.error?.localizedDescription ?? "AVAssetWriter failed to start writing."
       )
     }
-    startMediaTime = CACurrentMediaTime()
-    lastPresentationTime = nil
     writer.startSession(atSourceTime: .zero)
 
     captureAndEnqueueFrame()
@@ -313,6 +349,77 @@ private final class FlutterCockpitWindowRecorder {
     timer.resume()
   }
 
+  func appendFrame(arguments: [String: Any], result: @escaping FlutterResult) {
+    guard frameMode == .flutterPush, !isStopping else {
+      result(false)
+      return
+    }
+    guard
+      let typedData = arguments["bytes"] as? FlutterStandardTypedData,
+      let widthNumber = arguments["width"] as? NSNumber,
+      let heightNumber = arguments["height"] as? NSNumber,
+      let timestampNumber = arguments["timestampMs"] as? NSNumber,
+      CFGetTypeID(widthNumber) != CFBooleanGetTypeID(),
+      CFGetTypeID(heightNumber) != CFBooleanGetTypeID(),
+      CFGetTypeID(timestampNumber) != CFBooleanGetTypeID()
+    else {
+      result(
+        FlutterError(
+          code: "invalidRecordingFrame",
+          message: "appendRecordingFrame requires bytes, width, height, and timestampMs.",
+          details: nil
+        )
+      )
+      return
+    }
+    let width = widthNumber.intValue
+    let height = heightNumber.intValue
+    let timestampMs = timestampNumber.int64Value
+    let data = typedData.data
+    let (rowBytes, rowOverflow) = width.multipliedReportingOverflow(by: 4)
+    let (expectedBytes, totalOverflow) = rowBytes.multipliedReportingOverflow(by: height)
+    guard
+      width > 0,
+      height > 0,
+      timestampMs >= 0,
+      !rowOverflow,
+      !totalOverflow,
+      data.count == expectedBytes
+    else {
+      result(
+        FlutterError(
+          code: "invalidRecordingFrame",
+          message: "Recording frame dimensions do not match RGBA byte length.",
+          details: nil
+        )
+      )
+      return
+    }
+
+    guard reserveFrame() else {
+      result(false)
+      return
+    }
+
+    encodeQueue.async { [weak self] in
+      guard let self else {
+        DispatchQueue.main.async { result(false) }
+        return
+      }
+      defer { self.releaseFrame() }
+      let accepted = self.appendRGBAFrame(
+        data: data,
+        width: width,
+        height: height,
+        bytesPerRow: rowBytes,
+        timestampMs: timestampMs
+      )
+      DispatchQueue.main.async {
+        result(accepted)
+      }
+    }
+  }
+
   func stop(completion: @escaping (FlutterCockpitRecordingStopResult) -> Void) {
     guard !isStopping else {
       return
@@ -322,22 +429,47 @@ private final class FlutterCockpitWindowRecorder {
     timer?.cancel()
     timer = nil
 
-    let finalFrame = snapshotWindowImage()
-    let finalPresentationTime = nextPresentationTime()
+    let finalFrame: CGImage?
+    let finalPresentationTime: CMTime?
+    if frameMode == .windowSnapshot {
+      finalFrame = snapshotWindowImage()
+      finalPresentationTime = nextPresentationTime(
+        seconds: max(0, CACurrentMediaTime() - startMediaTime)
+      )
+    } else {
+      finalFrame = nil
+      finalPresentationTime = nil
+    }
 
     encodeQueue.async { [self] in
-      if let finalFrame {
+      if let finalFrame, let finalPresentationTime {
         _ = append(cgImage: finalFrame, at: finalPresentationTime)
+      }
+
+      guard let writer = self.writer, let input = self.input else {
+        completion(.failed(self.writerSetupError ?? "recordingCapturedNoFrames"))
+        return
+      }
+
+      guard self.capturedFrameCount > 0 else {
+        if writer.status == .writing {
+          writer.cancelWriting()
+        }
+        try? FileManager.default.removeItem(at: self.outputURL)
+        completion(
+          .failed(
+            self.writerSetupError
+              ?? writer.error?.localizedDescription
+              ?? "recordingCapturedNoFrames"
+          )
+        )
+        return
       }
 
       input.markAsFinished()
       writer.finishWriting { [self] in
-        guard self.writer.status == .completed, self.capturedFrameCount > 0 else {
-          let failureReason = self.writer.error?.localizedDescription
-            ?? (self.capturedFrameCount == 0
-              ? "recordingCapturedNoFrames"
-              : "recordingFinalizeFailed")
-          completion(.failed(failureReason))
+        guard writer.status == .completed else {
+          completion(.failed(writer.error?.localizedDescription ?? "recordingFinalizeFailed"))
           return
         }
 
@@ -367,13 +499,90 @@ private final class FlutterCockpitWindowRecorder {
       return
     }
 
-    let presentationTime = nextPresentationTime()
+    let presentationTime = nextPresentationTime(
+      seconds: max(0, CACurrentMediaTime() - startMediaTime)
+    )
     encodeQueue.async { [weak self] in
       guard let self else {
         return
       }
       defer { self.releaseFrame() }
       _ = self.append(cgImage: cgImage, at: presentationTime)
+    }
+  }
+
+  private func appendRGBAFrame(
+    data: Data,
+    width: Int,
+    height: Int,
+    bytesPerRow: Int,
+    timestampMs: Int64
+  ) -> Bool {
+    guard ensureWriterConfigured(width: width, height: height) else {
+      return false
+    }
+    guard let provider = CGDataProvider(data: data as CFData) else {
+      return false
+    }
+    let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue
+      | CGImageAlphaInfo.premultipliedLast.rawValue
+    guard let cgImage = CGImage(
+      width: width,
+      height: height,
+      bitsPerComponent: 8,
+      bitsPerPixel: 32,
+      bytesPerRow: bytesPerRow,
+      space: colorSpace,
+      bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+      provider: provider,
+      decode: nil,
+      shouldInterpolate: true,
+      intent: .defaultIntent
+    ) else {
+      return false
+    }
+    let relativeSeconds: Double
+    if let firstFrameTimestampMs {
+      relativeSeconds = Double(max(0, timestampMs - firstFrameTimestampMs)) / 1000.0
+    } else {
+      firstFrameTimestampMs = timestampMs
+      relativeSeconds = 0
+    }
+    let presentationTime = nextPresentationTime(seconds: relativeSeconds)
+    return append(cgImage: cgImage, at: presentationTime)
+  }
+
+  private func ensureWriterConfigured(width: Int, height: Int) -> Bool {
+    if writer != nil {
+      return writerSetupError == nil
+    }
+    if writerSetupError != nil {
+      return false
+    }
+    let targetWidth = Self.evenDimension(width)
+    let targetHeight = Self.evenDimension(height)
+    do {
+      let components = try Self.makeWriterComponents(
+        outputURL: outputURL,
+        width: targetWidth,
+        height: targetHeight,
+        presentationTimeScale: presentationTimeScale
+      )
+      if !components.writer.startWriting() {
+        writerSetupError = components.writer.error?.localizedDescription
+          ?? "AVAssetWriter failed to start writing."
+        return false
+      }
+      components.writer.startSession(atSourceTime: .zero)
+      renderWidth = targetWidth
+      renderHeight = targetHeight
+      writer = components.writer
+      input = components.input
+      adaptor = components.adaptor
+      return true
+    } catch {
+      writerSetupError = error.localizedDescription
+      return false
     }
   }
 
@@ -411,10 +620,9 @@ private final class FlutterCockpitWindowRecorder {
     return bitmap.cgImage
   }
 
-  private func nextPresentationTime() -> CMTime {
-    let elapsed = max(0, CACurrentMediaTime() - startMediaTime)
+  private func nextPresentationTime(seconds: Double) -> CMTime {
     var candidate = CMTime(
-      seconds: elapsed,
+      seconds: max(0, seconds),
       preferredTimescale: presentationTimeScale
     )
     if let lastPresentationTime,
@@ -430,7 +638,11 @@ private final class FlutterCockpitWindowRecorder {
   }
 
   private func append(cgImage: CGImage, at presentationTime: CMTime) -> Bool {
-    guard writer.status == .writing else {
+    guard let writer, let input, let adaptor,
+      writer.status == .writing,
+      renderWidth > 0,
+      renderHeight > 0
+    else {
       return false
     }
 
@@ -469,7 +681,7 @@ private final class FlutterCockpitWindowRecorder {
       height: renderHeight,
       bitsPerComponent: 8,
       bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer),
-      space: CGColorSpaceCreateDeviceRGB(),
+      space: colorSpace,
       bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue
         | CGImageAlphaInfo.premultipliedFirst.rawValue
     ) else {
@@ -479,16 +691,74 @@ private final class FlutterCockpitWindowRecorder {
     context.interpolationQuality = .high
     context.setFillColor(NSColor.black.cgColor)
     context.fill(CGRect(x: 0, y: 0, width: renderWidth, height: renderHeight))
-    context.draw(
-      cgImage,
-      in: CGRect(x: 0, y: 0, width: renderWidth, height: renderHeight)
-    )
+    let drawRect: CGRect
+    if cgImage.width == renderWidth && cgImage.height == renderHeight {
+      drawRect = CGRect(x: 0, y: 0, width: renderWidth, height: renderHeight)
+    } else if abs(cgImage.width - renderWidth) <= 1 && abs(cgImage.height - renderHeight) <= 1 {
+      drawRect = CGRect(
+        x: 0,
+        y: renderHeight - cgImage.height,
+        width: cgImage.width,
+        height: cgImage.height
+      )
+    } else {
+      let scale = min(
+        Double(renderWidth) / Double(cgImage.width),
+        Double(renderHeight) / Double(cgImage.height)
+      )
+      let drawWidth = Double(cgImage.width) * scale
+      let drawHeight = Double(cgImage.height) * scale
+      drawRect = CGRect(
+        x: (Double(renderWidth) - drawWidth) / 2,
+        y: (Double(renderHeight) - drawHeight) / 2,
+        width: drawWidth,
+        height: drawHeight
+      )
+    }
+    context.draw(cgImage, in: drawRect)
 
     let appended = adaptor.append(pixelBuffer, withPresentationTime: presentationTime)
     if appended {
       capturedFrameCount += 1
     }
     return appended
+  }
+
+  private static func makeWriterComponents(
+    outputURL: URL,
+    width: Int,
+    height: Int,
+    presentationTimeScale: CMTimeScale
+  ) throws -> WriterComponents {
+    let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
+    let outputSettings: [String: Any] = [
+      AVVideoCodecKey: AVVideoCodecType.h264,
+      AVVideoWidthKey: width,
+      AVVideoHeightKey: height,
+      AVVideoCompressionPropertiesKey: [
+        AVVideoAverageBitRateKey: max(width * height * 8, 2_000_000),
+        AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+      ],
+    ]
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: outputSettings)
+    input.expectsMediaDataInRealTime = true
+    input.mediaTimeScale = presentationTimeScale
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+      assetWriterInput: input,
+      sourcePixelBufferAttributes: [
+        kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+        kCVPixelBufferWidthKey as String: width,
+        kCVPixelBufferHeightKey as String: height,
+        kCVPixelBufferCGImageCompatibilityKey as String: true,
+        kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+      ]
+    )
+
+    guard writer.canAdd(input) else {
+      throw FlutterCockpitRecordingError("AVAssetWriter cannot add the macOS video input.")
+    }
+    writer.add(input)
+    return WriterComponents(writer: writer, input: input, adaptor: adaptor)
   }
 
   private func waitForRecordingFile(

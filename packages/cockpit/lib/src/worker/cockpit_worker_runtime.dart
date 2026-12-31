@@ -9,6 +9,7 @@ import '../development/cockpit_development_session_status.dart';
 import '../application/cockpit_app_temp_store.dart';
 import '../development/cockpit_vm_network_profiler.dart';
 import '../foundation/cockpit_home.dart';
+import '../foundation/cockpit_host_coordinator.dart';
 import '../foundation/cockpit_version.dart';
 import '../foundation/cockpit_locked_json_store.dart';
 import '../foundation/cockpit_permissions.dart';
@@ -224,8 +225,21 @@ final class CockpitWorkerRuntime {
       root: configuration.appTempRoot,
       permissionHardener: _permissionHardener,
     );
+    final homeResolver = CockpitHomeResolver(
+      platform: Platform.isWindows
+          ? CockpitHostPlatform.windows
+          : Platform.isMacOS
+          ? CockpitHostPlatform.macos
+          : CockpitHostPlatform.linux,
+      environment: _environment,
+      userHome: _environment[Platform.isWindows ? 'USERPROFILE' : 'HOME'] ?? '',
+    );
+    final hostCoordinator = CockpitHostCoordinator.forHome(
+      CockpitHomePaths(homeResolver.resolve()),
+    );
     final developmentRuntime = CockpitWorkerDevelopmentSessionRuntime(
       appTempStore: appTempStore,
+      hostCoordinator: hostCoordinator,
       networkProfiler: networkProfiler,
       sensitiveValueRegistrar: _logger.redactor.registerSensitiveValue,
       sessionLogStore: CockpitWorkerSessionLogStore(
@@ -400,6 +414,7 @@ final class CockpitWorkerRuntime {
               ),
       worldFileReader: worldFileReader,
       workspaceRoot: roots.workspaceRoot,
+      hostCoordinator: hostCoordinator,
     );
     final suiteAdapters = CockpitSuiteRunAdapterFactory(
       workspaceId: configuration.workspaceId,

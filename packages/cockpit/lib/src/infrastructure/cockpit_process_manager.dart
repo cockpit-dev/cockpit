@@ -24,6 +24,7 @@ const Set<String> _cockpitMinimumChildEnvironmentNames = <String>{
   'DBUS_SESSION_BUS_ADDRESS',
   'WAYLAND_DISPLAY',
   'XDG_RUNTIME_DIR',
+  'XDG_STATE_HOME',
   'XDG_SESSION_TYPE',
   'XDG_CURRENT_DESKTOP',
   'CHROME_EXECUTABLE',

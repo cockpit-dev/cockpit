@@ -394,9 +394,8 @@ final class CockpitWorkerServer {
         .toList(growable: false);
     await Future.any<void>(<Future<void>>[
       Future.wait(active),
-      Future<void>.delayed(bounded),
       cancellation.whenCancelled,
-    ]);
+    ]).timeout(bounded, onTimeout: () {});
     if (_activeOperations.isNotEmpty) {
       for (final operation in _activeOperations.values) {
         operation.cancellation.cancel();

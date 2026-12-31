@@ -21,6 +21,7 @@ import '../development/cockpit_development_session_supervisor.dart';
 import '../development/cockpit_flutter_run_machine_client.dart';
 import '../development/cockpit_vm_network_profiler.dart';
 import '../platform/android/cockpit_android_device_readiness.dart';
+import '../platform/ios/cockpit_ios_device_connection.dart';
 import '../foundation/cockpit_home.dart';
 import '../foundation/cockpit_host_coordinator.dart';
 import '../foundation/cockpit_ids.dart';
@@ -377,6 +378,12 @@ final class CockpitWorkerDevelopmentSessionRuntime {
               ? null
               : () => bootstrapIfNeeded(baseUri, release: true),
         ),
+        prepareRestart: request.platform == 'web'
+            ? null
+            : (baseUri) => CockpitRemoteSessionClient(
+                baseUri: baseUri,
+                authToken: authToken,
+              ).prepareRestart(requestTimeout: const Duration(seconds: 2)),
         appReachabilityProbe: _appReachabilityProbe,
         webBridgeServerFactory: ({required handle}) =>
             cockpitCreateWebRemoteSessionBridgeServer(
@@ -638,6 +645,12 @@ final class CockpitWorkerDevelopmentSessionRuntime {
           _probeHandle(handle, baseUri: baseUri, readiness: false),
       remoteControlReadinessProbe: (baseUri) =>
           _probeHandle(handle, baseUri: baseUri, readiness: true),
+      prepareRestart: handle.platform == 'web'
+          ? null
+          : (baseUri) => CockpitRemoteSessionClient(
+              baseUri: baseUri,
+              authToken: recoveredAuthToken,
+            ).prepareRestart(requestTimeout: const Duration(seconds: 2)),
       webBridgeServerFactory: ({required handle}) =>
           cockpitCreateWebRemoteSessionBridgeServer(
             handle: handle,
@@ -873,7 +886,9 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         preferredHostPort: hostPort,
         devicePort: devicePort,
       );
-    } else if (platform == 'ios' && baseUri.host == '127.0.0.1') {
+    } else if (platform == 'ios' &&
+        !cockpitLooksLikeIosSimulatorDeviceId(deviceId) &&
+        baseUri.host == '127.0.0.1') {
       await _iosPortForwarder.ensureForwarded(
         deviceId: deviceId,
         preferredHostPort: hostPort,
@@ -928,7 +943,11 @@ final class CockpitWorkerDevelopmentSessionRuntime {
     required String deviceId,
     required int hostPort,
   }) async {
-    if (platform != 'ios' || hostPort <= 0) return;
+    if (platform != 'ios' ||
+        cockpitLooksLikeIosSimulatorDeviceId(deviceId) ||
+        hostPort <= 0) {
+      return;
+    }
     try {
       await _iosPortForwarder.removeForwarded(
         deviceId: deviceId,

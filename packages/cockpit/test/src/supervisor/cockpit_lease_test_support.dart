@@ -178,27 +178,47 @@ final class TestLeaseClock implements CockpitMonotonicClock {
   Future<void> delay(Duration duration) {
     if (duration <= Duration.zero) return Future<void>.value();
     final completer = Completer<void>();
-    _waiters.add(_TestClockWaiter(_elapsed + duration, completer));
+    _waiters.add(_TestClockWaiter(_elapsed + duration, completer.complete));
     return completer.future;
+  }
+
+  @override
+  CockpitCancellable schedule(Duration duration, void Function() callback) {
+    if (duration <= Duration.zero) {
+      final waiter = _TestClockWaiter(_elapsed, callback);
+      scheduleMicrotask(() {
+        if (!waiter.cancelled) callback();
+      });
+      return waiter;
+    }
+    final waiter = _TestClockWaiter(_elapsed + duration, callback);
+    _waiters.add(waiter);
+    return waiter;
   }
 
   void advance(Duration duration) {
     if (duration.isNegative) throw ArgumentError.value(duration, 'duration');
     _elapsed += duration;
     for (final waiter in _waiters.toList()) {
-      if (waiter.deadline <= _elapsed) {
+      if (!waiter.cancelled && waiter.deadline <= _elapsed) {
         _waiters.remove(waiter);
-        waiter.completer.complete();
+        waiter.callback();
       }
     }
   }
 }
 
-final class _TestClockWaiter {
-  const _TestClockWaiter(this.deadline, this.completer);
+final class _TestClockWaiter implements CockpitCancellable {
+  _TestClockWaiter(this.deadline, this.callback);
 
   final Duration deadline;
-  final Completer<void> completer;
+  final void Function() callback;
+  bool cancelled = false;
+
+  @override
+  void cancel() {
+    cancelled = true;
+  }
 }
 
 CockpitLeaseRequest leaseRequest({

@@ -85,6 +85,12 @@ final class CockpitRpcWorkerForwardedPortHandoff
         );
       }
       return await pending.result;
+    } on Object catch (error, stackTrace) {
+      final launchError = pending.launchError;
+      if (launchError != null) {
+        Error.throwWithStackTrace(launchError, pending.launchStackTrace!);
+      }
+      Error.throwWithStackTrace(error, stackTrace);
     } finally {
       _pending.remove(grant.grantId);
     }
@@ -128,6 +134,32 @@ final class CockpitRpcWorkerForwardedPortHandoff
         },
       );
       final finishedAt = _utcNow();
+      final primary = cancellation.isCancelled
+          ? CockpitApiError(
+              code: CockpitErrorCode.cancelled,
+              category: CockpitErrorCategory.cancelled,
+              message: 'Forwarded-port handoff was cancelled.',
+              retryable: false,
+              responsibleLayer: CockpitResponsibleLayer.worker,
+            )
+          : error is CockpitApplicationServiceException
+          ? CockpitApiError(
+              code: error.code,
+              category: error.code == 'deviceBusy'
+                  ? CockpitErrorCategory.resource
+                  : CockpitErrorCategory.application,
+              message: error.message,
+              retryable: error.code == 'deviceBusy',
+              responsibleLayer: CockpitResponsibleLayer.worker,
+              redactedDetails: error.details,
+            )
+          : CockpitApiError(
+              code: 'portHandoffFailed',
+              category: CockpitErrorCategory.resource,
+              message: 'Forwarded-port handoff failed.',
+              retryable: true,
+              responsibleLayer: CockpitResponsibleLayer.worker,
+            );
       return CockpitOperationResult(
         operationId: requestId,
         kind: invocation.kind,
@@ -139,21 +171,7 @@ final class CockpitRpcWorkerForwardedPortHandoff
         submittedAt: submittedAt,
         startedAt: submittedAt,
         finishedAt: finishedAt,
-        failure: CockpitFailure(
-          primary: CockpitApiError(
-            code: cancellation.isCancelled
-                ? CockpitErrorCode.cancelled
-                : 'portHandoffFailed',
-            category: cancellation.isCancelled
-                ? CockpitErrorCategory.cancelled
-                : CockpitErrorCategory.resource,
-            message: cancellation.isCancelled
-                ? 'Forwarded-port handoff was cancelled.'
-                : 'Forwarded-port handoff failed.',
-            retryable: !cancellation.isCancelled,
-            responsibleLayer: CockpitResponsibleLayer.worker,
-          ),
-        ),
+        failure: CockpitFailure(primary: primary),
       );
     }
   }
@@ -196,6 +214,8 @@ final class CockpitRpcWorkerForwardedPortHandoff
         cancellation.throwIfCancelled();
         if (!pending._result.isCompleted) pending._result.complete(result);
       } on Object catch (error, stackTrace) {
+        pending.launchError = error;
+        pending.launchStackTrace = stackTrace;
         if (!pending._result.isCompleted) {
           pending._result.completeError(error, stackTrace);
         }
@@ -243,6 +263,8 @@ final class _PendingPortLaunch<T> {
   final CockpitWorkerResourceGrant grant;
   final Future<T> Function(int port) launch;
   final Completer<T> _result = Completer<T>();
+  Object? launchError;
+  StackTrace? launchStackTrace;
   Future<void>? binding;
 
   Future<T> get result => _result.future;

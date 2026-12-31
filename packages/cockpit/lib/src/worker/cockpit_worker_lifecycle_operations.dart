@@ -422,6 +422,8 @@ final class CockpitWorkerLifecycleOperations {
         launchConfiguration: launchConfiguration,
         authenticationEnabled: authentication.enabled,
         authToken: authentication.token,
+        waitDevice: values.boolean('waitDevice'),
+        isolated: values.boolean('isolated'),
       );
     }
     return runWorkerTransactionalPortLaunch<
@@ -572,6 +574,8 @@ final class CockpitWorkerLifecycleOperations {
         authenticationEnabled: authentication.enabled,
         authToken: authentication.token,
         declaredWorldOverride: declaredWorldOverride,
+        waitDevice: values.boolean('waitDevice'),
+        isolated: values.boolean('isolated'),
       );
     }
     return runWorkerTransactionalPortLaunch<
@@ -734,6 +738,8 @@ final class CockpitWorkerLifecycleOperations {
       authenticationEnabled: authentication.enabled,
       authToken: authentication.token,
       declaredWorldOverride: declaredWorldOverride,
+      waitDevice: values.boolean('waitDevice'),
+      isolated: values.boolean('isolated'),
     );
   }
 
@@ -956,6 +962,8 @@ final class CockpitWorkerLifecycleOperations {
       'launchConfiguration',
       'authenticationEnabled',
       'authToken',
+      'waitDevice',
+      'isolated',
       if (allowMode) 'mode',
       if (allowWorld) 'world',
     },
@@ -1081,6 +1089,8 @@ final class CockpitWorkerLifecycleOperations {
     required String authToken,
     bool includeTarget = false,
     CockpitDecodedWorldDocument? declaredWorldOverride,
+    bool waitDevice = false,
+    bool isolated = false,
   }) =>
       runWorkerTransactionalPortLaunch<
         CockpitLaunchDevelopmentSessionResult,
@@ -1114,6 +1124,8 @@ final class CockpitWorkerLifecycleOperations {
                 world: declaredWorld?.world,
                 worldAssets: declaredWorld?.assets ?? const [],
               ),
+              waitDevice: waitDevice,
+              isolated: isolated,
             );
           },
         ),

@@ -113,6 +113,7 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
     } on Object {
       await cockpitCancelRecordingSubscription(stdoutSubscription);
       await cockpitCancelRecordingSubscription(stderrSubscription);
+      await cockpitCloseRecordingProcessStdin(process);
       process.kill(ProcessSignal.sigkill);
       rethrow;
     }
@@ -130,6 +131,7 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
     );
     await cockpitCancelRecordingSubscription(stdoutSubscription);
     await cockpitCancelRecordingSubscription(stderrSubscription);
+    await cockpitCloseRecordingProcessStdin(process);
 
     _process = process;
     _request = request;

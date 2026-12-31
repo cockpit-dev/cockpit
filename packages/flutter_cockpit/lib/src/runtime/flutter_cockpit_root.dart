@@ -128,6 +128,13 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
   bool _adoptedRemoteSession = false;
   Future<void> Function()? _legacyHooksDisposer;
   BuildContext? _rootContextProvider() => mounted ? context : null;
+  GlobalKey? _repaintBoundaryKeyProvider() {
+    if (!mounted) {
+      return null;
+    }
+    return _surfaceStateOrNull?.repaintBoundaryKey as GlobalKey?;
+  }
+
   CockpitRemoteSessionBridgeClient? _remoteSessionBridgeClient;
   CockpitRemoteSessionEndpointHandler? _remoteSessionEndpointHandler;
   Future<void>? _remoteSessionStartFuture;
@@ -164,6 +171,9 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
   void initState() {
     super.initState();
     FlutterCockpit.binding.setRootContextProvider(_rootContextProvider);
+    FlutterCockpit.binding.setRepaintBoundaryKeyProvider(
+      _repaintBoundaryKeyProvider,
+    );
     _syncLegacyExtensionHooks();
     _scheduleRouteInformationDiscovery(restart: true);
     _syncTapFeedbackController();
@@ -652,6 +662,9 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
     }
     _routeInformationUnbinders.clear();
     FlutterCockpit.binding.clearRootContextProvider(_rootContextProvider);
+    FlutterCockpit.binding.clearRepaintBoundaryKeyProvider(
+      _repaintBoundaryKeyProvider,
+    );
     final legacyDisposer = _legacyHooksDisposer;
     _legacyHooksDisposer = null;
     if (legacyDisposer != null) {

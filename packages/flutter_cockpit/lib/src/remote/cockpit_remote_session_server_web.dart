@@ -24,6 +24,8 @@ final class CockpitRemoteSessionServer {
     CockpitRemoteArtifactTempFileFactory? artifactTempFileFactory,
     void Function(String reason)? onCommandTimeout,
     Duration bodyReadTimeout = const Duration(seconds: 10),
+    int bindMaxAttempts = 20,
+    Duration bindRetryDelay = const Duration(milliseconds: 100),
   });
 
   bool get isRunning => false;

@@ -790,6 +790,165 @@ void main() {
       expect(directFile.existsSync(), isTrue);
     },
   );
+
+  test(
+    'sanitizer memoizes duplicate and concurrent producer artifact references',
+    () async {
+      final workspace = await Directory.systemTemp.createTemp(
+        'cockpit-worker-duplicate-artifact-',
+      );
+      addTearDown(() => workspace.delete(recursive: true));
+      final stateRoot = await Directory(
+        p.join(workspace.path, 'state'),
+      ).create();
+      final workspaceRoot = await workspace.resolveSymbolicLinks();
+      final stateRootPath = await stateRoot.resolveSymbolicLinks();
+      final producerTmp = await Directory(
+        p.join(stateRootPath, 'producer_artifacts', 'tmp'),
+      ).create(recursive: true);
+      final tempDir = await producerTmp.createTemp('interactive_artifact_');
+      final treeFile = await File(
+        p.join(tempDir.path, 'snap_widget_tree.json'),
+      ).writeAsString('{"nodes":[]}');
+      final registry = CockpitWorkerRuntimeRegistry(
+        workspaceId: 'workspaceA',
+        workspaceRoot: workspaceRoot,
+        stateRoot: stateRootPath,
+        stateStore: CockpitInMemoryWorkerRuntimeStateStore(),
+      );
+      final owner = await _seedRuntimeOwner(registry, workspaceRoot);
+
+      final result =
+          await CockpitWorkerResultSanitizer(
+            workspaceRoot: workspaceRoot,
+            registry: registry,
+            artifactRetainer: _retainer(stateRootPath),
+          ).sanitize(<String, Object?>{
+            'snapshot': <String, Object?>{
+              'diagnosticsArtifactRef': <String, Object?>{
+                'role': 'diagnostics',
+                'relativePath': 'diagnostics/snap_widget_tree.json',
+                'sourcePath': treeFile.path,
+              },
+            },
+            'artifactDownloads': <Object?>[
+              <String, Object?>{
+                'artifact': <String, Object?>{
+                  'role': 'diagnostics',
+                  'relativePath': 'diagnostics/snap_widget_tree.json',
+                },
+                'sourcePath': treeFile.path,
+              },
+              <String, Object?>{
+                'artifact': <String, Object?>{
+                  'role': 'diagnostics',
+                  'relativePath': 'diagnostics/snap_widget_tree.json',
+                },
+                'sourcePath': treeFile.path,
+              },
+            ],
+          }, sessionId: owner.$1);
+
+      final snapshot = result['snapshot']! as Map<String, Object?>;
+      final diag = snapshot['diagnosticsArtifactRef']! as Map<String, Object?>;
+      final diagRef = diag['artifactRef']! as Map<String, Object?>;
+      final downloads = result['artifactDownloads']! as List<Object?>;
+      final firstDownload = downloads[0]! as Map<String, Object?>;
+      final secondDownload = downloads[1]! as Map<String, Object?>;
+      final firstRef =
+          (firstDownload['artifact']! as Map<String, Object?>)['artifactRef']!
+              as Map<String, Object?>;
+      final secondRef =
+          (secondDownload['artifact']! as Map<String, Object?>)['artifactRef']!
+              as Map<String, Object?>;
+
+      expect(firstRef['artifactId'], diagRef['artifactId']);
+      expect(secondRef['artifactId'], diagRef['artifactId']);
+      final binding = await registry.requireArtifact(
+        diagRef['artifactId']! as String,
+      );
+      expect(await File(binding.retainedPath).readAsString(), '{"nodes":[]}');
+      expect(tempDir.existsSync(), isFalse);
+      expect(result.toString(), isNot(contains(treeFile.path)));
+    },
+  );
+
+  test(
+    'sanitizer preserves logical HTTP network URIs while redacting host paths',
+    () async {
+      final temporary = await Directory.systemTemp.createTemp(
+        'cockpit-worker-network-uri-sanitizer-',
+      );
+      addTearDown(() => temporary.delete(recursive: true));
+      final workspace = await Directory(
+        p.join(temporary.path, 'workspace'),
+      ).create();
+      final stateRoot = await Directory(
+        p.join(temporary.path, 'state'),
+      ).create();
+      await Directory(p.join(stateRoot.path, 'producer_artifacts')).create();
+      final registry = CockpitWorkerRuntimeRegistry(
+        workspaceId: 'workspaceA',
+        workspaceRoot: workspace.path,
+        stateRoot: stateRoot.path,
+        stateStore: CockpitInMemoryWorkerRuntimeStateStore(),
+      );
+
+      final sanitized =
+          await CockpitWorkerResultSanitizer(
+            workspaceRoot: workspace.path,
+            registry: registry,
+            artifactRetainer: _retainer(stateRoot.path),
+          ).sanitize(<String, Object?>{
+            'endpointSummaries': <Object?>[
+              <String, Object?>{
+                'method': 'GET',
+                'uriPattern': '/sync/health',
+                'latestUri': '/sync/health',
+                'workspaceLeak': p.join(workspace.path, 'lib', 'api.dart'),
+                'path': '/private/host/file.dart',
+              },
+            ],
+            'endpoints': <Object?>[
+              <String, Object?>{
+                'method': 'GET',
+                'uri': '/sync/health',
+                'status': 200,
+              },
+            ],
+            'entries': <Object?>[
+              <String, Object?>{'method': 'GET', 'uri': '/sync/orders/42'},
+            ],
+            'recentFailures': <Object?>[
+              <String, Object?>{'method': 'POST', 'uri': '/sync/retry'},
+            ],
+          });
+
+      final summaries = sanitized['endpointSummaries']! as List<Object?>;
+      final summary = summaries.single! as Map<String, Object?>;
+      expect(summary['uriPattern'], '/sync/health');
+      expect(summary['latestUri'], '/sync/health');
+      expect(
+        summary['workspaceLeak'],
+        p.join('<workspace-path>', 'lib', 'api.dart'),
+      );
+      expect(summary.containsKey('path'), isFalse);
+
+      final endpoints = sanitized['endpoints']! as List<Object?>;
+      expect(endpoints.single, const <String, Object?>{
+        'method': 'GET',
+        'uri': '/sync/health',
+        'status': 200,
+      });
+      final entries = sanitized['entries']! as List<Object?>;
+      expect(
+        (entries.single! as Map<String, Object?>)['uri'],
+        '/sync/orders/42',
+      );
+      final failures = sanitized['recentFailures']! as List<Object?>;
+      expect((failures.single! as Map<String, Object?>)['uri'], '/sync/retry');
+    },
+  );
 }
 
 Future<(String, String)> _seedRuntimeOwner(

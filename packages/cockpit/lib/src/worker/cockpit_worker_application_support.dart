@@ -303,12 +303,20 @@ final class CockpitWorkerResultSanitizer {
     'routeName',
     'fromRouteName',
     'toRouteName',
+    'uriPattern',
+    'latestUri',
   };
   static const Set<String> _logicalPathContainerKeys = <String>{
     'routes',
     'actionResult',
     'world',
     'caseDocument',
+  };
+  static const Set<String> _networkUriContainerKeys = <String>{
+    'endpointSummaries',
+    'endpoints',
+    'recentFailures',
+    'entries',
   };
   static const Set<String> _logicalTextKeys = <String>{
     'cockpitId',
@@ -344,6 +352,7 @@ final class CockpitWorkerResultSanitizer {
           probeIds: probeIds,
           artifactPaths: const <String, String>{},
           artifactContext: false,
+          retainedSources: <_RetainSourceKey, Future<String>>{},
         )
         as Map<String, Object?>,
   );
@@ -359,7 +368,9 @@ final class CockpitWorkerResultSanitizer {
     required Map<String, String> probeIds,
     required Map<String, String> artifactPaths,
     required bool artifactContext,
+    required Map<_RetainSourceKey, Future<String>> retainedSources,
     bool allowLogicalPath = false,
+    bool allowNetworkUri = false,
     bool isCaseDocument = false,
     String? artifactRoot,
     String? key,
@@ -390,7 +401,9 @@ final class CockpitWorkerResultSanitizer {
         probeIds: probeIds,
         artifactPaths: artifactPaths,
         artifactContext: artifactContext,
+        retainedSources: retainedSources,
         allowLogicalPath: allowLogicalPath,
+        allowNetworkUri: allowNetworkUri,
         isCaseDocument: isCaseDocument,
         artifactRoot: artifactRoot,
       ),
@@ -407,7 +420,9 @@ final class CockpitWorkerResultSanitizer {
             probeIds: probeIds,
             artifactPaths: artifactPaths,
             artifactContext: artifactContext,
+            retainedSources: retainedSources,
             allowLogicalPath: allowLogicalPath,
+            allowNetworkUri: allowNetworkUri,
             artifactRoot: artifactRoot,
             key: key,
           ),
@@ -417,6 +432,7 @@ final class CockpitWorkerResultSanitizer {
         value,
         key: key,
         allowLogicalPath: allowLogicalPath,
+        allowNetworkUri: allowNetworkUri,
       ),
       _ => value,
     };
@@ -433,7 +449,9 @@ final class CockpitWorkerResultSanitizer {
     required Map<String, String> probeIds,
     required Map<String, String> artifactPaths,
     required bool artifactContext,
+    required Map<_RetainSourceKey, Future<String>> retainedSources,
     required bool allowLogicalPath,
+    required bool allowNetworkUri,
     required bool isCaseDocument,
     required String? artifactRoot,
   }) async {
@@ -494,12 +512,28 @@ final class CockpitWorkerResultSanitizer {
       final kind = isBundleRoot
           ? 'caseAttemptBundle'
           : _artifactKind(json['role'], name);
-      final confinedPath = await artifactRetainer.retain(
-        ownerKind: owner.$1,
-        ownerId: owner.$2,
-        sourcePath: normalizedPath,
-        allowDirectory: isBundleRoot,
-        committedRoot: isBundleRoot ? committedBundleRoot : localArtifactRoot,
+      final committedRoot = isBundleRoot
+          ? committedBundleRoot
+          : localArtifactRoot;
+      // A single operation result can reference the same producer temp file
+      // twice (e.g. snapshot.diagnosticsArtifactRef and artifactDownloads[]).
+      // Memoize the retain future so the source is copied and cleaned up once.
+      final retainKey = (
+        owner.$1,
+        owner.$2,
+        normalizedPath,
+        isBundleRoot,
+        committedRoot,
+      );
+      final confinedPath = await retainedSources.putIfAbsent(
+        retainKey,
+        () => artifactRetainer.retain(
+          ownerKind: owner.$1,
+          ownerId: owner.$2,
+          sourcePath: normalizedPath,
+          allowDirectory: isBundleRoot,
+          committedRoot: committedRoot,
+        ),
       );
       artifactReference = (await registry.registerArtifact(
         ownerKind: owner.$1,
@@ -535,8 +569,11 @@ final class CockpitWorkerResultSanitizer {
         artifactPaths: localArtifactPaths,
         artifactContext:
             artifactContext || _artifactContainerKeys.contains(entry.key),
+        retainedSources: retainedSources,
         allowLogicalPath:
             allowLogicalPath || _logicalPathContainerKeys.contains(entry.key),
+        allowNetworkUri:
+            allowNetworkUri || _networkUriContainerKeys.contains(entry.key),
         isCaseDocument: entry.key == 'caseDocument',
         artifactRoot: localArtifactRoot,
       );
@@ -549,6 +586,7 @@ final class CockpitWorkerResultSanitizer {
     String value, {
     required String? key,
     required bool allowLogicalPath,
+    required bool allowNetworkUri,
   }) {
     final normalizedRoot = p.normalize(p.absolute(workspaceRoot));
     final redacted = value.replaceAll(normalizedRoot, '<workspace-path>');
@@ -556,6 +594,7 @@ final class CockpitWorkerResultSanitizer {
       return redacted;
     }
     if (_logicalPathKeys.contains(key)) return value;
+    if (allowNetworkUri && key == 'uri') return value;
     if (allowLogicalPath && (key == 'path' || key == 'routes')) return value;
     if (_logicalTextKeys.contains(key) && _looksLikeSlashCommand(value)) {
       return value;
@@ -570,6 +609,8 @@ final class CockpitWorkerResultSanitizer {
     ).hasMatch(value.trim());
   }
 }
+
+typedef _RetainSourceKey = (String, String, String, bool, String?);
 
 (String, String)? _artifactOwner({
   required String? runId,

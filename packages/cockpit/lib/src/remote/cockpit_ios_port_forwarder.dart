@@ -266,10 +266,10 @@ final class CockpitIosPortForwarder {
     await forward.stdoutSubscription?.cancel();
     await forward.stderrSubscription?.cancel();
     if (!forward.process.kill(ProcessSignal.sigterm)) return;
-    await Future.any<Object?>(<Future<Object?>>[
-      forward.process.exitCode,
-      Future<Object?>.delayed(const Duration(milliseconds: 500)),
-    ]);
+    await forward.process.exitCode.timeout(
+      const Duration(milliseconds: 500),
+      onTimeout: () => -1,
+    );
     if (forward.exitCode == null) {
       forward.process.kill(ProcessSignal.sigkill);
     }

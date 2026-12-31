@@ -146,6 +146,10 @@ extension CockpitPortReservationOperations on CockpitPortReservation {
           error.code == 'leaseAuthorityChanged') {
         rethrow;
       }
+      if (error.code == 'deviceBusy') {
+        await _quarantine(error.code, error.message);
+        rethrow;
+      }
       await _quarantine(
         'portHandoffFailed',
         'Controlled port handoff failed before owner verification.',

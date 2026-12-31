@@ -366,10 +366,10 @@ final class CockpitFlutterRunMachineClient {
       // Ignore shutdown races.
     }
     if (process.kill(ProcessSignal.sigterm)) {
-      await Future.any(<Future<Object?>>[
-        process.exitCode,
-        Future<Object?>.delayed(const Duration(milliseconds: 400)),
-      ]);
+      await process.exitCode.timeout(
+        const Duration(milliseconds: 400),
+        onTimeout: () => -1,
+      );
     }
     // A custom `flutterCommand` can wrap the real flutter tool behind another
     // CLI (fvm, mise, a shell script). Signaling only the direct child would
@@ -378,10 +378,10 @@ final class CockpitFlutterRunMachineClient {
     if (!process.kill(ProcessSignal.sigkill)) {
       return;
     }
-    await Future.any(<Future<Object?>>[
-      process.exitCode,
-      Future<Object?>.delayed(const Duration(milliseconds: 200)),
-    ]);
+    await process.exitCode.timeout(
+      const Duration(milliseconds: 200),
+      onTimeout: () => -1,
+    );
   }
 
   void _handleStdoutLine(String line) {
