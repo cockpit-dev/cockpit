@@ -92,8 +92,15 @@ void main() {
         ),
         isTrue,
       );
+      expect(describeAll.appState!['extensions'], isA<List<Object?>>());
       expect(describeAll.appState!['routes'], isA<List<Object?>>());
       expect(describeAll.appState!['worldTransports'], isA<List<Object?>>());
+      expect(describeAll.appState!['widgetAdapters'], isA<List<Object?>>());
+      expect(describeAll.appState!['idleContributors'], isA<List<Object?>>());
+      expect(
+        describeAll.appState!['commandInterceptors'],
+        isA<List<Object?>>(),
+      );
 
       final describeCart = await executor.execute(
         CockpitCommand(
@@ -658,6 +665,7 @@ void main() {
         ),
       );
       expect(setResult.success, isTrue);
+      expect(setResult.actionResult!['platformSynced'], isTrue);
       expect(mockClipboard, 'hello-world');
 
       final getResult = await executor.execute(
@@ -668,6 +676,7 @@ void main() {
       );
       expect(getResult.success, isTrue);
       expect(getResult.actionResult!['text'], 'hello-world');
+      expect(getResult.actionResult!['source'], 'platform');
 
       // Clearing clipboard must not fall back to stale cached text.
       await executor.execute(
@@ -684,6 +693,70 @@ void main() {
         ),
       );
       expect(getCleared.actionResult!['text'], '');
+      expect(getCleared.actionResult!['source'], 'platform');
+
+      // Platform returning null (cleared externally) must not be shadowed by stale cache.
+      await executor.execute(
+        CockpitCommand(
+          commandId: 'clip-stale',
+          commandType: CockpitCommandType.setClipboard,
+          parameters: const <String, Object?>{'text': 'stale-value'},
+        ),
+      );
+      mockClipboard = null;
+      final getAfterExternalClear = await executor.execute(
+        CockpitCommand(
+          commandId: 'clip-get-external-clear',
+          commandType: CockpitCommandType.getClipboard,
+        ),
+      );
+      expect(getAfterExternalClear.actionResult!['text'], '');
+      expect(getAfterExternalClear.actionResult!['source'], 'platform');
+
+      // When the platform channel stops backing writes (e.g., headless test
+      // no-op sink returning null), setClipboard detects the missing readback
+      // and getClipboard returns the in-app clipboard value instead of ''.
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async => null,
+      );
+      final headlessSet = await executor.execute(
+        CockpitCommand(
+          commandId: 'clip-set-headless',
+          commandType: CockpitCommandType.setClipboard,
+          parameters: const <String, Object?>{'text': 'hello-clipboard'},
+        ),
+      );
+      expect(headlessSet.success, isTrue);
+      expect(headlessSet.actionResult!['platformSynced'], isFalse);
+
+      final headlessGet = await executor.execute(
+        CockpitCommand(
+          commandId: 'clip-get-headless',
+          commandType: CockpitCommandType.getClipboard,
+        ),
+      );
+      expect(headlessGet.success, isTrue);
+      expect(headlessGet.actionResult!['text'], 'hello-clipboard');
+      expect(headlessGet.actionResult!['source'], 'inAppFallback');
+
+      await executor.execute(
+        CockpitCommand(
+          commandId: 'clip-clear-headless',
+          commandType: CockpitCommandType.setClipboard,
+          parameters: const <String, Object?>{'text': ''},
+        ),
+      );
+      final headlessCleared = await executor.execute(
+        CockpitCommand(
+          commandId: 'clip-get-cleared-headless',
+          commandType: CockpitCommandType.getClipboard,
+        ),
+      );
+      expect(headlessCleared.actionResult!['text'], '');
+      expect(headlessCleared.actionResult!['source'], 'inAppFallback');
+      expect(headlessCleared.actionResult!['text'], '');
+      expect(headlessCleared.actionResult!['source'], 'inAppFallback');
     },
   );
 
@@ -788,6 +861,39 @@ void main() {
       );
       expect(errorWidgetFail.success, isFalse);
       expect(errorWidgetFail.error?.details['mountedErrorWidgetCount'], 1);
+    },
+  );
+
+  testWidgets(
+    'openDeepLink returns deepLinkFailed cleanly on error envelope reply',
+    (tester) async {
+      FlutterCockpit.initialize(
+        const FlutterCockpitConfiguration(initialRouteName: '/'),
+      );
+      final rootKey = GlobalKey<FlutterCockpitRootState>();
+      await tester.pumpWidget(
+        FlutterCockpitRoot(
+          key: rootKey,
+          child: const MaterialApp(home: Scaffold(body: Text('DL'))),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      SystemChannels.navigation.setMethodCallHandler((call) async {
+        throw PlatformException(code: 'bad_route', message: 'rejected');
+      });
+      addTearDown(() => SystemChannels.navigation.setMethodCallHandler(null));
+
+      final executor = rootKey.currentState!.createCommandExecutor();
+      final result = await executor.execute(
+        CockpitCommand(
+          commandId: 'deep-link-error-envelope',
+          commandType: CockpitCommandType.openDeepLink,
+          parameters: const <String, Object?>{'url': 'myapp://broken'},
+        ),
+      );
+      expect(result.success, isFalse);
+      expect(result.error?.code, 'deepLinkFailed');
     },
   );
 }

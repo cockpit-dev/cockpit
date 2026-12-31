@@ -219,6 +219,60 @@ maxJankRatio: 0.05
       );
     },
   );
+
+  test(
+    'perf compare exits 1 when canonical startup.firstMs exceeds budget',
+    () async {
+      await writeJson(
+        'base.json',
+        _sampleReport('macos', p90Us: 6000, p99Us: 8000, jank: 0)
+          ..['startup'] = const <String, Object?>{
+            'appMs': 10,
+            'firstMs': 180,
+            'readyMs': 240,
+          },
+      );
+      await writeJson(
+        'cur.json',
+        _sampleReport('macos', p90Us: 6000, p99Us: 8000, jank: 0)
+          ..['startup'] = const <String, Object?>{
+            'appMs': 12,
+            'firstMs': 420,
+            'readyMs': 510,
+          },
+      );
+      await File(p.join(tempDir.path, 'budget.yaml')).writeAsString('''
+maxColdStartFirstFrameMs: 400
+maxColdStartRegressionRatio: 0.2
+''');
+
+      final exitCode = await runner().run(<String>[
+        'perf',
+        'compare',
+        '--baseline',
+        'base.json',
+        '--current',
+        'cur.json',
+        '--budget',
+        'budget.yaml',
+        '--format',
+        'json',
+      ]);
+
+      expect(exitCode, 1);
+      final decoded = jsonDecode(stdout.toString()) as Map<String, Object?>;
+      expect(decoded['passed'], isFalse);
+      final violations = (decoded['violations']! as List<Object?>)
+          .cast<Map<String, Object?>>();
+      expect(
+        violations.map((v) => '${v['metric']}:${v['rule']}'),
+        containsAll(const <String>[
+          'coldStartFirstFrameMs:absolute',
+          'coldStartFirstFrameMs:regression',
+        ]),
+      );
+    },
+  );
 }
 
 Map<String, Object?> _sampleReport(

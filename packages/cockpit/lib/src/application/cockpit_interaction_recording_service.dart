@@ -36,6 +36,7 @@ final class CockpitWorldCaptureConfig {
     this.excludedHosts = const <String>{},
     this.excludedPorts = const <int>{},
     this.includeBinary = false,
+    this.includeAssets = false,
     this.maxInlineBodyBytes = cockpitWorldInlineBodyMaximumBytes,
     this.unmatchedPolicy = CockpitWorldUnmatchedPolicy.passthrough,
   });
@@ -43,6 +44,7 @@ final class CockpitWorldCaptureConfig {
   final Set<String> excludedHosts;
   final Set<int> excludedPorts;
   final bool includeBinary;
+  final bool includeAssets;
   final int maxInlineBodyBytes;
   final CockpitWorldUnmatchedPolicy unmatchedPolicy;
 
@@ -54,6 +56,7 @@ final class CockpitWorldCaptureConfig {
       'excludedHosts',
       'excludedPorts',
       'includeBinary',
+      'includeAssets',
       'maxInlineBodyBytes',
       'unmatchedPolicy',
     };
@@ -85,6 +88,12 @@ final class CockpitWorldCaptureConfig {
         'worldCaptureConfig.includeBinary must be a boolean.',
       );
     }
+    final rawIncludeAssets = value['includeAssets'];
+    if (rawIncludeAssets != null && rawIncludeAssets is! bool) {
+      throw const FormatException(
+        'worldCaptureConfig.includeAssets must be a boolean.',
+      );
+    }
     final rawMaxBytes = value['maxInlineBodyBytes'];
     if (rawMaxBytes != null && (rawMaxBytes is! int || rawMaxBytes < 0)) {
       throw const FormatException(
@@ -105,6 +114,7 @@ final class CockpitWorldCaptureConfig {
       excludedHosts: excludedHosts,
       excludedPorts: excludedPorts,
       includeBinary: rawIncludeBinary as bool? ?? false,
+      includeAssets: rawIncludeAssets as bool? ?? false,
       maxInlineBodyBytes:
           (rawMaxBytes as int? ?? cockpitWorldInlineBodyMaximumBytes).clamp(
             0,
@@ -120,6 +130,7 @@ final class CockpitWorldCaptureConfig {
     if (excludedPorts.isNotEmpty)
       'excludedPorts': excludedPorts.toList(growable: false),
     if (includeBinary) 'includeBinary': true,
+    if (includeAssets) 'includeAssets': true,
     if (maxInlineBodyBytes != cockpitWorldInlineBodyMaximumBytes)
       'maxInlineBodyBytes': maxInlineBodyBytes,
     if (unmatchedPolicy != CockpitWorldUnmatchedPolicy.passthrough)
@@ -135,12 +146,14 @@ final class CockpitRecordedExportResult {
     this.worldCapture,
     this.worldPath,
     this.generatedAssertionCount = 0,
+    this.bodyFetchErrors = const <Map<String, Object?>>[],
   });
 
   final CockpitRecordedFlowBundle bundle;
   final CockpitCapturedWorldResult? worldCapture;
   final String? worldPath;
   final int generatedAssertionCount;
+  final List<Map<String, Object?>> bodyFetchErrors;
 
   CockpitWorld? get world => worldCapture?.world;
   String? get worldYaml => worldCapture?.yaml;
@@ -151,8 +164,18 @@ final class CockpitRecordedExportResult {
         'document': format == 'yaml' ? bundle.caseYaml : bundle.toJson(),
         if (worldPath != null) 'worldPath': worldPath,
         if (worldYaml != null) 'worldYaml': worldYaml,
+        if (worldCapture != null && worldCapture!.assets.isNotEmpty)
+          'worldAssets': <Object?>[
+            for (final asset in worldCapture!.assets)
+              <String, Object?>{
+                'relativePath': asset.relativePath,
+                'contentType': asset.contentType,
+                'sizeBytes': asset.bytes.length,
+              },
+          ],
         if (generatedAssertionCount > 0)
           'generatedAssertions': generatedAssertionCount,
+        if (bodyFetchErrors.isNotEmpty) 'bodyFetchErrors': bodyFetchErrors,
       };
 }
 
@@ -224,17 +247,34 @@ final class CockpitInteractionRecordingService {
     _captureWorldEnabled = captureWorld;
     _worldCaptureConfig =
         worldCaptureConfig ?? const CockpitWorldCaptureConfig();
-    _baselineRequestIds = captureWorld
-        ? await _snapshotExistingRequestIds()
-        : const <String>{};
     final client = _client;
     final Map<String, Object?> payload;
     if (client != null) {
+      _baselineRequestIds = captureWorld
+          ? await _snapshotExistingRequestIds()
+          : const <String>{};
       payload = (await client.startInteractionRecording(name: name)).toJson();
     } else {
+      _baselineRequestIds = captureWorld
+          ? await _snapshotExistingRequestIds()
+          : const <String>{};
       payload = await _invoke('recorder.start', <String, Object?>{
         'name': ?name,
+        if (captureWorld) 'captureWorld': true,
+        if (worldCaptureConfig != null &&
+            worldCaptureConfig.toJson().isNotEmpty)
+          'worldCaptureConfig': worldCaptureConfig.toJson(),
       });
+      final persistedIds = _readStringSet(payload['baselineRequestIds']);
+      if (persistedIds.isNotEmpty) {
+        _baselineRequestIds = <String>{..._baselineRequestIds, ...persistedIds};
+      }
+      final persistedConfig = payload['worldCaptureConfig'];
+      if (persistedConfig != null) {
+        _worldCaptureConfig = CockpitWorldCaptureConfig.fromJson(
+          persistedConfig,
+        );
+      }
     }
     if (!captureWorld) return payload;
     return <String, Object?>{...payload, 'captureWorld': true};
@@ -293,14 +333,16 @@ final class CockpitInteractionRecordingService {
     return _invoke('recorder.steps', <String, Object?>{'after': after});
   }
 
-  Future<CockpitRecordedFlowBundle> export() async {
+  Future<CockpitRecordedFlowBundle> export() async => (await _exportRaw()).$1;
+
+  Future<(CockpitRecordedFlowBundle, Map<String, Object?>)> _exportRaw() async {
     final client = _client;
     if (client != null) {
-      return client.exportInteractionRecording();
+      final bundle = await client.exportInteractionRecording();
+      return (bundle, const <String, Object?>{});
     }
-    return CockpitRecordedFlowBundle.fromJson(
-      await _invoke('recorder.export', const <String, Object?>{}),
-    );
+    final payload = await _invoke('recorder.export', const <String, Object?>{});
+    return (CockpitRecordedFlowBundle.fromJson(payload), payload);
   }
 
   /// Exports a Recorder 2.0 flow bundle with optional redacted world capture
@@ -313,8 +355,22 @@ final class CockpitInteractionRecordingService {
     List<CockpitCapturedHttpExchange>? httpExchanges,
     Map<String, List<String>>? visibleTextsAfterStep,
   }) async {
-    final bundle = await export();
-    final shouldCaptureWorld = captureWorld ?? _captureWorldEnabled;
+    final (bundle, rawPayload) = await _exportRaw();
+    final persistedCaptureWorld = rawPayload['captureWorld'] is bool
+        ? rawPayload['captureWorld']! as bool
+        : null;
+    final persistedConfig = rawPayload['worldCaptureConfig'] == null
+        ? null
+        : CockpitWorldCaptureConfig.fromJson(rawPayload['worldCaptureConfig']);
+    final persistedBaselineIds = _readStringSet(
+      rawPayload['baselineRequestIds'],
+    );
+    final effectiveBaselineIds = <String>{
+      ..._baselineRequestIds,
+      ...persistedBaselineIds,
+    };
+    final shouldCaptureWorld =
+        captureWorld ?? persistedCaptureWorld ?? _captureWorldEnabled;
     if (!shouldCaptureWorld && !generateAssertions) {
       return CockpitRecordedExportResult(bundle: bundle);
     }
@@ -333,22 +389,34 @@ final class CockpitInteractionRecordingService {
 
     CockpitCapturedWorldResult? worldCapture;
     String? effectiveWorldPath;
+    final bodyFetchErrors = <Map<String, Object?>>[];
     if (shouldCaptureWorld) {
-      final config = worldCaptureConfig ?? _worldCaptureConfig;
+      final baseConfig =
+          worldCaptureConfig ?? persistedConfig ?? _worldCaptureConfig;
+      final excludedPorts = <int>{
+        ...baseConfig.excludedPorts,
+        ...?persistedConfig?.excludedPorts,
+        if (_client != null && _client.baseUri.hasPort) _client.baseUri.port,
+      };
       final exchanges =
           httpExchanges ??
-          await _collectCapturedExchanges(excludeBaseline: true);
+          await _collectCapturedExchanges(
+            excludeBaseline: true,
+            baselineRequestIds: effectiveBaselineIds,
+            bodyFetchErrors: bodyFetchErrors,
+          );
       effectiveWorldPath = _normalizeWorldPath(
         worldPath ?? '${testCase.id}.world.yaml',
       );
       worldCapture = cockpitBuildCapturedWorld(
         worldName: testCase.id,
         exchanges: exchanges,
-        excludedHosts: config.excludedHosts,
-        excludedPorts: config.excludedPorts,
-        includeBinary: config.includeBinary,
-        maxInlineBodyBytes: config.maxInlineBodyBytes,
-        unmatchedPolicy: config.unmatchedPolicy,
+        excludedHosts: baseConfig.excludedHosts,
+        excludedPorts: excludedPorts,
+        includeBinary: baseConfig.includeBinary,
+        includeAssets: baseConfig.includeAssets,
+        maxInlineBodyBytes: baseConfig.maxInlineBodyBytes,
+        unmatchedPolicy: baseConfig.unmatchedPolicy,
       );
       testCase = _prependWorldStep(testCase, effectiveWorldPath);
     }
@@ -365,6 +433,7 @@ final class CockpitInteractionRecordingService {
       worldCapture: worldCapture,
       worldPath: effectiveWorldPath,
       generatedAssertionCount: generatedAssertionCount,
+      bodyFetchErrors: List<Map<String, Object?>>.unmodifiable(bodyFetchErrors),
     );
   }
 
@@ -419,16 +488,18 @@ final class CockpitInteractionRecordingService {
 
   Future<List<CockpitCapturedHttpExchange>> _collectCapturedExchanges({
     required bool excludeBaseline,
+    required Set<String> baselineRequestIds,
+    required List<Map<String, Object?>> bodyFetchErrors,
   }) async {
     final provider = _httpExchangeProvider;
     if (provider != null) {
       final exchanges = await provider();
-      if (!excludeBaseline || _baselineRequestIds.isEmpty) return exchanges;
+      if (!excludeBaseline || baselineRequestIds.isEmpty) return exchanges;
       return exchanges
           .where(
             (item) =>
                 item.requestId == null ||
-                !_baselineRequestIds.contains(item.requestId),
+                !baselineRequestIds.contains(item.requestId),
           )
           .toList(growable: false);
     }
@@ -445,22 +516,26 @@ final class CockpitInteractionRecordingService {
           snapshot.network?.entries ?? const <CockpitNetworkEntry>[];
       final exchanges = <CockpitCapturedHttpExchange>[];
       for (final entry in entries) {
-        if (excludeBaseline && _baselineRequestIds.contains(entry.requestId)) {
+        if (excludeBaseline && baselineRequestIds.contains(entry.requestId)) {
           continue;
         }
         if (entry.protocol != CockpitNetworkProtocol.http) continue;
         final uri = Uri.tryParse(entry.uri);
         if (uri == null) continue;
         var responseBody = entry.responseBodyPreview;
+        List<int>? responseBodyBytes;
         var truncated = entry.responseBodyTruncated;
         var isBinary = false;
         if (_needsFullBody(entry, uri)) {
           final captured = await _fetchDirectCapturedBody(
             client.baseUri,
             entry.requestId,
+            entryUri: uri,
+            bodyFetchErrors: bodyFetchErrors,
           );
           if (captured != null) {
             responseBody = captured.text;
+            responseBodyBytes = captured.bytes;
             isBinary = captured.isBinary;
             truncated = false;
           }
@@ -473,6 +548,7 @@ final class CockpitInteractionRecordingService {
             statusCode: entry.statusCode,
             responseHeaders: entry.responseHeaders,
             responseBody: responseBody,
+            responseBodyBytes: responseBodyBytes,
             responseBodyTruncated: truncated,
             isBinary: isBinary,
             worldAnswered: entry.world != null,
@@ -496,19 +572,25 @@ final class CockpitInteractionRecordingService {
       final entry = CockpitNetworkEntry.fromJson(
         Map<String, Object?>.from(raw),
       );
-      if (excludeBaseline && _baselineRequestIds.contains(entry.requestId)) {
+      if (excludeBaseline && baselineRequestIds.contains(entry.requestId)) {
         continue;
       }
       if (entry.protocol != CockpitNetworkProtocol.http) continue;
       final uri = Uri.tryParse(entry.uri);
       if (uri == null) continue;
       var responseBody = entry.responseBodyPreview;
+      List<int>? responseBodyBytes;
       var truncated = entry.responseBodyTruncated;
       var isBinary = false;
       if (_artifactReader != null && _needsFullBody(entry, uri)) {
-        final fetched = await _fetchSupervisedBody(entry.requestId);
+        final fetched = await _fetchSupervisedBody(
+          entry.requestId,
+          entryUri: uri,
+          bodyFetchErrors: bodyFetchErrors,
+        );
         if (fetched != null) {
           responseBody = fetched.text;
+          responseBodyBytes = fetched.bytes;
           isBinary = fetched.isBinary;
           truncated = false;
         }
@@ -521,6 +603,7 @@ final class CockpitInteractionRecordingService {
           statusCode: entry.statusCode,
           responseHeaders: entry.responseHeaders,
           responseBody: responseBody,
+          responseBodyBytes: responseBodyBytes,
           responseBodyTruncated: truncated,
           isBinary: isBinary,
           worldAnswered: entry.world != null,
@@ -530,46 +613,66 @@ final class CockpitInteractionRecordingService {
     return exchanges;
   }
 
-  Future<({String? text, bool isBinary})?> _fetchSupervisedBody(
-    String requestId,
-  ) async {
-    final output = await _invoke('network.body', <String, Object?>{
-      'requestId': requestId,
-      'body': 'response',
-    });
-    final responsePart = output['response'];
-    final responseMap = responsePart is Map<Object?, Object?>
-        ? responsePart
-        : null;
-    final artifactValue = responseMap?['artifact'];
-    final artifactMap = artifactValue is Map<Object?, Object?>
-        ? artifactValue
-        : null;
-    final refValue = artifactMap?['artifactRef'];
-    final ref = refValue is Map<Object?, Object?> ? refValue : null;
-    final artifactId = ref?['artifactId'];
-    final name = ref?['name'];
-    final mediaType = ref?['mediaType'];
-    if (artifactId is! String || name is! String || mediaType is! String) {
-      return null;
-    }
-    final bytes = await _artifactReader!(
-      artifactId: artifactId,
-      name: name,
-      mediaType: mediaType,
-    );
+  Future<({String? text, List<int>? bytes, bool isBinary})?>
+  _fetchSupervisedBody(
+    String requestId, {
+    required Uri entryUri,
+    required List<Map<String, Object?>> bodyFetchErrors,
+  }) async {
     try {
-      final decoded = utf8.decode(bytes, allowMalformed: false);
-      return (text: decoded, isBinary: decoded.contains('\u0000'));
-    } on FormatException {
-      return (text: null, isBinary: true);
+      final output = await _invoke('network.body', <String, Object?>{
+        'requestId': requestId,
+        'body': 'response',
+      });
+      final responsePart = output['response'];
+      final responseMap = responsePart is Map<Object?, Object?>
+          ? responsePart
+          : null;
+      final artifactValue = responseMap?['artifact'];
+      final artifactMap = artifactValue is Map<Object?, Object?>
+          ? artifactValue
+          : null;
+      final refValue = artifactMap?['artifactRef'];
+      final ref = refValue is Map<Object?, Object?> ? refValue : null;
+      final artifactId = ref?['artifactId'];
+      final name = ref?['name'];
+      final mediaType = ref?['mediaType'];
+      if (artifactId is! String || name is! String || mediaType is! String) {
+        return null;
+      }
+      final bytes = await _artifactReader!(
+        artifactId: artifactId,
+        name: name,
+        mediaType: mediaType,
+      );
+      try {
+        final decoded = utf8.decode(bytes, allowMalformed: false);
+        final isBinary = decoded.contains('\u0000');
+        return (
+          text: decoded,
+          bytes: isBinary ? bytes : null,
+          isBinary: isBinary,
+        );
+      } on FormatException {
+        return (text: null, bytes: bytes, isBinary: true);
+      }
+    } on Object catch (error) {
+      bodyFetchErrors.add(<String, Object?>{
+        'requestId': requestId,
+        'uri': entryUri.toString(),
+        'error': '$error',
+      });
+      return null;
     }
   }
 
-  Future<({String? text, bool isBinary})?> _fetchDirectCapturedBody(
+  Future<({String? text, List<int>? bytes, bool isBinary})?>
+  _fetchDirectCapturedBody(
     Uri baseUri,
-    String requestId,
-  ) async {
+    String requestId, {
+    required Uri entryUri,
+    required List<Map<String, Object?>> bodyFetchErrors,
+  }) async {
     final client = HttpClient();
     try {
       final uri = baseUri.resolveUri(
@@ -585,17 +688,36 @@ final class CockpitInteractionRecordingService {
       final response = await request.close();
       if (response.statusCode != HttpStatus.ok) {
         await response.drain<void>();
+        bodyFetchErrors.add(<String, Object?>{
+          'requestId': requestId,
+          'uri': entryUri.toString(),
+          'statusCode': response.statusCode,
+          'error':
+              'HTTP ${response.statusCode} fetching captured response body.',
+        });
         return null;
       }
       final decoded = jsonDecode(await utf8.decoder.bind(response).join());
-      if (decoded is! Map<Object?, Object?>) return null;
+      if (decoded is! Map<Object?, Object?>) {
+        bodyFetchErrors.add(<String, Object?>{
+          'requestId': requestId,
+          'uri': entryUri.toString(),
+          'error': 'Captured body response was not a JSON object.',
+        });
+        return null;
+      }
       final body = decoded['body'];
       if (body is String) {
         final isBinary = decoded['isBinary'] == true || body.contains('\u0000');
-        return (text: body, isBinary: isBinary);
+        return (text: body, bytes: null, isBinary: isBinary);
       }
       return null;
-    } on Object {
+    } on Object catch (error) {
+      bodyFetchErrors.add(<String, Object?>{
+        'requestId': requestId,
+        'uri': entryUri.toString(),
+        'error': '$error',
+      });
       return null;
     } finally {
       client.close(force: true);
@@ -625,6 +747,14 @@ final class CockpitInteractionRecordingService {
     }
     return result.output ?? const <String, Object?>{};
   }
+}
+
+Set<String> _readStringSet(Object? raw) {
+  if (raw is! List<Object?>) return const <String>{};
+  return <String>{
+    for (final item in raw)
+      if (item is String && item.isNotEmpty) item,
+  };
 }
 
 bool _needsFullBody(CockpitNetworkEntry entry, Uri uri) {
@@ -748,7 +878,6 @@ CockpitTestCase _prependWorldStep(
     return id;
   }
 
-  final appended = <CockpitTestStepTemplate>[];
   final seenRoutes = <String>{...existingRoutes};
   final seenTexts = <String>{...existingVisibleTexts};
   final enteredValues = <String>{
@@ -759,13 +888,62 @@ CockpitTestCase _prependWorldStep(
         step.resolvedValue!,
   };
   final previousObserved = <String>{};
+  final emitted = <CockpitTestStepTemplate>[];
+  var cursor = 0;
+  var insertedCount = 0;
+
+  bool isMatchingAction(
+    CockpitInteractionStep recorded,
+    CockpitTestStepTemplate candidate,
+  ) {
+    final op = candidate.operation;
+    if (op is! CockpitTestActionOperationTemplate) return false;
+    final kind = op.action.kind;
+    return switch (recorded.kind) {
+      CockpitInteractionStepKind.tap => kind == CockpitTestActionKind.tap,
+      CockpitInteractionStepKind.longPress =>
+        kind == CockpitTestActionKind.longPress,
+      CockpitInteractionStepKind.text =>
+        kind == CockpitTestActionKind.enterText,
+      CockpitInteractionStepKind.scroll =>
+        kind == CockpitTestActionKind.scrollUntilVisible,
+      CockpitInteractionStepKind.back => kind == CockpitTestActionKind.back,
+      CockpitInteractionStepKind.routeChange =>
+        kind == CockpitTestActionKind.waitFor &&
+            op.action.condition?.kind == CockpitTestConditionKind.route &&
+            op.action.condition?.route?.value == recorded.routeName,
+      CockpitInteractionStepKind.marker ||
+      CockpitInteractionStepKind.note => false,
+    };
+  }
+
+  void advanceToTrigger(CockpitInteractionStep step) {
+    if (step.kind == CockpitInteractionStepKind.marker ||
+        step.kind == CockpitInteractionStepKind.note) {
+      return;
+    }
+    for (var i = cursor; i < testCase.steps.length; i += 1) {
+      if (isMatchingAction(step, testCase.steps[i])) {
+        while (cursor <= i) {
+          emitted.add(testCase.steps[cursor]);
+          cursor += 1;
+        }
+        return;
+      }
+    }
+  }
 
   for (final step in steps) {
+    if (step.segments.contains('setup')) {
+      continue;
+    }
+    advanceToTrigger(step);
+    final insertions = <CockpitTestStepTemplate>[];
     if (step.kind == CockpitInteractionStepKind.routeChange &&
         step.routeName != null &&
         step.routeName!.isNotEmpty &&
         seenRoutes.add(step.routeName!)) {
-      appended.add(
+      insertions.add(
         CockpitTestStepTemplate(
           stepId: nextAssertionId(),
           operation: CockpitTestActionOperationTemplate(
@@ -795,28 +973,36 @@ CockpitTestCase _prependWorldStep(
           continue;
         }
         if (seenTexts.add(text)) {
-          appended.add(_assertVisibleStep(nextAssertionId(), text));
+          insertions.add(_assertVisibleStep(nextAssertionId(), text));
         }
       }
       previousObserved
         ..clear()
         ..addAll(observed.map((value) => value.trim()));
-      continue;
+    } else {
+      final candidateTexts = _visibleStatusTextsFromStep(
+        step,
+        enteredValues: enteredValues,
+      );
+      for (final text in candidateTexts) {
+        if (seenTexts.add(text)) {
+          insertions.add(_assertVisibleStep(nextAssertionId(), text));
+        }
+      }
     }
 
-    final candidateTexts = _visibleStatusTextsFromStep(
-      step,
-      enteredValues: enteredValues,
-    );
-    for (final text in candidateTexts) {
-      if (seenTexts.add(text)) {
-        appended.add(_assertVisibleStep(nextAssertionId(), text));
-      }
+    if (insertions.isNotEmpty) {
+      emitted.addAll(insertions);
+      insertedCount += insertions.length;
     }
   }
 
-  if (appended.isEmpty) {
+  if (insertedCount == 0) {
     return (testCase: testCase, insertedCount: 0);
+  }
+  while (cursor < testCase.steps.length) {
+    emitted.add(testCase.steps[cursor]);
+    cursor += 1;
   }
   return (
     testCase: CockpitTestCase(
@@ -831,11 +1017,11 @@ CockpitTestCase _prependWorldStep(
       variables: testCase.variables,
       fragments: testCase.fragments,
       setup: testCase.setup,
-      steps: <CockpitTestStepTemplate>[...testCase.steps, ...appended],
+      steps: emitted,
       finallySteps: testCase.finallySteps,
       extensions: testCase.extensions,
     ),
-    insertedCount: appended.length,
+    insertedCount: insertedCount,
   );
 }
 
@@ -843,7 +1029,6 @@ List<String> _visibleStatusTextsFromStep(
   CockpitInteractionStep step, {
   required Set<String> enteredValues,
 }) {
-  final results = <String>[];
   final annotation = step.annotation?.trim();
   if ((step.kind == CockpitInteractionStepKind.marker ||
           step.kind == CockpitInteractionStepKind.note) &&
@@ -853,25 +1038,10 @@ List<String> _visibleStatusTextsFromStep(
     if (text.isNotEmpty &&
         text != CockpitNetworkRedactor.masked &&
         !enteredValues.contains(text)) {
-      results.add(text);
-    }
-    return results;
-  }
-  if (step.settledAfterMs == null) return results;
-  for (final candidate in step.locatorCandidates) {
-    if (candidate.kind != 'text') continue;
-    final locator = CockpitSelector.parse(candidate.selector);
-    for (final signal in locator.signals) {
-      if (signal.kind != CockpitLocatorKind.text) continue;
-      final value = signal.value.trim();
-      if (value.isNotEmpty &&
-          value != CockpitNetworkRedactor.masked &&
-          !enteredValues.contains(value)) {
-        results.add(value);
-      }
+      return <String>[text];
     }
   }
-  return results;
+  return const <String>[];
 }
 
 CockpitTestStepTemplate _assertVisibleStep(String stepId, String text) =>

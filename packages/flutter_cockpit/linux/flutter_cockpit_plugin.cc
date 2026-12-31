@@ -657,7 +657,14 @@ class CockpitLinuxRecorder {
         width_, "height", G_TYPE_INT, height_, "framerate",
         GST_TYPE_FRACTION, kRecordingFrameRate, 1, nullptr);
     g_object_set(source, "caps", caps, "format", GST_FORMAT_TIME, "is-live",
-                 TRUE, "block", TRUE, nullptr);
+                 TRUE, "block", FALSE, nullptr);
+    GObjectClass* source_class = G_OBJECT_GET_CLASS(source);
+    if (g_object_class_find_property(source_class, "max-buffers") != nullptr) {
+      g_object_set(source, "max-buffers", static_cast<guint64>(8), nullptr);
+    }
+    if (g_object_class_find_property(source_class, "leaky-type") != nullptr) {
+      g_object_set(source, "leaky-type", static_cast<gint>(2), nullptr);
+    }
     gst_caps_unref(caps);
 
     if (HasGObjectProperty(muxer, "faststart")) {

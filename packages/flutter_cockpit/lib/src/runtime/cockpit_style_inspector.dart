@@ -23,6 +23,7 @@ final class CockpitStyleInspector {
     Size? viewportSize,
     double devicePixelRatio = 1.0,
     Rect? filterRect,
+    Matrix4? initialTransform,
   }) {
     final limit = maxNodes.clamp(minMaxNodes, maxAllowedNodes);
     final rootBox = root.findRenderObject();
@@ -98,7 +99,8 @@ final class CockpitStyleInspector {
 
       final bounds = _computeBounds(ro, currentTransform);
       if (bounds == null || bounds.isEmpty) return;
-      if (!clipRect.isEmpty && !clipRect.overlaps(bounds)) return;
+      final isOutsideClip = !clipRect.isEmpty && !clipRect.overlaps(bounds);
+      if (isOutsideClip && _clipsChildrenToBounds(ro)) return;
 
       var extracted = _extractFacts(
         ro,
@@ -117,7 +119,8 @@ final class CockpitStyleInspector {
           localMeta.testId != null ||
           localMeta.key != null ||
           localMeta.role != null;
-      final shouldEmit = extracted.hasStyleFacts || hasIdentity;
+      final shouldEmit =
+          !isOutsideClip && (extracted.hasStyleFacts || hasIdentity);
 
       if (!shouldEmit) {
         element.visitChildElements((child) {
@@ -177,7 +180,7 @@ final class CockpitStyleInspector {
     visit(
       root,
       parentRenderObject: null,
-      parentTransform: Matrix4.identity(),
+      parentTransform: initialTransform?.clone() ?? Matrix4.identity(),
       inheritedOpacity: 1,
       inheritedObscured: false,
       pendingMeta: const _PendingMeta(),
@@ -482,6 +485,23 @@ Rect? _computeBounds(RenderObject ro, Matrix4 transform) {
     return null;
   }
   return rect;
+}
+
+bool _clipsChildrenToBounds(RenderObject ro) {
+  if (ro is RenderClipRect) {
+    return ro.clipper == null && ro.clipBehavior != Clip.none;
+  }
+  if (ro is RenderClipRRect) {
+    return ro.clipper == null && ro.clipBehavior != Clip.none;
+  }
+  if (ro is RenderClipOval) {
+    return ro.clipper == null && ro.clipBehavior != Clip.none;
+  }
+  if (ro is RenderPhysicalModel) return ro.clipBehavior != Clip.none;
+  if (ro is RenderPhysicalShape) return ro.clipBehavior != Clip.none;
+  if (ro is RenderStack) return ro.clipBehavior != Clip.none;
+  if (ro is RenderViewportBase) return ro.clipBehavior != Clip.none;
+  return false;
 }
 
 double? _readOpacity(RenderObject ro) {

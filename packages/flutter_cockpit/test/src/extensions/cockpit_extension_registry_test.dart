@@ -512,6 +512,133 @@ void main() {
       expect(routes.length, 3);
     },
   );
+
+  test('rejects reserved built-in world transport IDs atomically', () {
+    for (final reserved in const <String>[
+      'http',
+      'ws',
+      'channel',
+      'environment',
+      'fixtures',
+    ]) {
+      final registry = CockpitExtensionRegistry();
+      expect(
+        () => registry.register(
+          _FakeExtension(
+            id: 'app.bad-$reserved',
+            worldTransports: <CockpitWorldTransport>[
+              _NoopWorldTransport(reserved),
+            ],
+          ),
+        ),
+        throwsA(isA<StateError>()),
+      );
+      expect(registry.extensions, isEmpty);
+      expect(registry.worldTransports, isEmpty);
+    }
+  });
+
+  test(
+    'validates parameterized route schemas and prefers exact matches',
+    () async {
+      final registry = CockpitExtensionRegistry();
+      registry.register(
+        _FakeExtension(
+          id: 'app.param-nav',
+          navigationAdapter: _DescriptorNavAdapter(<CockpitRouteDescriptor>[
+            CockpitRouteDescriptor(
+              path: '/tasks/:id',
+              inputSchema: const <String, Object?>{
+                'type': 'object',
+                'required': <String>['tab'],
+                'properties': <String, Object?>{
+                  'tab': <String, Object?>{'type': 'string'},
+                },
+              },
+            ),
+            CockpitRouteDescriptor(
+              path: '/tasks/special',
+              inputSchema: const <String, Object?>{
+                'type': 'object',
+                'required': <String>['specialFlag'],
+                'properties': <String, Object?>{
+                  'specialFlag': <String, Object?>{'type': 'boolean'},
+                },
+              },
+            ),
+          ]),
+        ),
+      );
+
+      final invalidParam = await registry.navigate(
+        CockpitNavigationRequest(path: '/tasks/42'),
+      );
+      expect(invalidParam.navigated, isFalse);
+      expect(invalidParam.errorCode, 'navigationInvalidParams');
+
+      final validParam = await registry.navigate(
+        CockpitNavigationRequest(
+          path: '/tasks/42',
+          params: const <String, Object?>{'tab': 'history'},
+        ),
+      );
+      expect(validParam.navigated, isTrue);
+
+      final exactRejected = await registry.navigate(
+        CockpitNavigationRequest(
+          path: '/tasks/special',
+          params: const <String, Object?>{'tab': 'history'},
+        ),
+      );
+      expect(exactRejected.navigated, isFalse);
+      expect(exactRejected.errorCode, 'navigationInvalidParams');
+
+      final exactAllowed = await registry.navigate(
+        CockpitNavigationRequest(
+          path: '/tasks/special',
+          params: const <String, Object?>{'specialFlag': true},
+        ),
+      );
+      expect(exactAllowed.navigated, isTrue);
+    },
+  );
+}
+
+final class _NoopWorldTransport implements CockpitWorldTransport {
+  const _NoopWorldTransport(this.id);
+
+  @override
+  final String id;
+
+  @override
+  Future<void> apply(
+    CockpitWorld? world,
+    CockpitWorldAssetStore assets,
+  ) async {}
+
+  @override
+  Future<void> dispose() async {}
+
+  @override
+  List<CockpitWorldRuleState> get ruleStates => const <CockpitWorldRuleState>[];
+
+  @override
+  int get unmatchedCount => 0;
+}
+
+final class _DescriptorNavAdapter extends CockpitNavigationAdapter {
+  const _DescriptorNavAdapter(this._routes);
+
+  final List<CockpitRouteDescriptor> _routes;
+
+  @override
+  List<CockpitRouteDescriptor> describeRoutes() => _routes;
+
+  @override
+  Future<CockpitNavigationResult> navigate(
+    CockpitNavigationRequest request,
+    CockpitControlContext context,
+  ) async => CockpitNavigationResult.ok(path: request.path, mode: request.mode);
 }
 
 final class _RecordingEventSink implements CockpitEventSink {

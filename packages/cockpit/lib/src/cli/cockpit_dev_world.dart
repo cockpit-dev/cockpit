@@ -184,7 +184,14 @@ final class CockpitDevWorldService {
     String? out,
     Set<String> excludedHosts = const <String>{},
     bool includeBinary = false,
+    bool includeAssets = false,
   }) async {
+    if (includeAssets && out == null) {
+      throw const FormatException(
+        '--include-assets requires --out so asset files can be written next '
+        'to the world YAML.',
+      );
+    }
     final read = await dev.invokeRead(
       await runtime.resolveDevelopmentSession(sessionReference),
       'network.read',
@@ -225,6 +232,7 @@ final class CockpitDevWorldService {
           continue;
         }
         var responseBody = entry.responseBodyPreview;
+        List<int>? responseBodyBytes;
         var truncated = entry.responseBodyTruncated;
         var isBinary = false;
         final status = entry.statusCode;
@@ -240,6 +248,7 @@ final class CockpitDevWorldService {
           final fetched = await _fetchResponseBody(session, entry.requestId);
           if (fetched != null) {
             responseBody = fetched.text;
+            responseBodyBytes = fetched.bytes;
             isBinary = fetched.isBinary;
             truncated = false;
           }
@@ -252,6 +261,7 @@ final class CockpitDevWorldService {
             statusCode: entry.statusCode,
             responseHeaders: entry.responseHeaders,
             responseBody: responseBody,
+            responseBodyBytes: responseBodyBytes,
             responseBodyTruncated: truncated,
             isBinary: isBinary,
             worldAnswered: entry.world != null,
@@ -266,6 +276,7 @@ final class CockpitDevWorldService {
       exchanges: exchanges,
       excludedHosts: excludedHosts,
       includeBinary: includeBinary,
+      includeAssets: includeAssets,
     );
 
     String? writtenPath;
@@ -276,6 +287,13 @@ final class CockpitDevWorldService {
       final file = File(targetPath);
       await file.parent.create(recursive: true);
       await file.writeAsString(result.yaml, flush: true);
+      for (final asset in result.assets) {
+        final assetFile = File(
+          p.join(p.dirname(targetPath), asset.relativePath),
+        );
+        await assetFile.parent.create(recursive: true);
+        await assetFile.writeAsBytes(asset.bytes, flush: true);
+      }
       writtenPath = _displayPath(targetPath);
     }
 
@@ -288,6 +306,7 @@ final class CockpitDevWorldService {
         'ruleCount': result.world.http.length,
         'includedExchangeCount': result.includedExchangeCount,
         'skippedCount': result.skipped.length,
+        if (result.assets.isNotEmpty) 'assetCount': result.assets.length,
         if (result.skipped.isNotEmpty)
           'skipped': result.skipped
               .map((item) => item.toJson())
@@ -302,7 +321,7 @@ final class CockpitDevWorldService {
     );
   }
 
-  Future<({String? text, bool isBinary})?> _fetchResponseBody(
+  Future<({String? text, List<int>? bytes, bool isBinary})?> _fetchResponseBody(
     CockpitCliSessionHandle session,
     String requestId,
   ) async {
@@ -345,9 +364,14 @@ final class CockpitDevWorldService {
     );
     try {
       final decoded = utf8.decode(bytes, allowMalformed: false);
-      return (text: decoded, isBinary: decoded.contains('\u0000'));
+      final isBinary = decoded.contains('\u0000');
+      return (
+        text: decoded,
+        bytes: isBinary ? bytes : null,
+        isBinary: isBinary,
+      );
     } on FormatException {
-      return (text: null, isBinary: true);
+      return (text: null, bytes: bytes, isBinary: true);
     }
   }
 

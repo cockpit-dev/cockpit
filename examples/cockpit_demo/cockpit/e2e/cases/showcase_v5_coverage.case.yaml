@@ -35,7 +35,9 @@ steps:
     action:
       type: assertStyle
       locator: {testId: task-detail-readonly-badge}
-      style: {visible: true}
+      style:
+        backgroundColor: '#FF2A221A'
+        localPadding: {top: 3, right: 8, bottom: 3, left: 8}
   - stepId: writeClipboardNotice
     action:
       type: setClipboard

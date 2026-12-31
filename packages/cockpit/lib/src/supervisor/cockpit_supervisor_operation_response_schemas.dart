@@ -27,7 +27,12 @@ final Map<String, Object?> _recorderSession = _object(
 );
 
 Map<String, Object?> _recorderSessionResponse() => _object(
-  properties: _recorderSessionProperties,
+  properties: <String, Object?>{
+    ..._recorderSessionProperties,
+    'captureWorld': _boolean,
+    'worldCaptureConfig': _jsonObject,
+    'baselineRequestIds': _stringList,
+  },
   required: const <String>['phase'],
   precision: 'structural',
 );
@@ -379,6 +384,9 @@ final Map<String, Map<String, Object?>> _responseSchemas =
           'steps': _array(_recorderStep),
           'caseDocument': _jsonObject,
           'caseYaml': _string,
+          'captureWorld': _boolean,
+          'worldCaptureConfig': _jsonObject,
+          'baselineRequestIds': _stringList,
         },
         required: const <String>[
           'session',

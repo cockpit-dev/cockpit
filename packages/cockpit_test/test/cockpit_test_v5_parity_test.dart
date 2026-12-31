@@ -187,11 +187,26 @@ void main() {
       }, tolerance: 0.5);
       await tester.expectScreenshot(
         baseline: 'home.png',
-        ignoreRegions: const <Map<String, num>>[
-          <String, num>{'x': 0, 'y': 0, 'width': 10, 'height': 10},
+        ignoreRegions: const <Map<String, Object?>>[
+          <String, Object?>{'x': 0, 'y': 0, 'width': 10, 'height': 10},
+          <String, Object?>{'selector': '#banner'},
         ],
         comparisonMode: 'perceptual',
-        captureLayer: 'flutterView',
+        captureLayer: 'flutter',
+      );
+      await expectLater(
+        () => tester.expectScreenshot(
+          baseline: 'home.png',
+          captureLayer: 'flutterView',
+        ),
+        throwsArgumentError,
+      );
+      await expectLater(
+        () => tester.expectScreenshot(
+          baseline: 'home.png',
+          comparisonMode: 'fuzzy',
+        ),
+        throwsArgumentError,
       );
       await tester.navigate(
         '/items',
@@ -256,8 +271,162 @@ void main() {
         (command) => command.commandType == CockpitCommandType.system,
       );
       expect(viewport.parameters['action'], 'resizeViewport');
+      final screenshot = tester.commands.firstWhere(
+        (command) => command.commandType == CockpitCommandType.assertScreenshot,
+      );
+      expect(screenshot.parameters['captureLayer'], 'flutter');
+      expect(
+        screenshot.parameters['ignoreRegions'],
+        const <Map<String, Object?>>[
+          <String, Object?>{'x': 0, 'y': 0, 'width': 10, 'height': 10},
+          <String, Object?>{'selector': '#banner'},
+        ],
+      );
+    });
+
+    test('expectPerformanceBudget enforces frame and memory limits', () {
+      final tester = _RecordingParityTester();
+      final report = _sampleReport(
+        frameTotalsUs: const <int>[8000, 10000, 12000, 20000],
+        jankCount: 1,
+        peakBytes: 128 * 1024 * 1024,
+      );
+
+      tester.expectPerformanceBudget(
+        report,
+        p95FrameMs: 25,
+        p99FrameMs: 25,
+        jankRatio: 0.25,
+        peakHeapMb: 200,
+      );
+
+      expect(
+        () => tester.expectPerformanceBudget(
+          report,
+          p95FrameMs: 15,
+          p99FrameMs: 15,
+          jankRatio: 0.1,
+          peakHeapMb: 64,
+        ),
+        throwsA(
+          isA<CockpitTestAssertionException>().having(
+            (error) => error.message,
+            'message',
+            allOf(
+              contains('p95FrameMs'),
+              contains('p99FrameMs'),
+              contains('jankRatio'),
+              contains('peakHeapMb'),
+            ),
+          ),
+        ),
+      );
+
+      expect(
+        () => tester.expectPerformanceBudget(report, jankRatio: 1.5),
+        throwsArgumentError,
+      );
+      expect(
+        () => tester.expectPerformanceBudget(report, p95FrameMs: -1),
+        throwsArgumentError,
+      );
+      expect(
+        () => tester.expectPerformanceBudget(report, p99FrameMs: double.nan),
+        throwsArgumentError,
+      );
+      expect(
+        () => tester.expectPerformanceBudget(report, peakHeapMb: -10),
+        throwsArgumentError,
+      );
     });
   });
+}
+
+CockpitPerformanceReport _sampleReport({
+  required List<int> frameTotalsUs,
+  required int jankCount,
+  required int peakBytes,
+}) {
+  final startedAt = DateTime.utc(2026, 7, 20);
+  final sorted = List<int>.of(frameTotalsUs)..sort();
+  final frames = <CockpitPerformanceFrame>[
+    for (var i = 0; i < sorted.length; i += 1)
+      CockpitPerformanceFrame(
+        index: i,
+        timestampUs: i * 16667,
+        wallTimeUs: i * 16667,
+        buildUs: sorted[i] ~/ 2,
+        rasterUs: sorted[i] ~/ 2,
+        vsyncUs: 0,
+        totalUs: sorted[i],
+        layerCount: 1,
+        layerBytes: 64,
+        pictureCount: 1,
+        pictureBytes: 64,
+      ),
+  ];
+  final totalPhase = CockpitPerformancePhaseSummary(
+    sampleCount: sorted.length,
+    averageUs: sorted.reduce((a, b) => a + b) ~/ sorted.length,
+    p50Us: sorted[sorted.length ~/ 2],
+    p90Us:
+        sorted[((sorted.length * 0.9).ceil() - 1).clamp(0, sorted.length - 1)],
+    p99Us:
+        sorted[((sorted.length * 0.99).ceil() - 1).clamp(0, sorted.length - 1)],
+    worstUs: sorted.last,
+    budgetUs: 16667,
+    missedBudget: jankCount,
+  );
+  final halfPhase = CockpitPerformancePhaseSummary(
+    sampleCount: sorted.length,
+    averageUs: totalPhase.averageUs ~/ 2,
+    p50Us: totalPhase.p50Us ~/ 2,
+    p90Us: totalPhase.p90Us ~/ 2,
+    p99Us: totalPhase.p99Us ~/ 2,
+    worstUs: totalPhase.worstUs ~/ 2,
+    budgetUs: 16667,
+    missedBudget: 0,
+  );
+  return CockpitPerformanceReport(
+    mode: CockpitPerformanceMode.profile,
+    buildMode: 'debug',
+    platform: 'macos',
+    startedAt: startedAt,
+    finishedAt: startedAt.add(const Duration(seconds: 1)),
+    durationMs: 1000,
+    durationUs: 1000000,
+    summary: CockpitPerformanceSummary(
+      frameCount: sorted.length,
+      jankCount: jankCount,
+      build: halfPhase,
+      raster: halfPhase,
+      vsync: CockpitPerformancePhaseSummary(
+        sampleCount: sorted.length,
+        averageUs: 0,
+        p50Us: 0,
+        p90Us: 0,
+        p99Us: 0,
+        worstUs: 0,
+        budgetUs: 16667,
+        missedBudget: 0,
+      ),
+      total: totalPhase,
+      layerCacheMax: const <String, int>{'count': 1, 'bytes': 64},
+      pictureCacheMax: const <String, int>{'count': 1, 'bytes': 64},
+    ),
+    frames: frames,
+    memory: CockpitPerformanceMemoryReport(
+      source: 'test',
+      intervalMs: 100,
+      samples: <CockpitPerformanceMemorySample>[
+        CockpitPerformanceMemorySample(
+          timestampUs: 0,
+          rssBytes: peakBytes,
+          processPeakBytes: peakBytes,
+        ),
+      ],
+    ),
+  );
 }
 
 final class _NoWorldTester implements CockpitTester {

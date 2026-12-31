@@ -390,6 +390,10 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
           targetPlatform: defaultTargetPlatform,
         ),
       ),
+      isRouteTransitioning: () => FlutterCockpit.binding.isRouteTransitioning,
+      isBusy: () => FlutterCockpit.binding.extensionRegistry
+          .collectBusyReasons()
+          .isNotEmpty,
       includeNetworkIdle:
           includeNetworkIdle ??
           interactionPolicy.waitForNetworkIdleDuringAcceptanceCapture,

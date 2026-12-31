@@ -287,7 +287,8 @@ int? _depthBelow(Element element, Element ancestor) {
 }
 
 void _publishIntegrationReport(Map<String, Object?> report) {
-  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = WidgetsBinding.instance;
+  if (binding is! IntegrationTestWidgetsFlutterBinding) return;
   final existing = binding.reportData ?? <String, dynamic>{};
   binding.reportData = <String, dynamic>{...existing, 'cockpit': report};
 }
@@ -2608,6 +2609,9 @@ final class CockpitTester
     Object? target,
     double pixelTolerance = 0.1,
     double maxDifferingPixelRatio = 0.01,
+    List<Map<String, Object?>>? ignoreRegions,
+    String? comparisonMode,
+    String? captureLayer,
     CockpitCaptureProfile profile = CockpitCaptureProfile.flutterPreferred,
     bool includeSnapshot = true,
     bool allowFallback = false,
@@ -2619,6 +2623,25 @@ final class CockpitTester
     }
     _validateRatio(pixelTolerance, 'pixelTolerance');
     _validateRatio(maxDifferingPixelRatio, 'maxDifferingPixelRatio');
+    if (comparisonMode != null &&
+        comparisonMode != 'exact' &&
+        comparisonMode != 'perceptual') {
+      throw ArgumentError.value(
+        comparisonMode,
+        'comparisonMode',
+        'Must be exact or perceptual.',
+      );
+    }
+    if (captureLayer != null &&
+        captureLayer != 'auto' &&
+        captureLayer != 'flutter' &&
+        captureLayer != 'native') {
+      throw ArgumentError.value(
+        captureLayer,
+        'captureLayer',
+        'Must be auto, flutter, or native.',
+      );
+    }
     final locator = _locator(target);
     final request = CockpitScreenshotRequest(
       reason: CockpitScreenshotReason.baseline,
@@ -2640,6 +2663,9 @@ final class CockpitTester
           'name': name,
           'pixelTolerance': pixelTolerance,
           'maxDifferingPixelRatio': maxDifferingPixelRatio,
+          'ignoreRegions': ?ignoreRegions,
+          'comparisonMode': ?comparisonMode,
+          'captureLayer': ?captureLayer,
         },
         screenshotRequest: request,
       ),

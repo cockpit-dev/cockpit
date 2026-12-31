@@ -149,10 +149,14 @@ List<CockpitMcpTool> cockpitMcpApiTools(
         'path',
         'expectedCheckoutId',
       });
+      final path = await _validateRootPath(
+        _requiredString(arguments, 'path'),
+        rootsTracker,
+      );
       return (await api.rebindWorkspace(
         _requiredString(arguments, 'workspaceId'),
         CockpitWorkspaceRebind(
-          path: _requiredString(arguments, 'path'),
+          path: path,
           expectedCheckoutId: _requiredString(arguments, 'expectedCheckoutId'),
         ),
       )).toJson();

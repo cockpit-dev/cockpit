@@ -1443,6 +1443,7 @@ final class _RunDetail extends HookWidget {
           child: switch (effectiveTab) {
             _RunDetailTab.report => RunReportPanel(report: suiteReport!),
             _RunDetailTab.visualDiff => DualImageDiffView(
+              key: ValueKey<String>(runId),
               imageArtifacts: imageArtifacts,
               initialPairs: comparisonPairs,
               loadBytes: loadArtifactBytes,

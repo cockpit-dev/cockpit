@@ -292,6 +292,65 @@ void main() {
       expect(FlutterCockpit.isInitialized, isFalse);
     },
   );
+
+  testWidgets(
+    'expectScreenshot forwards ignoreRegions, comparisonMode, and captureLayer',
+    (flutterTester) async {
+      final captured = <CockpitCommand>[];
+      await runCockpitWidgetTest(
+        flutterTester,
+        app: () => const _ParityApp(),
+        options: CockpitTestOptions(
+          hostCommand: (command) async {
+            captured.add(command);
+            return CockpitCommandExecution(
+              result: CockpitCommandResult(
+                success: true,
+                commandId: command.commandId,
+                commandType: command.commandType,
+                durationMs: 0,
+              ),
+            );
+          },
+        ),
+        body: (cockpit) async {
+          await cockpit.expectScreenshot(
+            baseline: 'home.png',
+            ignoreRegions: const <Map<String, Object?>>[
+              <String, Object?>{'x': 0, 'y': 0, 'width': 10, 'height': 10},
+              <String, Object?>{'selector': '#banner'},
+            ],
+            comparisonMode: 'perceptual',
+            captureLayer: 'flutter',
+          );
+          expect(
+            () => cockpit.expectScreenshot(
+              baseline: 'home.png',
+              comparisonMode: 'fuzzy',
+            ),
+            throwsArgumentError,
+          );
+          expect(
+            () => cockpit.expectScreenshot(
+              baseline: 'home.png',
+              captureLayer: 'flutterView',
+            ),
+            throwsArgumentError,
+          );
+        },
+      );
+
+      expect(captured, hasLength(1));
+      final params = captured.single.parameters;
+      expect(params['baseline'], 'home.png');
+      expect(params['comparisonMode'], 'perceptual');
+      expect(params['captureLayer'], 'flutter');
+      expect(params['ignoreRegions'], const <Map<String, Object?>>[
+        <String, Object?>{'x': 0, 'y': 0, 'width': 10, 'height': 10},
+        <String, Object?>{'selector': '#banner'},
+      ]);
+    },
+  );
 }
 
 CockpitPerformanceReport _sampleReport({

@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../foundation/cockpit_structured_input.dart';
 import '../infrastructure/cockpit_file_system.dart';
+import '../performance/cockpit_performance_gate.dart';
 
 const String cockpitProjectConfigSchemaVersion = 'cockpit.config/v1';
 const String cockpitDefaultConfigFileName = 'cockpit.yaml';
@@ -88,7 +89,9 @@ final class CockpitVerifyProfile {
        performanceBudget = performanceBudget == null
            ? null
            : Map<String, Object?>.unmodifiable(
-               _cloneJsonObject(performanceBudget),
+               CockpitPerformanceBudget.fromJson(
+                 _cloneJsonObject(performanceBudget),
+               ).toJson(),
              ),
        reports = List<String>.unmodifiable(reports) {
     if (timeoutMs != null && timeoutMs! <= 0) {
@@ -119,6 +122,19 @@ final class CockpitVerifyProfile {
       'timeoutMs',
     }, path);
     final budgetRaw = map['performanceBudget'];
+    final Map<String, Object?>? validatedBudget;
+    if (budgetRaw == null) {
+      validatedBudget = null;
+    } else {
+      final budgetObject = _requireObject(budgetRaw, '$path.performanceBudget');
+      try {
+        validatedBudget = CockpitPerformanceBudget.fromJson(
+          budgetObject,
+        ).toJson();
+      } on FormatException catch (error) {
+        throw FormatException('$path.performanceBudget: ${error.message}');
+      }
+    }
     final timeoutRaw = map['timeoutMs'];
     if (timeoutRaw != null && (timeoutRaw is! int || timeoutRaw <= 0)) {
       throw FormatException('$path.timeoutMs must be a positive integer.');
@@ -131,9 +147,7 @@ final class CockpitVerifyProfile {
       cases: _stringList(map, 'cases', path),
       tags: _stringList(map, 'tags', path),
       excludeTags: _stringList(map, 'excludeTags', path),
-      performanceBudget: budgetRaw == null
-          ? null
-          : _requireObject(budgetRaw, '$path.performanceBudget'),
+      performanceBudget: validatedBudget,
       reports: _stringList(map, 'reports', path),
       timeoutMs: timeoutRaw as int?,
     );

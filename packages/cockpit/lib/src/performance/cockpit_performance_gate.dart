@@ -695,7 +695,7 @@ _ExtractedMetrics _extractMetrics(
       p95FrameMs: maxP95,
       p99FrameMs: maxP99,
       jankRatio: totalFrames > 0 ? totalJank / totalFrames : null,
-      coldStartFirstFrameMs: _doubleOrNull(startup?['firstFrameMs']),
+      coldStartFirstFrameMs: _coldStartFirstFrameMs(startup),
       peakHeapMb: maxPeakHeap,
       refreshRateHz: refreshRateHz,
       frameBudgetMs: frameBudgetMs,
@@ -764,7 +764,7 @@ _ExtractedMetrics _extractMetricsFromSingle(
       (report['startup'] is Map<Object?, Object?>
           ? report['startup']! as Map<Object?, Object?>
           : null);
-  final coldStartFirstFrameMs = _doubleOrNull(startupMap?['firstFrameMs']);
+  final coldStartFirstFrameMs = _coldStartFirstFrameMs(startupMap);
 
   double? peakBytes;
   final memory = report['memory'];
@@ -837,6 +837,10 @@ double? _optionalRatio(Map<String, Object?> json, String key) {
   }
   return value;
 }
+
+double? _coldStartFirstFrameMs(Map<Object?, Object?>? startup) =>
+    _doubleOrNull(startup?['firstMs']) ??
+    _doubleOrNull(startup?['firstFrameMs']);
 
 double? _doubleOrNull(Object? value) {
   if (value is num && value.isFinite) return value.toDouble();

@@ -95,7 +95,7 @@ entrypoint。Cockpit 会管理发现、Supervisor、workspace/target 注册、�
 ```bash
 cockpit target discover
 # 从 targets 列表选择一个精确 id
-cockpit dev start --device <deviceId>
+cockpit dev start --device <deviceId> --world cockpit/worlds/offline.yaml
 cockpit dev inspect
 cockpit dev tap 'FilledButton["Save"]'
 cockpit dev type "hello" --into '@message'
@@ -107,7 +107,7 @@ cockpit dev inspect-style '[key="title"]'
 cockpit dev routes
 cockpit dev goto /tasks/42
 cockpit dev actions
-cockpit dev describe-app
+cockpit dev describe-app --namespace auth
 cockpit dev app-action setThemeMode mode=dark
 cockpit dev wait
 cockpit dev screenshot
@@ -149,12 +149,18 @@ diagnostic generation：旧错误不再让当前证据失败，reload 后的新�
 
 使用 `dev world apply|status|clear|capture` 管理 `cockpit.world/v1` 声明（L1
 HTTP/SSE/WebSocket、L2 环境、L3 平台通道、L4 Fixtures 与开放 `extensions`）；
-加 `--transient` 时变更仅作用于当前运行，不跨热重启保留；`capture` 可将实时
-流量抓取为脱敏 YAML 世界文件。使用 `dev inspect-style` 获取单遍实时样式快照，
-使用 `dev routes`、`dev goto` 和 `dev actions` 发现并调用 `CockpitAppExtension`
-注册的路由适配器与控制动作。
+`dev start` 支持 `--world <file>`、`--wait-device` 与 `--isolated`；
+`dev describe-app` 支持可重复的 `--namespace <name>` 按命名空间过滤状态贡献者；
+加 `--transient` 时变更仅作用于当前运行，不跨热重启保留；`capture`（可选
+`--exclude-host`、`--include-binary` 与需配合 `--out` 使用的 `--include-assets`）
+可将实时流量抓取为脱敏 YAML 世界文件。使用 `dev inspect-style` 获取单遍实时样式
+快照，使用 `dev routes`、`dev goto` 和 `dev actions` 发现并调用
+`CockpitAppExtension` 注册的路由适配器与控制动作。
 
-交互录制 2.0 可在 `cockpit record export` 上传入 `--capture-world`、
+交互录制 2.0 在 `cockpit record start|export` 上均支持 `--token`（配合直连
+`--endpoint`）、`--exclude-host`、`--include-binary` 与 `--include-assets`。
+`cockpit record start --capture-world` 会在无状态 CLI/MCP 调用之间持久化世界抓取
+配置与基线状态；`cockpit record export` 可传入 `--capture-world`、
 `--generate-assertions` 和 `--verify`（可选 `--world-out`），同时生成可回放用例
 与脱敏 `cockpit.world/v1` 声明。调试时可使用 `cockpit daemon logs --follow` 实时
 跟踪追加的 daemon 日志。
@@ -294,7 +300,8 @@ cockpit suite report --run-id <runId> \
   --output-dir cockpit-report
 ```
 
-本地 `--file` 与 indexed `--suite-id` 两种形式不能同时使用。
+本地 `--file` 与 indexed `--suite-id` 两种形式不能同时使用。`cockpit case run` 与
+`cockpit suite run` 均支持 `--wait-device` 和 `--isolated` 以协调多项目共享设备。
 
 已安装原生应用和其他 system-controlled surface 通过 workspace target 注册；稳定的
 平台 app/package id 直接放在 target 上，必要时 case 的 target requirements 可以覆盖。
@@ -396,11 +403,13 @@ cockpit perf compare --baseline base.json --current cur.json --budget budget.yam
 cockpit perf merge --inputs shard-1/perf.json,shard-2/perf.json --out reports/perf/merged.json
 ```
 
-`cockpit verify` 读取 `cockpit.yaml`（`cockpit.config/v1`），按 DAG 执行分片并输出
-`report.json`、`junit.xml` 与 `summary.md`，通过宿主机协调器协调多项目共享设备
-（`--wait-device` 等待忙碌设备，`--isolated` 在隔离容器内跳过全局宿主机等待）。
-`cockpit perf compare` 生成 `perf-diff.json`、`perf-diff.lon` 和 `perf-trend.html`
-并校验性能预算。
+`cockpit verify` 读取 `cockpit.yaml`（`cockpit.config/v1`），在进程内无需
+`cockpitd` 按 DAG 执行分片，输出规范 `cockpit.report.bundle/v2`（`report.json`、
+`junit.xml`、`summary.md`，以及失败时的 `handoff.lon`），支持 `--preflight`
+（仅编译、过滤、分片预检而不启动应用）和 `--github-annotations`，并通过宿主机
+协调器协调多项目共享设备（`--wait-device` 等待忙碌设备，`--isolated` 在隔离容器
+内跳过全局宿主机等待）。`cockpit perf compare` 生成 `perf-diff.json`、
+`perf-diff.lon` 和 `perf-trend.html` 并校验性能预算。
 
 由 Supervisor 托管的 foreground 模式与交互模式共用同一 HTTP API 和 worker
 boundary。foreground 模式管理 daemon 生命周期，注册传入 checkout，提交
@@ -471,8 +480,10 @@ cockpit serve-mcp --profile dart
 
 MCP 提供 server、capabilities、roots、workspaces、operations、targets、documents、
 cases、suites、workspace runs 和 artifacts 的 bounded resources；tools 覆盖 target 生命周期、
-直接开发检查与控制（`dev_inspect`、`dev_inspect_style`、`dev_describe_app`、
-`dev_network_read`、`dev_errors_read`、`dev_logs_read`、`dev_command`）、
+直接开发检查与控制（12 个工具：`dev_inspect`、`dev_inspect_style`、
+`dev_describe_app`（支持可选 `namespaces`）、`dev_network_read`、`dev_errors_read`、
+`dev_logs_read`、`dev_world`、`dev_routes`、`dev_goto`、`dev_actions`、
+`dev_diagnose`、`dev_command`）、
 case/suite 验证执行、run list/get/cancel/events、artifact list 和校验式 artifact 文件下载。`run_events`
 带有有限读取超时并返回 `afterSequence`，活动中的事件流可以继续恢复而不会无限占用 MCP 请求。所有调用都经过认证
 Supervisor HTTP boundary，MCP 进程不直接构造 application services。

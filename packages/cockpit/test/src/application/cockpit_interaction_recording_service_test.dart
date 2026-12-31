@@ -668,6 +668,313 @@ void main() {
       throwsFormatException,
     );
   });
+
+  test(
+    'generateAssertions interleaves assertions after triggering steps and omits button labels',
+    () async {
+      final recordedSteps = <CockpitInteractionStep>[
+        CockpitInteractionStep(
+          stepId: 's1',
+          kind: CockpitInteractionStepKind.tap,
+          settledAfterMs: 120,
+          locatorCandidates: <CockpitLocatorCandidate>[
+            CockpitLocatorCandidate(
+              kind: 'text',
+              selector: CockpitSelector.format(
+                const CockpitLocator(text: 'Delete'),
+              ),
+              score: 5,
+            ),
+          ],
+          phase: CockpitRecorderPhase.recording,
+          recordedAt: DateTime.utc(2026, 12, 30, 10, 0, 0),
+        ),
+        CockpitInteractionStep(
+          stepId: 's2',
+          kind: CockpitInteractionStepKind.tap,
+          settledAfterMs: 120,
+          locatorCandidates: <CockpitLocatorCandidate>[
+            CockpitLocatorCandidate(
+              kind: 'text',
+              selector: CockpitSelector.format(
+                const CockpitLocator(text: 'Submit'),
+              ),
+              score: 5,
+            ),
+          ],
+          phase: CockpitRecorderPhase.recording,
+          recordedAt: DateTime.utc(2026, 12, 30, 10, 0, 1),
+        ),
+      ];
+      final testCase = CockpitTestCase(
+        id: 'interleaved',
+        target: CockpitTestTargetRequirements(
+          platform: 'flutter',
+          targetKind: 'flutterApp',
+          plane: CockpitTestPlane.semantic,
+        ),
+        steps: <CockpitTestStepTemplate>[
+          CockpitTestStepTemplate(
+            stepId: 'st1',
+            operation: CockpitTestActionOperationTemplate(
+              CockpitTestActionTemplate(
+                kind: CockpitTestActionKind.tap,
+                locator: CockpitTestLocatorTemplate(
+                  text: CockpitTestTemplateValue.literal(
+                    'Delete',
+                    expectedType: CockpitTestValueType.string,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          CockpitTestStepTemplate(
+            stepId: 'st2',
+            operation: CockpitTestActionOperationTemplate(
+              CockpitTestActionTemplate(
+                kind: CockpitTestActionKind.tap,
+                locator: CockpitTestLocatorTemplate(
+                  text: CockpitTestTemplateValue.literal(
+                    'Submit',
+                    expectedType: CockpitTestValueType.string,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+      final caseDoc = testCase.toJson();
+      final session = CockpitInteractionRecordingSession(
+        sessionId: 'r1',
+        phase: CockpitRecorderPhase.stopped,
+        startedAt: DateTime.utc(2026, 12, 30, 10),
+        stepCount: 2,
+      );
+      final service = CockpitInteractionRecordingService.forOperations(
+        sessionId: 'session-1',
+        execute: (kind, input) async => _succeeded(
+          kind,
+          CockpitRecordedFlowBundle(
+            session: session,
+            steps: recordedSteps,
+            caseDocument: caseDoc,
+            caseYaml: const CockpitTestDocumentYamlWriter().write(caseDoc),
+          ).toJson(),
+        ),
+      );
+
+      final exported = await service.exportFlow(
+        generateAssertions: true,
+        visibleTextsAfterStep: const <String, List<String>>{
+          's1': <String>['Confirm deletion'],
+        },
+      );
+      final exportedCase = CockpitTestCase.fromJson(
+        exported.bundle.caseDocument,
+        path: r'$',
+      );
+      expect(exportedCase.steps, hasLength(3));
+      expect(exportedCase.steps[0].stepId, 'st1');
+      final inserted =
+          (exportedCase.steps[1].operation
+                  as CockpitTestActionOperationTemplate)
+              .action;
+      expect(inserted.kind, CockpitTestActionKind.assertVisible);
+      expect(inserted.locator?.text?.value, 'Confirm deletion');
+      expect(exportedCase.steps[2].stepId, 'st2');
+      // Only one assertVisible (Confirm deletion) was emitted; button labels
+      // (Delete / Submit) must not become bogus assertions.
+      expect(
+        exportedCase.steps
+            .map((step) => step.operation)
+            .whereType<CockpitTestActionOperationTemplate>()
+            .where(
+              (op) => op.action.kind == CockpitTestActionKind.assertVisible,
+            )
+            .map((op) => op.action.locator?.text?.value),
+        const <String>['Confirm deletion'],
+      );
+    },
+  );
+
+  test(
+    'exportFlow honors persisted captureWorld, worldCaptureConfig, and baselineRequestIds across fresh instances',
+    () async {
+      final session = CockpitInteractionRecordingSession(
+        sessionId: 'r1',
+        phase: CockpitRecorderPhase.stopped,
+        startedAt: DateTime.utc(2026, 12, 30, 10),
+        stepCount: 1,
+      );
+      final testCase = CockpitTestCase(
+        id: 'persisted-flow',
+        target: CockpitTestTargetRequirements(
+          platform: 'flutter',
+          targetKind: 'flutterApp',
+          plane: CockpitTestPlane.semantic,
+        ),
+        steps: <CockpitTestStepTemplate>[
+          CockpitTestStepTemplate(
+            stepId: 'st1',
+            operation: CockpitTestActionOperationTemplate(
+              CockpitTestActionTemplate(
+                kind: CockpitTestActionKind.tap,
+                locator: CockpitTestLocatorTemplate(
+                  testId: CockpitTestTemplateValue.literal(
+                    'go',
+                    expectedType: CockpitTestValueType.string,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+      final caseDoc = testCase.toJson();
+      final service = CockpitInteractionRecordingService.forOperations(
+        sessionId: 'session-1',
+        httpExchangeProvider: () async => <CockpitCapturedHttpExchange>[
+          CockpitCapturedHttpExchange(
+            requestId: 'pre-existing',
+            method: 'GET',
+            uri: Uri.parse('https://api.example.com/old'),
+            statusCode: 200,
+            responseBody: '{"old":true}',
+          ),
+          CockpitCapturedHttpExchange(
+            requestId: 'during-recording',
+            method: 'GET',
+            uri: Uri.parse('https://api.example.com/fresh'),
+            statusCode: 200,
+            responseBody: '{"fresh":true}',
+          ),
+          CockpitCapturedHttpExchange(
+            requestId: 'excluded-host',
+            method: 'GET',
+            uri: Uri.parse('https://telemetry.example.com/ping'),
+            statusCode: 200,
+            responseBody: '{"ok":true}',
+          ),
+        ],
+        execute: (kind, input) async => _succeeded(kind, <String, Object?>{
+          ...CockpitRecordedFlowBundle(
+            session: session,
+            steps: const <CockpitInteractionStep>[],
+            caseDocument: caseDoc,
+            caseYaml: const CockpitTestDocumentYamlWriter().write(caseDoc),
+          ).toJson(),
+          'captureWorld': true,
+          'worldCaptureConfig': const <String, Object?>{
+            'excludedHosts': <Object?>['telemetry.example.com'],
+          },
+          'baselineRequestIds': const <Object?>['pre-existing'],
+        }),
+      );
+
+      // No start() called on this instance — exportFlow must honor persisted metadata.
+      final exported = await service.exportFlow();
+      expect(exported.worldYaml, isNotNull);
+      expect(exported.worldYaml, contains('/fresh'));
+      expect(exported.worldYaml, isNot(contains('/old')));
+      expect(exported.worldYaml, isNot(contains('telemetry.example.com')));
+    },
+  );
+
+  test(
+    'direct --endpoint surfaces body fetch errors instead of swallowing them',
+    () async {
+      final testCase = CockpitTestCase(
+        id: 'err-flow',
+        target: CockpitTestTargetRequirements(
+          platform: 'flutter',
+          targetKind: 'flutterApp',
+          plane: CockpitTestPlane.semantic,
+        ),
+        steps: <CockpitTestStepTemplate>[
+          CockpitTestStepTemplate(
+            stepId: 'st1',
+            operation: CockpitTestActionOperationTemplate(
+              CockpitTestActionTemplate(
+                kind: CockpitTestActionKind.tap,
+                locator: CockpitTestLocatorTemplate(
+                  testId: CockpitTestTemplateValue.literal(
+                    'go',
+                    expectedType: CockpitTestValueType.string,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+      final caseDoc = testCase.toJson();
+      final session = CockpitInteractionRecordingSession(
+        sessionId: 'r1',
+        phase: CockpitRecorderPhase.stopped,
+        startedAt: DateTime.utc(2026, 12, 30, 10),
+        stepCount: 0,
+      );
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+      server.listen((request) async {
+        request.response.headers.contentType = ContentType.json;
+        switch ((request.method, request.uri.path)) {
+          case ('GET', '/recorder/export'):
+            request.response.write(
+              jsonEncode(
+                CockpitRecordedFlowBundle(
+                  session: session,
+                  steps: const <CockpitInteractionStep>[],
+                  caseDocument: caseDoc,
+                  caseYaml: const CockpitTestDocumentYamlWriter().write(
+                    caseDoc,
+                  ),
+                ).toJson(),
+              ),
+            );
+          case ('GET', '/snapshot'):
+            request.response.write(
+              jsonEncode(
+                CockpitSnapshot(
+                  routeName: '/home',
+                  network: CockpitNetworkSnapshot(
+                    totalEntryCount: 1,
+                    failureCount: 0,
+                    entries: <CockpitNetworkEntry>[
+                      CockpitNetworkEntry(
+                        requestId: '1',
+                        method: 'GET',
+                        uri: 'https://api.example.com/boom',
+                        startedAt: DateTime.utc(2026, 12, 30, 10),
+                        durationMs: 10,
+                        statusCode: 200,
+                        responseBodyTruncated: true,
+                      ),
+                    ],
+                  ),
+                ).toJson(),
+              ),
+            );
+          case ('GET', '/network/captured-body'):
+            request.response.statusCode = HttpStatus.internalServerError;
+            request.response.write('{"error":"boom"}');
+          default:
+            request.response.statusCode = HttpStatus.notFound;
+        }
+        await request.response.close();
+      });
+
+      final service = CockpitInteractionRecordingService.forBaseUri(
+        Uri.parse('http://127.0.0.1:${server.port}'),
+      );
+      final exported = await service.exportFlow(captureWorld: true);
+      expect(exported.bodyFetchErrors, hasLength(1));
+      expect(exported.bodyFetchErrors.single['requestId'], '1');
+      expect(exported.bodyFetchErrors.single['statusCode'], 500);
+      expect(exported.toDocument()['bodyFetchErrors'], hasLength(1));
+    },
+  );
 }
 
 CockpitOperationResult _succeeded(String kind, Map<String, Object?> output) {

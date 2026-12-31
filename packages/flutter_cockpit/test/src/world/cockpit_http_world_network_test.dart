@@ -4,6 +4,9 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
+import 'package:flutter_cockpit/src/world/cockpit_deferred_http_request.dart';
+import 'package:flutter_cockpit/src/world/cockpit_http_world_request.dart';
+import 'package:flutter_cockpit/src/world/cockpit_http_world_router.dart';
 import 'package:flutter_cockpit/src/world/cockpit_http_world_transport.dart';
 import 'package:http/io_client.dart';
 import 'package:test/test.dart';
@@ -734,4 +737,304 @@ void main() {
       expect(result.snapshot.totalEntryCount, 0);
     },
   );
+
+  test(
+    'patch strict mode releases upstream socket, fallback strips content-encoding, '
+    'in-flight aborts propagate to opened requests, and deferred spill open errors stay attached',
+    () async {
+      // 1) Fallback returning decompressed plain bytes strips content-encoding & fixes content-length.
+      final gzServer = await _serve((request) async {
+        final raw = utf8.encode('not-valid-json');
+        final gz = gzip.encode(raw);
+        request.response
+          ..headers.contentType = ContentType.json
+          ..headers.set(HttpHeaders.contentEncodingHeader, 'gzip')
+          ..contentLength = gz.length
+          ..add(gz);
+        await request.response.close();
+      });
+
+      final warnings = <String>[];
+      await _runWorld(
+        CockpitWorld(
+          world: 'patch-fallback',
+          http: <CockpitWorldHttpRule>[
+            CockpitWorldHttpRule(
+              id: 'bad-json',
+              path: '/bad-json',
+              mode: CockpitWorldHttpMode.patch,
+              patch: CockpitWorldHttpPatch(
+                set: const <String, Object?>{r'$.ok': true},
+                strict: false,
+              ),
+            ),
+            CockpitWorldHttpRule(
+              id: 'strict-status',
+              path: '/strict-500',
+              mode: CockpitWorldHttpMode.patch,
+              patch: CockpitWorldHttpPatch(
+                set: const <String, Object?>{r'$.ok': true},
+                strict: true,
+              ),
+            ),
+          ],
+        ),
+        onWarning: warnings.add,
+        (_, _) async {
+          final client = HttpClient()..autoUncompress = true;
+          final res = await (await client.getUrl(
+            Uri.parse('http://127.0.0.1:${gzServer.port}/bad-json'),
+          )).close();
+          expect(res.headers.value(HttpHeaders.contentEncodingHeader), isNull);
+          expect(res.headers.value(HttpHeaders.transferEncodingHeader), isNull);
+          expect(res.contentLength, 'not-valid-json'.length);
+          expect(await _body(res), 'not-valid-json');
+          client.close(force: true);
+        },
+      );
+
+      // 2) strict: true cancels upstream response subscription before throwing.
+      var cancelled = false;
+      final fakeClient = _StubHttpClient(
+        onOpenUrl: (method, uri) async => _StubHttpClientRequest(
+          method: method,
+          uri: uri,
+          onClose: () async => _StubHttpClientResponse(
+            statusCode: HttpStatus.internalServerError,
+            onCancel: () => cancelled = true,
+          ),
+        ),
+      );
+      final patchRule = CockpitWorldHttpRule(
+        id: 'strict-500',
+        path: '/strict-500',
+        mode: CockpitWorldHttpMode.patch,
+        patch: CockpitWorldHttpPatch(
+          set: const <String, Object?>{r'$.ok': true},
+          strict: true,
+        ),
+      );
+      final strictReq = CockpitHttpWorldRequest(
+        method: 'GET',
+        uri: Uri.parse('http://example.test/strict-500'),
+        worldName: 'strict',
+        routed: CockpitRoutedHttpRule(patchRule),
+        assets: CockpitWorldAssetStore(),
+        delegate: fakeClient,
+        openHop: (_, _, _, _) => throw UnimplementedError(),
+        answered: (_, _, _) {},
+      );
+      await expectLater(strictReq.close(), throwsA(isA<HttpException>()));
+      expect(cancelled, isTrue);
+
+      // 3) Aborting while _delegate.openUrl is in-flight aborts the opened upstream request.
+      final openGate = Completer<HttpClientRequest>();
+      var upstreamAborted = false;
+      final abortPatchReq = CockpitHttpWorldRequest(
+        method: 'GET',
+        uri: Uri.parse('http://example.test/slow-patch'),
+        worldName: 'abort-patch',
+        routed: CockpitRoutedHttpRule(patchRule),
+        assets: CockpitWorldAssetStore(),
+        delegate: _StubHttpClient(onOpenUrl: (_, _) => openGate.future),
+        openHop: (_, _, _, _) => throw UnimplementedError(),
+        answered: (_, _, _) {},
+      );
+      final patchCloseFuture = abortPatchReq.close();
+      await Future<void>.delayed(Duration.zero);
+      abortPatchReq.abort(StateError('stop'));
+      openGate.complete(
+        _StubHttpClientRequest(
+          method: 'GET',
+          uri: Uri.parse('http://example.test/slow-patch'),
+          onAbort: () => upstreamAborted = true,
+        ),
+      );
+      await expectLater(patchCloseFuture, throwsA(isA<StateError>()));
+      await Future<void>.delayed(Duration.zero);
+      expect(upstreamAborted, isTrue);
+
+      // 4) Aborting while redirect _openHop is in-flight aborts the opened hop request.
+      final hopGate = Completer<HttpClientRequest>();
+      var hopAborted = false;
+      final redirectRule = CockpitWorldHttpRule(
+        id: 'redir',
+        path: '/start',
+        status: HttpStatus.found,
+        headers: const <String, List<String>>{
+          'location': <String>['/next'],
+        },
+      );
+      final redirectReq = CockpitHttpWorldRequest(
+        method: 'GET',
+        uri: Uri.parse('http://example.test/start'),
+        worldName: 'abort-hop',
+        routed: CockpitRoutedHttpRule(redirectRule),
+        assets: CockpitWorldAssetStore(),
+        delegate: fakeClient,
+        openHop: (_, _, _, _) => hopGate.future,
+        answered: (_, _, _) {},
+      );
+      final redirectCloseFuture = redirectReq.close();
+      await Future<void>.delayed(Duration.zero);
+      redirectReq.abort(StateError('stop-hop'));
+      hopGate.complete(
+        _StubHttpClientRequest(
+          method: 'GET',
+          uri: Uri.parse('http://example.test/next'),
+          onAbort: () => hopAborted = true,
+        ),
+      );
+      await expectLater(redirectCloseFuture, throwsA(isA<StateError>()));
+      await Future<void>.delayed(Duration.zero);
+      expect(hopAborted, isTrue);
+
+      // 5) CockpitDeferredHttpRequest spill open failure does not leak unhandled error; close() surfaces it.
+      final unhandledErrors = <Object>[];
+      await runZonedGuarded(() async {
+        final matchRule = CockpitWorldHttpRule(
+          id: 'match-body',
+          path: '/upload',
+          matchBody: CockpitWorldHttpBodyMatch(contains: 'x'),
+        );
+        final router = CockpitHttpWorldRouter(
+          worldName: 'spill',
+          unmatchedPolicy: CockpitWorldUnmatchedPolicy.passthrough,
+          rules: <CockpitWorldHttpRule>[matchRule],
+        );
+        final deferred = CockpitDeferredHttpRequest(
+          method: 'POST',
+          uri: Uri.parse('http://example.test/upload'),
+          worldName: 'spill',
+          candidates: <CockpitRoutedHttpRule>[CockpitRoutedHttpRule(matchRule)],
+          router: router,
+          assets: CockpitWorldAssetStore(),
+          delegate: _StubHttpClient(
+            onOpenUrl: (_, _) => Future<HttpClientRequest>.error(
+              const SocketException('spill-open-failed'),
+            ),
+          ),
+          openHop: (_, _, _, _) => throw UnimplementedError(),
+          answered: (_, _, _) {},
+          onUnmatched: (_) {},
+          onUnmatchedFail: () {},
+          maxBufferBytes: 4,
+        );
+        deferred.add(const <int>[1, 2, 3, 4, 5, 6]);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(unhandledErrors, isEmpty);
+        await expectLater(deferred.close(), throwsA(isA<SocketException>()));
+      }, (error, _) => unhandledErrors.add(error));
+      expect(unhandledErrors, isEmpty);
+    },
+  );
+}
+
+final class _StubHttpClient implements HttpClient {
+  _StubHttpClient({required this.onOpenUrl});
+
+  final Future<HttpClientRequest> Function(String method, Uri uri) onOpenUrl;
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) =>
+      onOpenUrl(method, url);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _StubHttpClientRequest implements HttpClientRequest {
+  _StubHttpClientRequest({
+    required this.method,
+    required this.uri,
+    this.onClose,
+    this.onAbort,
+  });
+
+  @override
+  final String method;
+  @override
+  final Uri uri;
+  final Future<HttpClientResponse> Function()? onClose;
+  final void Function()? onAbort;
+
+  @override
+  bool followRedirects = true;
+  @override
+  int maxRedirects = 5;
+  @override
+  bool persistentConnection = true;
+  @override
+  bool bufferOutput = true;
+  @override
+  int contentLength = -1;
+  @override
+  final HttpHeaders headers = _StubHttpHeaders();
+
+  @override
+  void add(List<int> data) {}
+
+  @override
+  void abort([Object? exception, StackTrace? stackTrace]) => onAbort?.call();
+
+  @override
+  Future<HttpClientResponse> close() =>
+      onClose?.call() ?? Future<HttpClientResponse>.error(StateError('unused'));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _StubHttpHeaders implements HttpHeaders {
+  @override
+  int contentLength = -1;
+  @override
+  bool chunkedTransferEncoding = false;
+
+  @override
+  List<String>? operator [](String name) => null;
+
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
+
+  @override
+  void forEach(void Function(String name, List<String> values) action) {}
+
+  @override
+  String? value(String name) => null;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _StubHttpClientResponse extends Stream<List<int>>
+    implements HttpClientResponse {
+  _StubHttpClientResponse({required this.statusCode, this.onCancel});
+
+  @override
+  final int statusCode;
+  final void Function()? onCancel;
+
+  @override
+  final HttpHeaders headers = _StubHttpHeaders();
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int> event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    late final StreamController<List<int>> controller;
+    controller = StreamController<List<int>>(onCancel: onCancel);
+    return controller.stream.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

@@ -32,6 +32,46 @@ final class CockpitWorldAssetStore {
   final int maxMemoryCacheBytes;
   final Map<String, Uint8List> _assets = <String, Uint8List>{};
   int _totalBytes = 0;
+  Future<void>? _opChain;
+
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final previous = _opChain;
+    final completer = Completer<void>();
+    final nextChain = completer.future;
+    _opChain = nextChain;
+
+    Future<T> run() {
+      late final Future<T> result;
+      try {
+        result = action();
+      } on Object {
+        if (identical(_opChain, nextChain)) {
+          _opChain = null;
+        }
+        completer.complete();
+        rethrow;
+      }
+      return result.whenComplete(() {
+        if (identical(_opChain, nextChain)) {
+          _opChain = null;
+        }
+        completer.complete();
+      });
+    }
+
+    if (previous == null) {
+      return run();
+    }
+    return previous.then((_) => run());
+  }
+
+  void _recomputeTotalBytes() {
+    var total = 0;
+    for (final bytes in _assets.values) {
+      total += bytes.length;
+    }
+    _totalBytes = total;
+  }
 
   int get totalBytes => _totalBytes;
 
@@ -76,8 +116,21 @@ final class CockpitWorldAssetStore {
     String expectedSha256,
     Stream<List<int>> stream, {
     int? contentLength,
+  }) => _serialized(
+    () => _putStreamUnlocked(
+      expectedSha256,
+      stream,
+      contentLength: contentLength,
+    ),
+  );
+
+  Future<int> _putStreamUnlocked(
+    String expectedSha256,
+    Stream<List<int>> stream, {
+    int? contentLength,
   }) async {
     final digest = validateSha256(expectedSha256);
+    _recomputeTotalBytes();
     final existingSize = _assets[digest]?.length ?? 0;
     final baseTotal = _totalBytes - existingSize;
 
@@ -144,7 +197,7 @@ final class CockpitWorldAssetStore {
 
     final bytes = builder.takeBytes();
     _assets[digest] = bytes;
-    _totalBytes = baseTotal + bytes.length;
+    _recomputeTotalBytes();
     return bytes.length;
   }
 
@@ -160,21 +213,16 @@ final class CockpitWorldAssetStore {
     return bytes;
   }
 
-  void retainOnly(Set<String> activeSha256s) {
+  Future<void> retainOnly(Set<String> activeSha256s) => _serialized(() async {
     final removed = <String>[
       for (final key in _assets.keys)
         if (!activeSha256s.contains(key)) key,
     ];
     for (final digest in removed) {
-      final bytes = _assets.remove(digest);
-      if (bytes != null) {
-        _totalBytes -= bytes.length;
-      }
+      _assets.remove(digest);
     }
-    if (_totalBytes < 0) {
-      _totalBytes = 0;
-    }
-  }
+    _recomputeTotalBytes();
+  });
 
-  void clear() => retainOnly(const <String>{});
+  Future<void> clear() => retainOnly(const <String>{});
 }

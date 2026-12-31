@@ -5,6 +5,9 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import '../foundation/cockpit_crash_evidence_collector.dart';
+import '../worker/cockpit_worker_logger.dart';
+import 'cockpit_handoff_builder.dart';
 import 'cockpit_suite_report_bundle_assembler.dart';
 import 'cockpit_suite_report_renderer.dart';
 
@@ -12,10 +15,14 @@ final class CockpitSuiteReportFiles {
   CockpitSuiteReportFiles(
     Map<CockpitTestReportFormat, String> paths, {
     required this.manifestPath,
+    this.handoffLonPath,
+    this.handoffJsonPath,
   }) : paths = Map<CockpitTestReportFormat, String>.unmodifiable(paths);
 
   final Map<CockpitTestReportFormat, String> paths;
   final String manifestPath;
+  final String? handoffLonPath;
+  final String? handoffJsonPath;
 }
 
 final class CockpitSuiteReportWriter {
@@ -23,17 +30,29 @@ final class CockpitSuiteReportWriter {
     CockpitSuiteReportRenderer renderer = const CockpitSuiteReportRenderer(),
     CockpitSuiteReportBundleAssembler assembler =
         const CockpitSuiteReportBundleAssembler(),
+    CockpitHandoffBuilder handoffBuilder = const CockpitHandoffBuilder(),
+    CockpitCrashEvidenceCollector? crashEvidenceCollector,
   }) : _renderer = renderer,
-       _assembler = assembler;
+       _assembler = assembler,
+       _handoffBuilder = handoffBuilder,
+       _crashEvidenceCollector = crashEvidenceCollector;
 
   final CockpitSuiteReportRenderer _renderer;
   final CockpitSuiteReportBundleAssembler _assembler;
+  final CockpitHandoffBuilder _handoffBuilder;
+  final CockpitCrashEvidenceCollector? _crashEvidenceCollector;
 
   Future<CockpitSuiteReportFiles> write({
     required CockpitTestSuiteReport report,
     required String runRoot,
     required String sourceRunRoot,
     required Iterable<CockpitArtifactResource> artifactResources,
+    CockpitWorkerLogRedactor? redactor,
+    String? activeWorld,
+    List<String> recentErrors = const <String>[],
+    List<CockpitCrashEvidenceSummary> crashSummaries =
+        const <CockpitCrashEvidenceSummary>[],
+    String? reproduceCommand,
   }) async {
     await _prepareRoot(runRoot);
     final plan = await _assembler.assemble(
@@ -67,11 +86,91 @@ final class CockpitSuiteReportWriter {
       await _writeImmutable(target, content);
       outputs[format] = target;
     }
+
+    String? handoffLonPath;
+    String? handoffJsonPath;
+    if (report.outcome != CockpitRunOutcome.passed) {
+      final collectedCrashes = await _collectCrashSummaries(
+        report: report,
+        initial: crashSummaries,
+      );
+      final verifiedArtifacts = <String>[
+        for (final path in outputs.values)
+          p.relative(path, from: runRoot).replaceAll('\\', '/'),
+        for (final copy in plan.artifactCopies) copy.artifact.relativePath,
+      ];
+      final errors = <String>[
+        ...recentErrors,
+        if (report.failure case final failure?) failure.primary.message,
+      ];
+      final envWorld = report.environment['world'];
+      final handoff = _handoffBuilder.build(
+        report: report,
+        redactor: redactor,
+        activeWorld: activeWorld ?? (envWorld is String ? envWorld : null),
+        recentErrors: errors,
+        crashSummaries: collectedCrashes,
+        reproduceCommand: reproduceCommand,
+        verifiedArtifacts: verifiedArtifacts,
+      );
+      handoffLonPath = p.join(runRoot, 'handoff.lon');
+      handoffJsonPath = p.join(runRoot, 'handoff.json');
+      await _writeImmutable(handoffLonPath, handoff.lonText);
+      await _writeImmutable(handoffJsonPath, handoff.jsonText);
+    }
+
     final manifestPath = p.join(runRoot, 'manifest.json');
     final manifest = await _manifest(runRoot, plan);
     await _writeImmutable(manifestPath, _json(manifest.toJson()));
     await _verifyManifest(runRoot, manifest);
-    return CockpitSuiteReportFiles(outputs, manifestPath: manifestPath);
+    return CockpitSuiteReportFiles(
+      outputs,
+      manifestPath: manifestPath,
+      handoffLonPath: handoffLonPath,
+      handoffJsonPath: handoffJsonPath,
+    );
+  }
+
+  Future<List<CockpitCrashEvidenceSummary>> _collectCrashSummaries({
+    required CockpitTestSuiteReport report,
+    required List<CockpitCrashEvidenceSummary> initial,
+  }) async {
+    final summaries = <CockpitCrashEvidenceSummary>[...initial];
+    final rawPlatform = report.environment['platform'];
+    final platform = rawPlatform is String
+        ? rawPlatform.trim().toLowerCase()
+        : null;
+    if (platform == null || platform.isEmpty) return summaries;
+    final rawDevice =
+        report.environment['device'] ?? report.environment['deviceId'];
+    final deviceId = rawDevice is String && rawDevice.trim().isNotEmpty
+        ? rawDevice.trim()
+        : null;
+    final rawAppId = report.environment['appId'];
+    final appId = rawAppId is String && rawAppId.trim().isNotEmpty
+        ? rawAppId.trim()
+        : null;
+    final shouldProbe =
+        _crashEvidenceCollector != null ||
+        platform == 'macos' ||
+        platform == 'ios' ||
+        (platform == 'android' && (deviceId != null || appId != null));
+    if (!shouldProbe) return summaries;
+    final collector =
+        _crashEvidenceCollector ?? const CockpitCrashEvidenceCollector();
+    try {
+      summaries.addAll(
+        await collector.collectPlatformCrashSummaries(
+          platform: platform,
+          appIdentifier: appId,
+          deviceId: deviceId,
+          since: report.startedAt,
+        ),
+      );
+    } on Object {
+      // Crash collection is best-effort evidence for failure triage.
+    }
+    return summaries;
   }
 
   Future<void> _writeStructuredFiles(
@@ -386,6 +485,8 @@ String _fileKind(String relativePath) {
   if (relativePath == 'index.html') return 'report.index';
   if (relativePath == 'junit.xml') return 'report.junit';
   if (relativePath == 'summary.md') return 'report.summary';
+  if (relativePath == 'handoff.lon') return 'report.handoff.lon';
+  if (relativePath == 'handoff.json') return 'report.handoff.json';
   if (relativePath == 'run/run.json') return 'report.run';
   if (relativePath == 'run/events.jsonl') return 'report.events';
   if (relativePath.endsWith('/case.json')) return 'report.case';
@@ -413,6 +514,7 @@ String _mediaType(String relativePath) {
   final extension = p.posix.extension(relativePath).toLowerCase();
   return switch (extension) {
     '.json' => 'application/json',
+    '.lon' => 'application/lon',
     '.jsonl' => 'application/x-ndjson',
     '.xml' => 'application/xml',
     '.html' => 'text/html',

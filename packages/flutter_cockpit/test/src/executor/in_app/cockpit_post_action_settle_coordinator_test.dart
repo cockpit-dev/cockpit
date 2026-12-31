@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
+import 'package:flutter_cockpit/src/executor/cockpit_execution_cancellation_token.dart';
 import 'package:flutter_cockpit/src/executor/in_app/cockpit_post_action_settle_coordinator.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -95,6 +96,32 @@ void main() {
         transitionWatch.elapsed,
         greaterThanOrEqualTo(const Duration(milliseconds: 160)),
       );
+      final token = CockpitExecutionCancellationToken();
+      final cancelContext = _buildContext(
+        policy: const CockpitInteractionPolicy(
+          uiIdleQuietWindow: Duration(milliseconds: 16),
+          uiIdleTimeout: Duration(milliseconds: 100),
+          preActionVisualDelay: Duration.zero,
+          actionVisualDelay: Duration.zero,
+          routeTransitionVisualDelay: Duration.zero,
+        ),
+        onWaitTick: (_) async {},
+        cancellationToken: token,
+      );
+      final cancelCoordinator = CockpitPostActionSettleCoordinator(
+        context: cancelContext,
+        usesTestBinding: () => false,
+        isRouteTransitioning: () => false,
+      );
+      token.cancel('abort-commit');
+      await expectLater(
+        cancelCoordinator.stabilizeAfterAction(
+          '/',
+          commandType: CockpitCommandType.tap,
+          waitForRouteTargets: (_) async => false,
+        ),
+        throwsA(isA<CockpitExecutionCancelledException>()),
+      );
     },
     timeout: const Timeout(Duration(seconds: 30)),
   );
@@ -103,6 +130,7 @@ void main() {
 CockpitInAppCommandContext _buildContext({
   required CockpitInteractionPolicy policy,
   required CockpitWaitTickHandler onWaitTick,
+  CockpitExecutionCancellationToken? cancellationToken,
 }) {
   final registry = CockpitTargetRegistry(routeName: '/');
   return CockpitInAppCommandContext(
@@ -133,5 +161,6 @@ CockpitInAppCommandContext _buildContext({
     routeNameSynchronizer: null,
     platform: 'android',
     transportType: 'test',
+    cancellationToken: cancellationToken,
   );
 }

@@ -62,19 +62,33 @@ CockpitLeafCommand cockpitDevDescribeAppCommand(
   name: 'describe-app',
   description:
       'Read app-authored state, derived settings, and registered actions.',
-  example: 'cockpit dev describe-app',
+  example: 'cockpit dev describe-app --namespace auth',
   defaultTimeout: const Duration(seconds: 30),
-  configure: cockpitAddDevSessionOption,
+  configure: (parser) {
+    cockpitAddDevSessionOption(parser);
+    parser.addMultiOption(
+      'namespace',
+      help: 'Filter app-authored state contributors to this namespace.',
+    );
+  },
   action: (arguments) async {
     if (arguments.rest.isNotEmpty) {
       throw const FormatException('dev describe-app takes no arguments.');
     }
+    final namespaces = arguments
+        .multiOption('namespace')
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toList(growable: false);
     return dev.runCommand(
       await runtime.resolveDevelopmentSession(arguments.option('session')),
       action: 'describe-app',
       command: dev.command(
         type: CockpitCommandType.describeApp,
         timeout: runtime.operationTimeout,
+        parameters: <String, Object?>{
+          if (namespaces.isNotEmpty) 'namespaces': namespaces,
+        },
       ),
     );
   },
@@ -180,9 +194,7 @@ CockpitLeafCommand cockpitDevGotoCommand(
     }
     final path = arguments.rest.single.trim();
     final rawQuery = arguments.multiOption('query');
-    final query = rawQuery.isEmpty
-        ? null
-        : cockpitParseAppActionArguments(rawQuery);
+    final query = rawQuery.isEmpty ? null : _parseQueryPairs(rawQuery);
     final rawParams = arguments.option('params');
     Map<String, Object?>? params;
     if (rawParams != null) {
@@ -297,6 +309,27 @@ Object? _coerceScalar(String value) {
   } on FormatException {
     return value;
   }
+}
+
+Map<String, String> _parseQueryPairs(Iterable<String> raw) {
+  final query = <String, String>{};
+  for (final entry in raw) {
+    final separator = entry.indexOf('=');
+    if (separator < 1) {
+      throw FormatException(
+        '--query arguments must use KEY=VALUE syntax: $entry',
+      );
+    }
+    final key = entry.substring(0, separator).trim();
+    if (key.isEmpty) {
+      throw FormatException('--query keys cannot be empty: $entry');
+    }
+    if (query.containsKey(key)) {
+      throw FormatException('--query key "$key" was passed twice.');
+    }
+    query[key] = entry.substring(separator + 1);
+  }
+  return query;
 }
 
 Object _decodeJson(String source, String what) {

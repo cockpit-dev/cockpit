@@ -199,6 +199,12 @@ void main() {
         'access_token': 'mock-token-1',
         'name': 'Ada',
       });
+
+      // --include-assets requires --out so bodyFile assets are never dangling.
+      await expectLater(
+        service.capture(sessionReference: '1', includeAssets: true),
+        throwsFormatException,
+      );
     },
   );
 }

@@ -155,7 +155,7 @@ void main() {
     await store.putBytes(shaB, b);
     expect(store.totalBytes, 9);
 
-    store.retainOnly(<String>{shaB});
+    await store.retainOnly(<String>{shaB});
     expect(store.contains(shaA), isFalse);
     expect(store.contains(shaB), isTrue);
     expect(store.totalBytes, 4);
@@ -186,11 +186,54 @@ void main() {
       await store.putBytes(shaB, b);
       File('${tempDir.path}/stray.tmp.99').writeAsStringSync('garbage');
 
-      store.retainOnly(<String>{shaA});
+      await store.retainOnly(<String>{shaA});
       expect(File('${tempDir.path}/$shaA').existsSync(), isTrue);
       expect(File('${tempDir.path}/$shaB').existsSync(), isFalse);
       expect(File('${tempDir.path}/stray.tmp.99').existsSync(), isFalse);
       expect(store.totalBytes, 4);
+    },
+  );
+
+  test(
+    'serializes concurrent putStream and retainOnly to preserve total cap',
+    () async {
+      final store = CockpitWorldAssetStore(
+        directory: tempDir,
+        maxAssetBytes: 16,
+        maxTotalBytes: 20,
+      );
+      final a = Uint8List.fromList(List<int>.filled(12, 1));
+      final b = Uint8List.fromList(List<int>.filled(12, 2));
+      final shaA = await _sha256WithOpensslOrFallback(a);
+      final shaB = await _sha256WithOpensslOrFallback(b);
+
+      final ctrlA = StreamController<List<int>>();
+      final ctrlB = StreamController<List<int>>();
+
+      final uploadA = store.putStream(shaA, ctrlA.stream, contentLength: 12);
+      final uploadB = store.putStream(shaB, ctrlB.stream, contentLength: 12);
+      final gc = store.retainOnly(<String>{shaA});
+
+      ctrlA.add(a);
+      unawaited(ctrlA.close());
+      ctrlB.add(b);
+      unawaited(ctrlB.close());
+
+      expect(await uploadA, 12);
+      await expectLater(
+        uploadB,
+        throwsA(
+          isA<CockpitWorldAssetException>().having(
+            (e) => e.code,
+            'code',
+            'assetTotalLimitExceeded',
+          ),
+        ),
+      );
+      await gc;
+      expect(store.contains(shaA), isTrue);
+      expect(store.contains(shaB), isFalse);
+      expect(store.totalBytes, 12);
     },
   );
 }

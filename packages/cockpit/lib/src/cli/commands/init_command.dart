@@ -34,7 +34,7 @@ final class CockpitScaffoldResult {
   };
 }
 
-/// Scaffolds an isolated Cockpit 5.0 setup without modifying `lib/`.
+/// Scaffolds an isolated Cockpit setup without modifying `lib/`.
 CockpitScaffoldResult cockpitScaffoldProject({
   required String projectDirectory,
   bool force = false,
@@ -141,7 +141,7 @@ CockpitLeafCommand cockpitInitCommand(
 }) => CockpitLeafCommand(
   runtime: runtime,
   name: 'init',
-  description: 'Scaffold an isolated Cockpit 5.0 setup without touching lib/.',
+  description: 'Scaffold an isolated Cockpit setup without touching lib/.',
   example: 'cockpit init --dry-run',
   configure: (parser) => parser
     ..addOption(

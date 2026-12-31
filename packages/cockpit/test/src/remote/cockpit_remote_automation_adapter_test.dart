@@ -287,5 +287,187 @@ void main() {
         'screenshotDiff',
       ]),
     );
+    expect(
+      execution.result.locatorResolution?.matchedSignals['comparisonMode'],
+      'exact',
+    );
+    expect(
+      execution.result.locatorResolution?.matchedSignals['actualSize'],
+      '{"width":2,"height":2}',
+    );
   });
+
+  test(
+    'assertScreenshot supports {selector} ignoreRegions and rejects extra fields, unsupported constraints, and empty crop nodes',
+    () async {
+      final workspace = await Directory.systemTemp.createTemp(
+        'cockpit-remote-ignore-',
+      );
+      addTearDown(() async => workspace.delete(recursive: true));
+      await Directory('${workspace.path}/baselines').create(recursive: true);
+
+      final baseline = img.Image(width: 20, height: 20, numChannels: 4);
+      img.fill(baseline, color: img.ColorRgba8(240, 240, 240, 255));
+      await File(
+        '${workspace.path}/baselines/clock.png',
+      ).writeAsBytes(img.encodePng(baseline));
+
+      // Actual differs inside the top-left 10x10 clock region only.
+      final actual = img.Image(width: 20, height: 20, numChannels: 4);
+      img.fill(actual, color: img.ColorRgba8(240, 240, 240, 255));
+      for (var y = 0; y < 10; y += 1) {
+        for (var x = 0; x < 10; x += 1) {
+          actual.setPixelRgba(x, y, 10, 10, 10, 255);
+        }
+      }
+      final actualPng = img.encodePng(actual);
+      var emptyCrop = false;
+      CockpitLocator? lastSelector;
+
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+      server.listen((request) async {
+        request.response.headers.contentType = ContentType.json;
+        if (request.method == 'GET' && request.uri.path == '/style') {
+          final selectorParam = request.uri.queryParameters['selector'];
+          lastSelector = selectorParam == null
+              ? null
+              : CockpitSelector.parse(selectorParam);
+          final isCrop = lastSelector?.key == 'missing_crop';
+          request.response.write(
+            jsonEncode(
+              CockpitStyleSnapshot(
+                viewportWidth: 20,
+                viewportHeight: 20,
+                devicePixelRatio: 1,
+                totalVisited: 1,
+                truncated: false,
+                nodes: isCrop && emptyCrop
+                    ? const <CockpitStyleNode>[]
+                    : <CockpitStyleNode>[
+                        CockpitStyleNode(
+                          id: 'clock-1',
+                          widgetType: 'Text',
+                          rect: CockpitStyleRect(
+                            x: 0,
+                            y: 0,
+                            width: 10,
+                            height: 10,
+                          ),
+                        ),
+                      ],
+              ).toJson(),
+            ),
+          );
+        } else if (request.method == 'POST' &&
+            request.uri.path == '/commands/execute') {
+          final body = jsonDecode(await utf8.decoder.bind(request).join());
+          final command = CockpitCommand.fromJson(
+            Map<String, Object?>.from(body as Map<Object?, Object?>),
+          );
+          request.response.write(
+            jsonEncode(
+              CockpitRemoteCommandResponse(
+                result: CockpitCommandResult(
+                  success: true,
+                  commandId: command.commandId,
+                  commandType: command.commandType,
+                  durationMs: 3,
+                  artifacts: const <CockpitArtifactRef>[
+                    CockpitArtifactRef(
+                      role: 'screenshot',
+                      relativePath: 'screenshots/clock.png',
+                    ),
+                  ],
+                ),
+                artifactPayloads: <CockpitRemoteArtifactPayload>[
+                  CockpitRemoteArtifactPayload(
+                    artifact: const CockpitArtifactRef(
+                      role: 'screenshot',
+                      relativePath: 'screenshots/clock.png',
+                    ),
+                    bytes: actualPng,
+                  ),
+                ],
+              ).toJson(),
+            ),
+          );
+        } else {
+          request.response.statusCode = HttpStatus.notFound;
+        }
+        await request.response.close();
+      });
+
+      final adapter = CockpitRemoteAutomationAdapter(
+        client: CockpitRemoteSessionClient(
+          baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        ),
+        workspaceRoot: workspace.path,
+      );
+
+      final ok = await adapter.execute(
+        CockpitCommand(
+          commandId: 'ignore-selector-ok',
+          commandType: CockpitCommandType.assertScreenshot,
+          parameters: const <String, Object?>{
+            'baseline': 'baselines/clock.png',
+            'pixelTolerance': 0,
+            'maxDifferingPixelRatio': 0,
+            'ignoreRegions': <Object?>[
+              <String, Object?>{'selector': '@clock'},
+            ],
+          },
+        ),
+      );
+      expect(ok.result.success, isTrue, reason: '${ok.result.error?.message}');
+      expect(lastSelector?.key, 'clock');
+
+      final extraField = await adapter.execute(
+        CockpitCommand(
+          commandId: 'ignore-extra-field',
+          commandType: CockpitCommandType.assertScreenshot,
+          parameters: const <String, Object?>{
+            'baseline': 'baselines/clock.png',
+            'ignoreRegions': <Object?>[
+              <String, Object?>{'selector': '@clock', 'extra': true},
+            ],
+          },
+        ),
+      );
+      expect(extraField.result.success, isFalse);
+      expect(extraField.result.error?.message, contains('unknown field'));
+
+      final unsupportedNative = await adapter.execute(
+        CockpitCommand(
+          commandId: 'ignore-native-id',
+          commandType: CockpitCommandType.assertScreenshot,
+          parameters: const <String, Object?>{
+            'baseline': 'baselines/clock.png',
+            'ignoreRegions': <Object?>[
+              <String, Object?>{'nativeId': 'com.example:id/clock'},
+            ],
+          },
+        ),
+      );
+      expect(unsupportedNative.result.success, isFalse);
+      expect(unsupportedNative.result.error?.message, contains('nativeId'));
+
+      emptyCrop = true;
+      final missingCrop = await adapter.execute(
+        CockpitCommand(
+          commandId: 'ignore-empty-crop',
+          commandType: CockpitCommandType.assertScreenshot,
+          locator: const CockpitLocator(key: 'missing_crop'),
+          parameters: const <String, Object?>{
+            'baseline': 'baselines/clock.png',
+            'ignoreRegions': <Object?>[
+              <String, Object?>{'selector': '@clock'},
+            ],
+          },
+        ),
+      );
+      expect(missingCrop.result.success, isFalse);
+      expect(missingCrop.result.error?.message, contains('crop locator'));
+    },
+  );
 }

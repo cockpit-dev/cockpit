@@ -142,10 +142,15 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
   }
 
   Route<dynamic> _buildRoute(RouteSettings settings) {
+    final normalizedName = _normalizeRouteName(settings.name);
+    final normalizedSettings = normalizedName == settings.name
+        ? settings
+        : RouteSettings(name: normalizedName, arguments: settings.arguments);
+    final routePath = Uri.tryParse(normalizedName)?.path ?? normalizedName;
     return MaterialPageRoute<void>(
-      settings: settings,
+      settings: normalizedSettings,
       builder: (context) {
-        switch (settings.name) {
+        switch (routePath) {
           case '/today':
             return TodayScreen(
               service: _service,
@@ -292,6 +297,21 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
       'compactMode': settings.compactMode,
       'checkedAt': now.toUtc().toIso8601String(),
     };
+  }
+
+  String _normalizeRouteName(String? raw) {
+    if (raw == null || raw.isEmpty) {
+      return '/inbox';
+    }
+    final uri = Uri.tryParse(raw);
+    if (uri == null || !uri.hasScheme) {
+      return raw.startsWith('/') ? raw : '/$raw';
+    }
+    final rawPath = uri.host.isEmpty ? uri.path : '/${uri.host}${uri.path}';
+    final normalizedPath = rawPath.isEmpty
+        ? '/inbox'
+        : (rawPath.startsWith('/') ? rawPath : '/$rawPath');
+    return uri.hasQuery ? '$normalizedPath?${uri.query}' : normalizedPath;
   }
 
   Widget _fallbackScreen() {

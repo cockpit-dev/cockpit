@@ -1561,8 +1561,8 @@ class Translations$recorder$en {
 		other: '${n} assertions',
 	);
 
-	/// en: 'Replay: cockpit verify {{file}}'
-	String verifyCommand({required Object file}) => 'Replay: cockpit verify ${file}';
+	/// en: 'Replay: cockpit verify --case {{file}}'
+	String verifyCommand({required Object file}) => 'Replay: cockpit verify --case ${file}';
 
 	late final Translations$recorder$phase$en phase = Translations$recorder$phase$en.internal(_root);
 	late final Translations$recorder$kind$en kind = Translations$recorder$kind$en.internal(_root);
@@ -1635,6 +1635,9 @@ class Translations$settings$en {
 
 	/// en: 'YOLO mode enables full local device, command, and world control for interactive debugging and E2E runs.'
 	String get policyYoloHint => 'YOLO mode enables full local device, command, and world control for interactive debugging and E2E runs.';
+
+	/// en: 'Running daemon is still {{live}}; restart to apply {{pending}}.'
+	String pendingPolicyNotice({required Object live, required Object pending}) => 'Running daemon is still ${live}; restart to apply ${pending}.';
 
 	/// en: 'Workspace & history'
 	String get workspaceTitle => 'Workspace & history';
@@ -4042,7 +4045,7 @@ extension on Translations {
 			'recorder.copyWorldYaml' => 'Copy world YAML',
 			'recorder.worldYamlCopied' => 'World YAML copied',
 			'recorder.assertionsBadge' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('en'))(n, one: '${n} assertion', other: '${n} assertions', ), 
-			'recorder.verifyCommand' => ({required Object file}) => 'Replay: cockpit verify ${file}',
+			'recorder.verifyCommand' => ({required Object file}) => 'Replay: cockpit verify --case ${file}',
 			'recorder.phase.idle' => 'Idle',
 			'recorder.phase.recording' => 'Recording',
 			'recorder.phase.paused' => 'Paused',
@@ -4075,6 +4078,7 @@ extension on Translations {
 			'settings.restartWithPolicy' => 'Restart with policy',
 			'settings.policyRestrictedHint' => 'Restricted mode blocks privileged operations such as target.launch, command.run, and world.apply.',
 			'settings.policyYoloHint' => 'YOLO mode enables full local device, command, and world control for interactive debugging and E2E runs.',
+			'settings.pendingPolicyNotice' => ({required Object live, required Object pending}) => 'Running daemon is still ${live}; restart to apply ${pending}.',
 			'settings.workspaceTitle' => 'Workspace & history',
 			'settings.workspaceDescription' => 'Review active workspace binding and recently opened test documents.',
 			'settings.activeWorkspaceLabel' => 'Active workspace',

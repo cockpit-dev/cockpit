@@ -234,6 +234,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
   late final CockpitWaitAndAssertExecutor _waitAndAssertExecutor;
   late final _CockpitCommandQueue _commandQueue = _CockpitCommandQueue();
   String? _inAppClipboardText;
+  bool _platformClipboardSynced = false;
 
   CockpitTargetRegistry get _registry => _context.registry;
   CockpitCaptureHandler? get _captureHandler => _context.captureHandler;
@@ -5864,10 +5865,14 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
         if (actionNames.isNotEmpty) {
           appState['actions'] = actionNames;
         }
+        appState['extensions'] = summary['extensions'];
         appState['stateNamespaces'] = summary['stateNamespaces'];
         appState['actionDescriptors'] = summary['actions'];
         appState['routes'] = summary['routes'];
         appState['worldTransports'] = summary['worldTransports'];
+        appState['widgetAdapters'] = summary['widgetAdapters'];
+        appState['idleContributors'] = summary['idleContributors'];
+        appState['commandInterceptors'] = summary['commandInterceptors'];
       } else if (actions != null) {
         appState['actions'] = actions.keys.toList(growable: false)..sort();
       }
@@ -6248,6 +6253,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       );
     }
     final completer = Completer<bool>();
+    var awaitingReply = true;
     const codec = JSONMethodCodec();
     final message = codec.encodeMethodCall(
       MethodCall('pushRouteInformation', <String, Object?>{'location': url}),
@@ -6256,13 +6262,35 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       SystemChannels.navigation.name,
       message,
       (ByteData? reply) {
-        if (!completer.isCompleted) {
+        if (completer.isCompleted) {
+          return;
+        }
+        try {
           final decoded = reply == null ? null : codec.decodeEnvelope(reply);
           completer.complete(decoded == true);
+        } on Object catch (error, stackTrace) {
+          if (awaitingReply) {
+            completer.completeError(error, stackTrace);
+          } else {
+            completer.complete(false);
+          }
         }
       },
     );
-    final handled = completer.isCompleted ? await completer.future : false;
+    awaitingReply = false;
+    final bool handled;
+    try {
+      handled = completer.isCompleted ? await completer.future : false;
+    } on Object catch (error) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError(
+          code: 'deepLinkFailed',
+          message: 'openDeepLink platform reply failed: $error',
+        ),
+      );
+    }
     try {
       await _context.postActionSettler();
     } on Object {
@@ -6344,19 +6372,23 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       );
     }
     _inAppClipboardText = text;
-    var platformSynced = false;
-    if (!kIsWeb) {
-      final clipboardTimeout = _platformClipboardTimeout(command, stopwatch);
-      if (clipboardTimeout > Duration.zero) {
-        try {
-          await Clipboard.setData(
-            ClipboardData(text: text),
-          ).timeout(clipboardTimeout);
-          platformSynced = true;
-        } on Object {
-          // Keep deterministic internal clipboard state when the platform
-          // clipboard channel is unavailable or rejects background access.
+    _platformClipboardSynced = false;
+    final clipboardTimeout = _platformClipboardTimeout(command, stopwatch);
+    if (clipboardTimeout > Duration.zero) {
+      try {
+        await Clipboard.setData(
+          ClipboardData(text: text),
+        ).timeout(clipboardTimeout);
+        final probeTimeout = _platformClipboardTimeout(command, stopwatch);
+        if (probeTimeout > Duration.zero) {
+          final probe = await Clipboard.getData(
+            Clipboard.kTextPlain,
+          ).timeout(probeTimeout);
+          _platformClipboardSynced = probe?.text == text;
         }
+      } on Object {
+        // Keep deterministic internal clipboard state when the platform
+        // clipboard channel is unavailable or rejects background access.
       }
     }
     return _successExecution(
@@ -6364,7 +6396,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       durationMs: stopwatch.elapsedMilliseconds,
       actionResult: <String, Object?>{
         'length': text.length,
-        'platformSynced': platformSynced,
+        'platformSynced': _platformClipboardSynced,
       },
     );
   }
@@ -6374,25 +6406,32 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     Stopwatch stopwatch,
   ) async {
     var text = _inAppClipboardText ?? '';
-    if (!kIsWeb) {
-      final clipboardTimeout = _platformClipboardTimeout(command, stopwatch);
-      if (clipboardTimeout > Duration.zero) {
-        try {
-          final platformText = (await Clipboard.getData(
-            Clipboard.kTextPlain,
-          ).timeout(clipboardTimeout))?.text;
-          if (platformText != null) {
-            text = platformText;
-          }
-        } on Object {
-          // Fall back to the deterministic internal clipboard value.
+    var source = 'inAppFallback';
+    final clipboardTimeout = _platformClipboardTimeout(command, stopwatch);
+    if (clipboardTimeout > Duration.zero) {
+      try {
+        final data = await Clipboard.getData(
+          Clipboard.kTextPlain,
+        ).timeout(clipboardTimeout);
+        final platformText = data?.text;
+        if (platformText != null) {
+          text = platformText;
+          _inAppClipboardText = platformText;
+          _platformClipboardSynced = true;
+          source = 'platform';
+        } else if (_platformClipboardSynced) {
+          text = '';
+          _inAppClipboardText = '';
+          source = 'platform';
         }
+      } on Object {
+        // Fall back to the deterministic internal clipboard value.
       }
     }
     return _successExecution(
       command: command,
       durationMs: stopwatch.elapsedMilliseconds,
-      actionResult: <String, Object?>{'text': text},
+      actionResult: <String, Object?>{'text': text, 'source': source},
     );
   }
 
@@ -6417,6 +6456,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     final Element inspectRoot;
     CockpitLocatorResolution? locatorResolution;
     Size? viewportSize;
+    Matrix4? initialTransform;
     if (command.locator != null) {
       final resolution = _resolve(command);
       if (!resolution.isSuccess) {
@@ -6443,8 +6483,14 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       inspectRoot = candidate;
       locatorResolution = resolution.locatorResolution;
       final rootBox = root?.findRenderObject();
+      final inspectBox = inspectRoot.findRenderObject();
       if (rootBox is RenderBox && rootBox.hasSize) {
         viewportSize = rootBox.size;
+        if (rootBox.attached && inspectBox != null && inspectBox.attached) {
+          initialTransform = inspectBox.getTransformTo(rootBox);
+        }
+      } else if (inspectBox != null && inspectBox.attached) {
+        initialTransform = inspectBox.getTransformTo(null);
       }
     } else {
       if (root == null) {
@@ -6464,6 +6510,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       maxNodes: maxNodes,
       viewportSize: viewportSize,
       devicePixelRatio: devicePixelRatio,
+      initialTransform: initialTransform,
     );
     return _successExecution(
       command: command,

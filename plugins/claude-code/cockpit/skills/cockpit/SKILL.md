@@ -432,11 +432,12 @@ channel rules, L4 fixtures, and custom `extensions` in one YAML/JSON/LON
 document:
 
 ```bash
+cockpit dev start --device <deviceId> --world cockpit/worlds/checkout-error.yaml
 cockpit dev world status
 cockpit dev world apply --file cockpit/worlds/checkout-error.yaml
 cockpit dev world apply --input '{schemaVersion: cockpit.world/v1 world: slow http: [{id: cart path: /api/cart* delayMs: 2000}]}'
 cockpit dev network --uri /api/cart
-cockpit dev world capture --name captured-flow --out cockpit/worlds/captured.yaml
+cockpit dev world capture --name captured-flow --out cockpit/worlds/captured.yaml --exclude-host analytics.example --include-binary --include-assets
 cockpit dev world clear
 ```
 
@@ -453,17 +454,31 @@ perf gates:
 
 ```bash
 cockpit dev inspect-style '[key="title"]' --max-nodes 50
+cockpit dev describe-app --namespace auth
 cockpit dev routes
 cockpit dev goto /tasks/42 --query tab=history --mode push
 cockpit dev actions
+cockpit record start --capture-world --exclude-host analytics.example
 cockpit record export --out flow.case.yaml --capture-world --generate-assertions --verify
 cockpit init --dry-run
 cockpit doctor
-cockpit verify --profile smoke --shard 1/3 --output-dir reports
+cockpit verify --profile smoke --shard 1/3 --output-dir reports --github-annotations
+cockpit verify --profile smoke --preflight --output-dir reports
 cockpit report merge --inputs shard-1,shard-2,shard-3 --out merged-report
 cockpit perf compare --baseline base.json --current cur.json --budget budget.yaml --out reports/perf
 cockpit daemon logs --follow
 ```
+
+`dev start`, `verify`, `case run`, and `suite run` accept `--wait-device` and
+`--isolated` for shared-device host coordination. `dev describe-app` accepts
+repeatable `--namespace <name>`. `dev world capture` and `record start|export`
+support `--exclude-host`, `--include-binary`, and `--include-assets`
+(`dev world capture --include-assets` requires `--out`); `record start|export`
+also accept `--token` for direct `--endpoint` mode, and `record start
+--capture-world` persists capture configuration and baseline state across
+stateless CLI/MCP calls. `verify` runs stateless in-process E2E and emits
+canonical `cockpit.report.bundle/v2` plus `handoff.lon` on failure; add
+`--preflight` for a compile-and-shard dry-run without launching the app.
 
 ### Batch Known Actions And Keep Output Small
 
@@ -1374,10 +1389,12 @@ after transport uncertainty and never invent a new key until `run get` proves th
 first submission does not exist.
 
 Case and suite runs reuse the current Flutter project's active development session
-when one exists. Pass `--session HANDLE` only to select another exact development
-session, or `--target-id TARGET` for an explicitly registered black-box target; the
-two selectors are mutually exclusive. Use `list --id ID` for exact lookup and add
-`--path SUBSTRING` only when mirrored templates or fixtures make an ID ambiguous.
+when one exists. Both `case run` and `suite run` accept `--wait-device` and
+`--isolated` for shared-device host coordination. Pass `--session HANDLE` only
+to select another exact development session, or `--target-id TARGET` for an
+explicitly registered black-box target; the two selectors are mutually
+exclusive. Use `list --id ID` for exact lookup and add `--path SUBSTRING` only
+when mirrored templates or fixtures make an ID ambiguous.
 
 `run events` reads a bounded resumable SSE sequence until terminal or disconnect.
 Resume with the last sequence or event ID; sequence numbers are monotonic. Do not
@@ -1417,9 +1434,11 @@ maximum.
 
 ## Public Client Control
 
-When MCP is active, typed `dev_*` tools (`dev_inspect`, `dev_inspect_style`,
-`dev_describe_app`, `dev_network_read`, `dev_errors_read`, `dev_logs_read`,
-`dev_command`) operate over the same authenticated Supervisor boundary.
+When MCP is active, the 12 typed `dev_*` tools (`dev_inspect`,
+`dev_inspect_style`, `dev_describe_app` with optional `namespaces`,
+`dev_network_read`, `dev_errors_read`, `dev_logs_read`, `dev_world`,
+`dev_routes`, `dev_goto`, `dev_actions`, `dev_diagnose`, and `dev_command`)
+operate over the same authenticated Supervisor boundary.
 
 REST is the complete external command and resource control plane. A client reads
 the live catalogs and operation schema, then executes the same advertised

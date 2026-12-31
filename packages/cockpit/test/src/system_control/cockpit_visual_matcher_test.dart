@@ -305,6 +305,75 @@ void main() {
   });
 
   test(
+    'perceptual mode detects 1px shift of a subtle low-contrast line',
+    () async {
+      final baseline = img.Image(width: 24, height: 24, numChannels: 4);
+      // Background (200, 200, 200), subtle low-contrast line (188, 188, 188)
+      // has deltaE2000 well below 10.0 so 1px neighbor forgiveness must NOT fire.
+      img.fill(baseline, color: img.ColorRgba8(200, 200, 200, 255));
+      for (var y = 4; y < 20; y += 1) {
+        baseline.setPixelRgba(10, y, 188, 188, 188, 255);
+      }
+      final shifted = img.Image(width: 24, height: 24, numChannels: 4);
+      img.fill(shifted, color: img.ColorRgba8(200, 200, 200, 255));
+      for (var y = 4; y < 20; y += 1) {
+        shifted.setPixelRgba(11, y, 188, 188, 188, 255);
+      }
+      await _writePng(workspace, 'baselines/subtle.png', baseline);
+      final shiftedFile = await _writePng(
+        workspace,
+        'actual/subtle-shift.png',
+        shifted,
+      );
+
+      final result = await CockpitVisualMatcher(workspaceRoot: workspace.path)
+          .compareScreenshotAsync(
+            screenshotPath: shiftedFile.path,
+            baselineReference: 'baselines/subtle.png',
+            pixelTolerance: 0.05,
+            maxDifferingPixelRatio: 0,
+            comparisonMode: CockpitVisualComparisonMode.perceptual,
+          );
+      expect(result.matched, isFalse);
+      expect(result.differingPixelCount, greaterThan(0));
+    },
+  );
+
+  test('rejects NaN, infinite, and negative pixelTolerance values', () async {
+    final image = img.Image(width: 4, height: 4, numChannels: 4);
+    img.fill(image, color: img.ColorRgba8(100, 100, 100, 255));
+    await _writePng(workspace, 'baselines/tol.png', image);
+    final actualFile = await _writePng(workspace, 'actual/tol.png', image);
+    final matcher = CockpitVisualMatcher(workspaceRoot: workspace.path);
+
+    for (final bad in const <double>[
+      double.nan,
+      -0.1,
+      double.infinity,
+      double.negativeInfinity,
+    ]) {
+      await expectLater(
+        matcher.compareScreenshot(
+          screenshotPath: actualFile.path,
+          baselineReference: 'baselines/tol.png',
+          pixelTolerance: bad,
+        ),
+        throwsArgumentError,
+        reason: 'compareScreenshot($bad)',
+      );
+      await expectLater(
+        matcher.compareScreenshotAsync(
+          screenshotPath: actualFile.path,
+          baselineReference: 'baselines/tol.png',
+          pixelTolerance: bad,
+        ),
+        throwsArgumentError,
+        reason: 'compareScreenshotAsync($bad)',
+      );
+    }
+  });
+
+  test(
     'ZNCC rejects textured template against flat low-contrast screenshot',
     () async {
       final template = img.Image(width: 16, height: 16, numChannels: 4);

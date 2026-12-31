@@ -9,6 +9,11 @@ profiles:
       - cockpit/e2e/suites/regression.suite.yaml
     tags:
       - acceptance
+    excludeTags:
+      - requires-system-control
+      - requires-location-travel
+      - requires-recording
+      - requires-native-black-box
     reports:
       - json
       - junit
@@ -24,5 +29,5 @@ profiles:
       - html
       - summary
     performanceBudget:
-      maxFrameBuildMs: 16
+      maxP95FrameMs: 16
     timeoutMs: 240000

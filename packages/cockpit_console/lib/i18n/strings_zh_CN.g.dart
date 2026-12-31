@@ -672,7 +672,7 @@ class _Translations$recorder$zh_CN extends Translations$recorder$en {
 	@override String assertionsBadge({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('zh'))(n,
 		other: '${n} 条断言',
 	);
-	@override String verifyCommand({required Object file}) => '回放：cockpit verify ${file}';
+	@override String verifyCommand({required Object file}) => '回放：cockpit verify --case ${file}';
 	@override late final _Translations$recorder$phase$zh_CN phase = _Translations$recorder$phase$zh_CN._(_root);
 	@override late final _Translations$recorder$kind$zh_CN kind = _Translations$recorder$kind$zh_CN._(_root);
 }
@@ -704,6 +704,7 @@ class _Translations$settings$zh_CN extends Translations$settings$en {
 	@override String get restartWithPolicy => '按当前策略重启';
 	@override String get policyRestrictedHint => '受限模式会拦截 target.launch、command.run 和 world.apply 等高权限操作。';
 	@override String get policyYoloHint => 'YOLO 模式为交互调试和端到端运行开启本地设备、命令与 World 完全控制。';
+	@override String pendingPolicyNotice({required Object live, required Object pending}) => '当前运行中的守护进程仍为 ${live}，重启后将应用 ${pending}。';
 	@override String get workspaceTitle => '工作区与历史';
 	@override String get workspaceDescription => '查看当前工作区绑定与最近打开的测试文档。';
 	@override String get activeWorkspaceLabel => '当前工作区';
@@ -2288,7 +2289,7 @@ extension on TranslationsZhCn {
 			'recorder.copyWorldYaml' => '复制 World YAML',
 			'recorder.worldYamlCopied' => '已复制 World YAML',
 			'recorder.assertionsBadge' => ({required num n}) => (_root.$meta.cardinalResolver ?? PluralResolvers.cardinal('zh'))(n, other: '${n} 条断言', ), 
-			'recorder.verifyCommand' => ({required Object file}) => '回放：cockpit verify ${file}',
+			'recorder.verifyCommand' => ({required Object file}) => '回放：cockpit verify --case ${file}',
 			'recorder.phase.idle' => '空闲',
 			'recorder.phase.recording' => '录制中',
 			'recorder.phase.paused' => '已暂停',
@@ -2321,6 +2322,7 @@ extension on TranslationsZhCn {
 			'settings.restartWithPolicy' => '按当前策略重启',
 			'settings.policyRestrictedHint' => '受限模式会拦截 target.launch、command.run 和 world.apply 等高权限操作。',
 			'settings.policyYoloHint' => 'YOLO 模式为交互调试和端到端运行开启本地设备、命令与 World 完全控制。',
+			'settings.pendingPolicyNotice' => ({required Object live, required Object pending}) => '当前运行中的守护进程仍为 ${live}，重启后将应用 ${pending}。',
 			'settings.workspaceTitle' => '工作区与历史',
 			'settings.workspaceDescription' => '查看当前工作区绑定与最近打开的测试文档。',
 			'settings.activeWorkspaceLabel' => '当前工作区',

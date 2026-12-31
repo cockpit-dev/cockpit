@@ -40,9 +40,10 @@ targets.
   `--capture-world`, `--generate-assertions`, and `--verify` from the CLI,
   Console, or MCP.
 - **Stateless CI & performance gates.** Run `cockpit init`, `cockpit doctor`,
-  and daemonless `cockpit verify` with DAG `--shard`, `cockpit report merge`,
-  `--wait-device` / `--isolated` host coordination, and `cockpit perf
-  compare|merge` regression gates.
+  and daemonless `cockpit verify` (in-process E2E emitting canonical
+  `cockpit.report.bundle/v2` + `handoff.lon` on failure, `--preflight`,
+  `--github-annotations`, DAG `--shard`, and `--wait-device` / `--isolated`),
+  `cockpit report merge`, and `cockpit perf compare|merge` regression gates.
 - **Real boundary coverage.** Cross system dialogs, native screens, platform
   views, WebViews, deep links, logs, runtime errors, and network evidence on
   Android, iOS, macOS, Linux, Windows, and Web black-box targets.
@@ -58,7 +59,7 @@ From the Flutter project (after the Dart-only bridge entrypoint or optional
 development module is wired):
 
 ```bash
-cockpit dev start
+cockpit dev start --world cockpit/worlds/offline.yaml
 cockpit dev inspect "Save"
 cockpit dev tap "Save"
 cockpit dev type "hello" --into "Message"
@@ -179,14 +180,20 @@ cockpit suite run --file suites/regression.yaml --idempotency-key regression-loc
 
 For stateless CI pipelines that do not run a long-lived Supervisor, scaffold
 with `cockpit init`, check host readiness with `cockpit doctor`, run DAG-sharded
-checks with `cockpit verify --profile smoke --shard 1/3 --output-dir reports`
-(supporting `--wait-device` and `--isolated` for multi-project host
-coordination), merge shards with `cockpit report merge`, and gate frame/memory
-regressions with `cockpit perf compare` and `cockpit perf merge`.
+in-process E2E checks with `cockpit verify --profile smoke --shard 1/3
+--output-dir reports` (supporting `--preflight` dry-run compilation without
+launching the app, `--github-annotations`, and `--wait-device` / `--isolated`
+host coordination; emitting canonical `cockpit.report.bundle/v2` plus
+`handoff.lon` on failure), merge shards with `cockpit report merge`, and gate
+frame/memory regressions with `cockpit perf compare` and `cockpit perf merge`.
+`cockpit case run` and `cockpit suite run` also accept `--wait-device` and
+`--isolated`.
 
-Run `cockpit serve-mcp` (or `cockpit_mcp`) for MCP, including typed `dev_*`
-tools (`dev_inspect`, `dev_inspect_style`, `dev_describe_app`,
-`dev_network_read`, `dev_errors_read`, `dev_logs_read`, `dev_command`). REST
+Run `cockpit serve-mcp` (or `cockpit_mcp`) for MCP, including the 12 typed
+`dev_*` tools (`dev_inspect`, `dev_inspect_style`, `dev_describe_app` with
+optional `namespaces`, `dev_network_read`, `dev_errors_read`, `dev_logs_read`,
+`dev_world`, `dev_routes`, `dev_goto`, `dev_actions`, `dev_diagnose`, and
+`dev_command`). REST
 clients should read operation descriptors from `/api/v2/operations/schema`
 before invoking a command; authenticated SSE provides resumable run events.
 `cockpit_console` uses the same public resources and can monitor multiple

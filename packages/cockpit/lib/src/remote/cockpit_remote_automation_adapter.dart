@@ -221,7 +221,7 @@ final class CockpitRemoteAutomationAdapter
           cancellation: cancellation,
         ),
       );
-      final comparison = await _visualMatcher.compareScreenshot(
+      final comparison = await _visualMatcher.compareScreenshotAsync(
         screenshotPath: actualSourcePath,
         baselineReference: baseline,
         pixelTolerance: pixelTolerance,
@@ -261,12 +261,29 @@ final class CockpitRemoteAutomationAdapter
         },
         'dimensionMismatch': comparison.dimensionMismatch,
       };
+      final visualSignals = cockpitVisualComparisonSignals(comparison);
+      final baseResolution = capture.result.locatorResolution;
+      final locatorResolution = baseResolution == null
+          ? CockpitLocatorResolution(
+              matchedKind: CockpitLocatorKind.visual,
+              matchedValue: baseline,
+              matchedSignals: visualSignals,
+            )
+          : CockpitLocatorResolution(
+              matchedKind: baseResolution.matchedKind,
+              matchedValue: baseResolution.matchedValue,
+              matchedSignals: <String, String>{
+                ...baseResolution.matchedSignals,
+                ...visualSignals,
+              },
+            );
       return CockpitCommandExecution(
         result: CockpitCommandResult(
           success: comparison.matched,
           commandId: command.commandId,
           commandType: command.commandType,
           durationMs: stopwatch.elapsedMilliseconds,
+          locatorResolution: locatorResolution,
           artifacts: <CockpitArtifactRef>[
             ...capture.result.artifacts.where(
               (artifact) =>
@@ -332,19 +349,17 @@ final class CockpitRemoteAutomationAdapter
     required CockpitLocator? cropLocator,
     required Future<void> cancellation,
   }) async {
-    final testLocator = CockpitTestLocator.fromJson(
-      selectorJson,
-      path: r'$.ignoreRegions',
-    );
-    final locator = CockpitLocator(
-      key: testLocator.testId,
-      text: testLocator.text,
-      tooltip: testLocator.label,
-      matchMode: testLocator.matchMode,
-      type: testLocator.type,
-      path: testLocator.path,
-      index: testLocator.index,
-    );
+    final selectorText = cockpitExtractIgnoreRegionSelector(selectorJson);
+    final CockpitLocator locator;
+    if (selectorText != null) {
+      locator = CockpitSelector.parse(selectorText);
+    } else {
+      final testLocator = CockpitTestLocator.fromJson(
+        selectorJson,
+        path: r'$.ignoreRegions',
+      );
+      locator = _lowerIgnoreTestLocator(testLocator);
+    }
     final style = await _client.readStyle(
       maxNodes: 1,
       selector: locator,
@@ -368,21 +383,55 @@ final class CockpitRemoteAutomationAdapter
         selector: cropLocator,
         cancellation: cancellation,
       );
-      if (cropStyle.nodes.isNotEmpty &&
-          cropStyle.nodes.first.rect.width > 0 &&
-          cropStyle.nodes.first.rect.height > 0) {
-        final crop = cropStyle.nodes.first.rect;
-        left = (rect.x - crop.x) / crop.width;
-        top = (rect.y - crop.y) / crop.height;
-        width = rect.width / crop.width;
-        height = rect.height / crop.height;
+      if (cropStyle.nodes.isEmpty ||
+          cropStyle.nodes.first.rect.width <= 0 ||
+          cropStyle.nodes.first.rect.height <= 0) {
+        throw const FormatException(
+          'ignoreRegions crop locator did not match a visible element with '
+          'usable bounds.',
+        );
       }
+      final crop = cropStyle.nodes.first.rect;
+      left = (rect.x - crop.x) / crop.width;
+      top = (rect.y - crop.y) / crop.height;
+      width = rect.width / crop.width;
+      height = rect.height / crop.height;
     }
     return CockpitVisualIgnoreRegion.normalized(
       x: left,
       y: top,
       width: width,
       height: height,
+    );
+  }
+
+  CockpitLocator _lowerIgnoreTestLocator(CockpitTestLocator locator) {
+    if (locator.degraded || locator.hasNativeOnlyConstraints) {
+      throw const FormatException(
+        'ignoreRegions Flutter locator cannot use coordinate, visual, state, '
+        'child, descendant, or spatial constraints.',
+      );
+    }
+    if (locator.nativeId != null || locator.role != null) {
+      throw const FormatException(
+        'ignoreRegions Flutter locator cannot use nativeId or role constraints.',
+      );
+    }
+    return CockpitLocator(
+      key: locator.testId,
+      text: locator.text,
+      tooltip: locator.label,
+      matchMode: locator.matchMode,
+      type: locator.type,
+      path: locator.path,
+      index: locator.index,
+      ancestor: locator.ancestor == null
+          ? null
+          : _lowerIgnoreTestLocator(locator.ancestor!),
+      fallbacks: <CockpitLocator>[
+        for (final fallback in locator.fallbacks)
+          _lowerIgnoreTestLocator(fallback),
+      ],
     );
   }
 

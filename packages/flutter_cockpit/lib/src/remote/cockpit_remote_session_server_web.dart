@@ -22,7 +22,7 @@ final class CockpitRemoteSessionServer {
     CockpitRemotePerformanceStopper? stopPerformance,
     CockpitRemoteArtifactTempFileFactory? artifactTempFileFactory,
     void Function(String reason)? onCommandTimeout,
-    Duration bodyReadTimeout = const Duration(seconds: 30),
+    Duration bodyReadTimeout = const Duration(seconds: 10),
   });
 
   bool get isRunning => false;

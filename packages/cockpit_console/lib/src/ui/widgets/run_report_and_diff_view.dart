@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -338,34 +339,58 @@ final class DualImageDiffView extends HookWidget {
     final strings = context.t.runs.diff;
     final mode = useState(DualImageDiffMode.sideBySide);
     final sliderValue = useState(0.5);
-    final baselineId = useState<String?>(
-      initialPairs.isNotEmpty
-          ? initialPairs.first.baseline.artifactId
-          : imageArtifacts.isNotEmpty
-          ? imageArtifacts.first.artifactId
-          : null,
-    );
-    final actualId = useState<String?>(
-      initialPairs.isNotEmpty
-          ? initialPairs.first.actual.artifactId
-          : imageArtifacts.length >= 2
-          ? imageArtifacts[1].artifactId
-          : null,
-    );
+    final defaultBaselineId = initialPairs.isNotEmpty
+        ? initialPairs.first.baseline.artifactId
+        : imageArtifacts.isNotEmpty
+        ? imageArtifacts.first.artifactId
+        : null;
+    final defaultActualId = initialPairs.isNotEmpty
+        ? initialPairs.first.actual.artifactId
+        : imageArtifacts.length >= 2
+        ? imageArtifacts[1].artifactId
+        : null;
+    final baselineId = useState<String?>(defaultBaselineId);
+    final actualId = useState<String?>(defaultActualId);
 
-    final baselineArtifact = imageArtifacts
-        .where((artifact) => artifact.artifactId == baselineId.value)
-        .firstOrNull;
-    final actualArtifact = imageArtifacts
-        .where((artifact) => artifact.artifactId == actualId.value)
-        .firstOrNull;
+    final baselineArtifact =
+        imageArtifacts
+            .where((artifact) => artifact.artifactId == baselineId.value)
+            .firstOrNull ??
+        imageArtifacts
+            .where((artifact) => artifact.artifactId == defaultBaselineId)
+            .firstOrNull ??
+        imageArtifacts.firstOrNull;
+    final actualArtifact =
+        imageArtifacts
+            .where((artifact) => artifact.artifactId == actualId.value)
+            .firstOrNull ??
+        imageArtifacts
+            .where((artifact) => artifact.artifactId == defaultActualId)
+            .firstOrNull ??
+        (imageArtifacts.length >= 2 ? imageArtifacts[1] : null);
+    final effectiveBaselineId = baselineArtifact?.artifactId;
+    final effectiveActualId = actualArtifact?.artifactId;
     final matchedPair = initialPairs
         .where(
           (pair) =>
-              pair.baseline.artifactId == baselineArtifact?.artifactId &&
-              pair.actual.artifactId == actualArtifact?.artifactId,
+              pair.baseline.artifactId == effectiveBaselineId &&
+              pair.actual.artifactId == effectiveActualId,
         )
         .firstOrNull;
+    final diffCache =
+        useRef<
+          Map<(String, String), ({Uint8List pngBytes, double changedFraction})>
+        >(<(String, String), ({Uint8List pngBytes, double changedFraction})>{});
+
+    useEffect(() {
+      if (baselineId.value != effectiveBaselineId) {
+        baselineId.value = effectiveBaselineId;
+      }
+      if (actualId.value != effectiveActualId) {
+        actualId.value = effectiveActualId;
+      }
+      return null;
+    }, [effectiveBaselineId, effectiveActualId]);
 
     final baselineBytes = useState<Uint8List?>(null);
     final actualBytes = useState<Uint8List?>(null);
@@ -395,12 +420,25 @@ final class DualImageDiffView extends HookWidget {
           if (matchedPair?.diff case final explicitDiff?) {
             loadedDiff = await loadBytes(explicitDiff);
           } else {
-            final computed = await computeImageDiffPng(
-              loadedBaseline,
-              loadedActual,
+            final cacheKey = (
+              baselineArtifact.artifactId,
+              actualArtifact.artifactId,
             );
-            loadedDiff = computed?.pngBytes;
-            computedRatio = computed?.changedFraction;
+            final cached = diffCache.value[cacheKey];
+            if (cached != null) {
+              loadedDiff = cached.pngBytes;
+              computedRatio = cached.changedFraction;
+            } else {
+              final computed = await computeImageDiffPng(
+                loadedBaseline,
+                loadedActual,
+              );
+              if (computed != null) {
+                diffCache.value[cacheKey] = computed;
+                loadedDiff = computed.pngBytes;
+                computedRatio = computed.changedFraction;
+              }
+            }
           }
           if (cancelled || !context.mounted) return;
           baselineBytes.value = loadedBaseline;
@@ -417,7 +455,7 @@ final class DualImageDiffView extends HookWidget {
         }
       }());
       return () => cancelled = true;
-    }, [baselineArtifact?.artifactId, actualArtifact?.artifactId]);
+    }, [effectiveBaselineId, effectiveActualId, matchedPair?.diff?.artifactId]);
 
     if (imageArtifacts.length < 2) {
       return Center(
@@ -737,12 +775,10 @@ Future<({Uint8List pngBytes, double changedFraction})?> computeImageDiffPng(
       baseCodec.dispose();
       actualCodec.dispose();
     }
-    final width = baseImage.width > actualImage.width
-        ? baseImage.width
-        : actualImage.width;
-    final height = baseImage.height > actualImage.height
-        ? baseImage.height
-        : actualImage.height;
+    final baseWidth = baseImage.width;
+    final baseHeight = baseImage.height;
+    final actualWidth = actualImage.width;
+    final actualHeight = actualImage.height;
     final baseData = await baseImage.toByteData(
       format: ui.ImageByteFormat.rawRgba,
     );
@@ -750,67 +786,39 @@ Future<({Uint8List pngBytes, double changedFraction})?> computeImageDiffPng(
       format: ui.ImageByteFormat.rawRgba,
     );
     if (baseData == null || actualData == null) return null;
-
-    final out = Uint8List(width * height * 4);
-    var changed = 0;
-    for (var y = 0; y < height; y++) {
-      for (var x = 0; x < width; x++) {
-        final outIdx = (y * width + x) * 4;
-        final inBase = x < baseImage.width && y < baseImage.height;
-        final inActual = x < actualImage.width && y < actualImage.height;
-        if (!inBase || !inActual) {
-          out[outIdx] = 255;
-          out[outIdx + 1] = 45;
-          out[outIdx + 2] = 149;
-          out[outIdx + 3] = 255;
-          changed++;
-          continue;
-        }
-        final bIdx = (y * baseImage.width + x) * 4;
-        final aIdx = (y * actualImage.width + x) * 4;
-        final dr = (baseData.getUint8(bIdx) - actualData.getUint8(aIdx)).abs();
-        final dg = (baseData.getUint8(bIdx + 1) - actualData.getUint8(aIdx + 1))
-            .abs();
-        final db = (baseData.getUint8(bIdx + 2) - actualData.getUint8(aIdx + 2))
-            .abs();
-        final da = (baseData.getUint8(bIdx + 3) - actualData.getUint8(aIdx + 3))
-            .abs();
-        if (dr + dg + db + da > 0) {
-          out[outIdx] = 255;
-          out[outIdx + 1] = 45;
-          out[outIdx + 2] = 149;
-          out[outIdx + 3] = 255;
-          changed++;
-        } else {
-          final luma =
-              ((baseData.getUint8(bIdx) * 30 +
-                      baseData.getUint8(bIdx + 1) * 59 +
-                      baseData.getUint8(bIdx + 2) * 11) ~/
-                  100) ~/
-              2;
-          out[outIdx] = luma;
-          out[outIdx + 1] = luma;
-          out[outIdx + 2] = luma;
-          out[outIdx + 3] = 255;
-        }
-      }
-    }
+    final basePixels = baseData.buffer.asUint8List(
+      baseData.offsetInBytes,
+      baseData.lengthInBytes,
+    );
+    final actualPixels = actualData.buffer.asUint8List(
+      actualData.offsetInBytes,
+      actualData.lengthInBytes,
+    );
+    final diffPixels = await Isolate.run(
+      () => _computeDiffPixels(
+        basePixels,
+        baseWidth,
+        baseHeight,
+        actualPixels,
+        actualWidth,
+        actualHeight,
+      ),
+    );
 
     final completer = Completer<ui.Image>();
     ui.decodeImageFromPixels(
-      out,
-      width,
-      height,
+      diffPixels.rgba,
+      diffPixels.width,
+      diffPixels.height,
       ui.PixelFormat.rgba8888,
       completer.complete,
     );
     diffImage = await completer.future;
     final encoded = await diffImage.toByteData(format: ui.ImageByteFormat.png);
     if (encoded == null) return null;
-    final total = width * height;
     return (
       pngBytes: encoded.buffer.asUint8List(),
-      changedFraction: total == 0 ? 0.0 : changed / total,
+      changedFraction: diffPixels.changedFraction,
     );
   } on Object {
     return null;
@@ -819,4 +827,65 @@ Future<({Uint8List pngBytes, double changedFraction})?> computeImageDiffPng(
     actualImage?.dispose();
     diffImage?.dispose();
   }
+}
+
+({Uint8List rgba, int width, int height, double changedFraction})
+_computeDiffPixels(
+  Uint8List basePixels,
+  int baseWidth,
+  int baseHeight,
+  Uint8List actualPixels,
+  int actualWidth,
+  int actualHeight,
+) {
+  final width = baseWidth > actualWidth ? baseWidth : actualWidth;
+  final height = baseHeight > actualHeight ? baseHeight : actualHeight;
+  final out = Uint8List(width * height * 4);
+  var changed = 0;
+  for (var y = 0; y < height; y++) {
+    for (var x = 0; x < width; x++) {
+      final outIdx = (y * width + x) * 4;
+      final inBase = x < baseWidth && y < baseHeight;
+      final inActual = x < actualWidth && y < actualHeight;
+      if (!inBase || !inActual) {
+        out[outIdx] = 255;
+        out[outIdx + 1] = 45;
+        out[outIdx + 2] = 149;
+        out[outIdx + 3] = 255;
+        changed++;
+        continue;
+      }
+      final bIdx = (y * baseWidth + x) * 4;
+      final aIdx = (y * actualWidth + x) * 4;
+      final dr = (basePixels[bIdx] - actualPixels[aIdx]).abs();
+      final dg = (basePixels[bIdx + 1] - actualPixels[aIdx + 1]).abs();
+      final db = (basePixels[bIdx + 2] - actualPixels[aIdx + 2]).abs();
+      final da = (basePixels[bIdx + 3] - actualPixels[aIdx + 3]).abs();
+      if (dr + dg + db + da > 0) {
+        out[outIdx] = 255;
+        out[outIdx + 1] = 45;
+        out[outIdx + 2] = 149;
+        out[outIdx + 3] = 255;
+        changed++;
+      } else {
+        final luma =
+            ((basePixels[bIdx] * 30 +
+                    basePixels[bIdx + 1] * 59 +
+                    basePixels[bIdx + 2] * 11) ~/
+                100) ~/
+            2;
+        out[outIdx] = luma;
+        out[outIdx + 1] = luma;
+        out[outIdx + 2] = luma;
+        out[outIdx + 3] = 255;
+      }
+    }
+  }
+  final total = width * height;
+  return (
+    rgba: out,
+    width: width,
+    height: height,
+    changedFraction: total == 0 ? 0.0 : changed / total,
+  );
 }

@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:crypto/crypto.dart';
 
 /// One captured HTTP exchange distilled into a `cockpit.world/v1` rule.
 final class CockpitCapturedHttpExchange {
@@ -11,6 +13,7 @@ final class CockpitCapturedHttpExchange {
     this.statusCode,
     this.responseHeaders = const <String, String>{},
     this.responseBody,
+    this.responseBodyBytes,
     this.responseBodyTruncated = false,
     this.isBinary = false,
     this.worldAnswered = false,
@@ -22,9 +25,23 @@ final class CockpitCapturedHttpExchange {
   final int? statusCode;
   final Map<String, String> responseHeaders;
   final String? responseBody;
+  final List<int>? responseBodyBytes;
   final bool responseBodyTruncated;
   final bool isBinary;
   final bool worldAnswered;
+}
+
+/// One externalized response body emitted as a `bodyFile` asset.
+final class CockpitCapturedWorldAsset {
+  const CockpitCapturedWorldAsset({
+    required this.relativePath,
+    required this.bytes,
+    required this.contentType,
+  });
+
+  final String relativePath;
+  final Uint8List bytes;
+  final String contentType;
 }
 
 /// Reason a captured exchange was omitted from the generated world document.
@@ -47,12 +64,14 @@ final class CockpitCapturedWorldResult {
     required this.yaml,
     required this.includedExchangeCount,
     required this.skipped,
+    this.assets = const <CockpitCapturedWorldAsset>[],
   });
 
   final CockpitWorld world;
   final String yaml;
   final int includedExchangeCount;
   final List<CockpitCapturedWorldSkip> skipped;
+  final List<CockpitCapturedWorldAsset> assets;
 }
 
 /// Builds a valid, redacted, deduplicated `cockpit.world/v1` document and YAML
@@ -63,6 +82,8 @@ CockpitCapturedWorldResult cockpitBuildCapturedWorld({
   Set<String> excludedHosts = const <String>{},
   Set<int> excludedPorts = const <int>{},
   bool includeBinary = false,
+  bool includeAssets = false,
+  String assetsPrefix = 'assets',
   int maxInlineBodyBytes = cockpitWorldInlineBodyMaximumBytes,
   CockpitWorldUnmatchedPolicy unmatchedPolicy =
       CockpitWorldUnmatchedPolicy.passthrough,
@@ -78,7 +99,46 @@ CockpitCapturedWorldResult cockpitBuildCapturedWorld({
   final placeholders = _SecretPlaceholderMap();
   final skipped = <CockpitCapturedWorldSkip>[];
   final groups = <String, List<_PreparedExchange>>{};
+  final assetsByDigest = <String, CockpitCapturedWorldAsset>{};
+  var totalAssetBytes = 0;
   var includedCount = 0;
+
+  CockpitCapturedWorldAsset? stageAsset({
+    required List<int> rawBytes,
+    required String? contentType,
+    required String method,
+    required String path,
+  }) {
+    final bytes = rawBytes is Uint8List
+        ? rawBytes
+        : Uint8List.fromList(rawBytes);
+    if (bytes.length > cockpitWorldAssetMaximumBytes) {
+      return null;
+    }
+    final digest = sha256.convert(bytes).toString();
+    final existing = assetsByDigest[digest];
+    if (existing != null) return existing;
+    if (totalAssetBytes + bytes.length > cockpitWorldAssetsTotalMaximumBytes) {
+      return null;
+    }
+    final ext = _assetExtension(contentType);
+    final shortHash = digest.substring(0, 12);
+    final slug = _assetSlug(method, path);
+    final prefix = assetsPrefix
+        .replaceAll('\\', '/')
+        .replaceAll(RegExp(r'^/+|/+$'), '');
+    final relativePath = prefix.isEmpty
+        ? '$slug-$shortHash$ext'
+        : '$prefix/$slug-$shortHash$ext';
+    final asset = CockpitCapturedWorldAsset(
+      relativePath: relativePath,
+      bytes: bytes,
+      contentType: contentType ?? 'application/octet-stream',
+    );
+    assetsByDigest[digest] = asset;
+    totalAssetBytes += bytes.length;
+    return asset;
+  }
 
   for (final exchange in exchanges) {
     final uri = exchange.uri;
@@ -115,6 +175,8 @@ CockpitCapturedWorldResult cockpitBuildCapturedWorld({
     final isNoBody = status == 204 || status == 304;
     final headers = _sanitizeHeaders(exchange.responseHeaders);
     final contentType = headers['content-type']?.first;
+    final method = exchange.method.toUpperCase();
+    final path = uri.path.isEmpty ? '/' : uri.path;
 
     if (!isNoBody && exchange.responseBodyTruncated) {
       skipped.add(CockpitCapturedWorldSkip(uri: uriText, reason: 'truncated'));
@@ -122,45 +184,121 @@ CockpitCapturedWorldResult cockpitBuildCapturedWorld({
     }
 
     String? bodyText;
+    String? bodyFile;
     Object? jsonPayload;
-    if (!isNoBody && exchange.responseBody != null) {
-      final rawBody = exchange.responseBody!;
+    final hasBytes = exchange.responseBodyBytes != null;
+    if (!isNoBody && (exchange.responseBody != null || hasBytes)) {
+      final rawBody = exchange.responseBody;
       final isBinaryContent =
           exchange.isBinary ||
           _looksBinaryContentType(contentType) ||
-          rawBody.contains('\u0000');
-      if (isBinaryContent && !includeBinary) {
-        skipped.add(CockpitCapturedWorldSkip(uri: uriText, reason: 'binary'));
-        continue;
-      }
-      final parsedJson = isBinaryContent
-          ? null
-          : _tryDecodeJson(rawBody, contentType);
-      if (parsedJson != null) {
-        jsonPayload = _redactJsonValue(parsedJson, placeholders);
-        final encoded = jsonEncode(jsonPayload);
-        if (utf8.encode(encoded).length > boundedMaxBody) {
-          skipped.add(
-            CockpitCapturedWorldSkip(uri: uriText, reason: 'bodyTooLarge'),
+          (rawBody?.contains('\u0000') ?? false);
+      if (isBinaryContent) {
+        if (!includeBinary && !includeAssets) {
+          skipped.add(CockpitCapturedWorldSkip(uri: uriText, reason: 'binary'));
+          continue;
+        }
+        final rawBytes =
+            exchange.responseBodyBytes ??
+            (rawBody == null ? null : utf8.encode(rawBody));
+        if (includeAssets && rawBytes != null) {
+          final asset = stageAsset(
+            rawBytes: rawBytes,
+            contentType: contentType,
+            method: method,
+            path: path,
           );
+          if (asset == null) {
+            skipped.add(
+              CockpitCapturedWorldSkip(uri: uriText, reason: 'bodyTooLarge'),
+            );
+            continue;
+          }
+          bodyFile = asset.relativePath;
+        } else if (rawBody != null) {
+          if (utf8.encode(rawBody).length > boundedMaxBody) {
+            skipped.add(
+              CockpitCapturedWorldSkip(uri: uriText, reason: 'bodyTooLarge'),
+            );
+            continue;
+          }
+          bodyText = rawBody;
+        } else {
+          skipped.add(CockpitCapturedWorldSkip(uri: uriText, reason: 'binary'));
           continue;
         }
       } else {
-        if (utf8.encode(rawBody).length > boundedMaxBody) {
-          skipped.add(
-            CockpitCapturedWorldSkip(uri: uriText, reason: 'bodyTooLarge'),
-          );
-          continue;
+        final effectiveText =
+            rawBody ??
+            utf8.decode(exchange.responseBodyBytes!, allowMalformed: true);
+        final parsedJson = _tryDecodeJson(effectiveText, contentType);
+        if (parsedJson != null) {
+          final redacted = _redactJsonValue(parsedJson, placeholders);
+          final encoded = jsonEncode(redacted);
+          final encodedBytes = utf8.encode(encoded);
+          if (encodedBytes.length > boundedMaxBody) {
+            if (includeAssets) {
+              final asset = stageAsset(
+                rawBytes: encodedBytes,
+                contentType: contentType ?? 'application/json; charset=utf-8',
+                method: method,
+                path: path,
+              );
+              if (asset == null) {
+                skipped.add(
+                  CockpitCapturedWorldSkip(
+                    uri: uriText,
+                    reason: 'bodyTooLarge',
+                  ),
+                );
+                continue;
+              }
+              bodyFile = asset.relativePath;
+            } else {
+              skipped.add(
+                CockpitCapturedWorldSkip(uri: uriText, reason: 'bodyTooLarge'),
+              );
+              continue;
+            }
+          } else {
+            jsonPayload = redacted;
+          }
+        } else {
+          final rawBytes = utf8.encode(effectiveText);
+          if (rawBytes.length > boundedMaxBody) {
+            if (includeAssets) {
+              final asset = stageAsset(
+                rawBytes: rawBytes,
+                contentType: contentType ?? 'text/plain; charset=utf-8',
+                method: method,
+                path: path,
+              );
+              if (asset == null) {
+                skipped.add(
+                  CockpitCapturedWorldSkip(
+                    uri: uriText,
+                    reason: 'bodyTooLarge',
+                  ),
+                );
+                continue;
+              }
+              bodyFile = asset.relativePath;
+            } else {
+              skipped.add(
+                CockpitCapturedWorldSkip(uri: uriText, reason: 'bodyTooLarge'),
+              );
+              continue;
+            }
+          } else {
+            bodyText = effectiveText;
+          }
         }
-        bodyText = rawBody;
       }
     }
 
     final normalizedHost = _normalizeHostForRule(uri);
     final port = _nonDefaultPort(uri);
-    final path = uri.path.isEmpty ? '/' : uri.path;
     final query = _extractQuery(uri);
-    final method = exchange.method.toUpperCase();
 
     // Omit content-type when it equals the rule's implicit default.
     final implicitContentType = jsonPayload != null
@@ -174,7 +312,9 @@ CockpitCapturedWorldResult cockpitBuildCapturedWorld({
       headers.remove('content-type');
     }
 
-    final canonicalResponse = jsonPayload != null
+    final canonicalResponse = bodyFile != null
+        ? '$status|file|$bodyFile'
+        : jsonPayload != null
         ? '$status|json|${jsonEncode(jsonPayload)}'
         : '$status|text|${bodyText ?? ''}';
     final groupKey = _groupKey(method, normalizedHost, port, path, query);
@@ -190,6 +330,7 @@ CockpitCapturedWorldResult cockpitBuildCapturedWorld({
             status: status,
             headers: headers,
             body: bodyText,
+            bodyFile: bodyFile,
             json: jsonPayload,
             responseSignature: canonicalResponse,
             uriText: uriText,
@@ -211,10 +352,8 @@ CockpitCapturedWorldResult cockpitBuildCapturedWorld({
       (item) => item.responseSignature == firstSignature,
     );
     final List<_PreparedExchange> sequence;
-    final int? times;
     if (allIdentical) {
       sequence = <_PreparedExchange>[group.first];
-      times = null;
     } else {
       sequence = <_PreparedExchange>[];
       for (final item in group) {
@@ -223,16 +362,18 @@ CockpitCapturedWorldResult cockpitBuildCapturedWorld({
           sequence.add(item);
         }
       }
-      times = 1;
     }
 
-    for (final item in sequence) {
+    for (var i = 0; i < sequence.length; i += 1) {
+      final item = sequence[i];
       if (rules.length >= cockpitWorldRuleMaximumCount) {
         skipped.add(
           CockpitCapturedWorldSkip(uri: item.uriText, reason: 'ruleLimit'),
         );
         continue;
       }
+      final isTerminal = i == sequence.length - 1;
+      final ruleTimes = allIdentical || isTerminal ? null : 1;
       final id = _uniqueRuleId(item.method, item.path, usedIds);
       final rule = CockpitWorldHttpRule(
         id: id,
@@ -244,8 +385,9 @@ CockpitCapturedWorldResult cockpitBuildCapturedWorld({
         status: item.status,
         headers: item.headers,
         body: item.body,
+        bodyFile: item.bodyFile,
         json: item.json,
-        times: times,
+        times: ruleTimes,
       );
       final ruleSize = utf8.encode(jsonEncode(rule.toJson())).length + 2;
       if (currentSize + ruleSize > cockpitWorldMaximumBytes) {
@@ -269,6 +411,7 @@ CockpitCapturedWorldResult cockpitBuildCapturedWorld({
     yaml: encodeCockpitWorldYaml(world),
     includedExchangeCount: includedCount,
     skipped: List<CockpitCapturedWorldSkip>.unmodifiable(skipped),
+    assets: List<CockpitCapturedWorldAsset>.unmodifiable(assetsByDigest.values),
   );
 }
 
@@ -330,9 +473,13 @@ const Set<String> _sensitiveExactKeys = <String>{
   'csrftoken',
   'xsrftoken',
   'sessionid',
+  'sessiontoken',
   'authorization',
   'cookie',
   'setcookie',
+  'pin',
+  'otp',
+  'cvv',
 };
 
 const List<String> _passwordKeyFragments = <String>[
@@ -610,6 +757,7 @@ final class _PreparedExchange {
     required this.status,
     required this.headers,
     required this.body,
+    required this.bodyFile,
     required this.json,
     required this.responseSignature,
     required this.uriText,
@@ -623,9 +771,40 @@ final class _PreparedExchange {
   final int status;
   final Map<String, List<String>> headers;
   final String? body;
+  final String? bodyFile;
   final Object? json;
   final String responseSignature;
   final String uriText;
+}
+
+String _assetSlug(String method, String path) {
+  final segments = <String>[
+    method.toLowerCase(),
+    for (final seg in path.split('/'))
+      if (seg.isNotEmpty)
+        seg.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_-]+'), '-'),
+  ].where((seg) => seg.isNotEmpty && seg != '-').join('-');
+  final collapsed = segments.replaceAll(RegExp(r'-+'), '-');
+  if (collapsed.isEmpty) return 'asset';
+  return collapsed.length > 48 ? collapsed.substring(0, 48) : collapsed;
+}
+
+String _assetExtension(String? contentType) {
+  final mime = contentType?.split(';').first.trim().toLowerCase();
+  return switch (mime) {
+    'application/json' => '.json',
+    'text/plain' => '.txt',
+    'text/html' => '.html',
+    'image/png' => '.png',
+    'image/jpeg' => '.jpg',
+    'image/webp' => '.webp',
+    'image/gif' => '.gif',
+    'image/svg+xml' => '.svg',
+    'application/pdf' => '.pdf',
+    'application/wasm' => '.wasm',
+    _ when mime != null && mime.endsWith('+json') => '.json',
+    _ => '.bin',
+  };
 }
 
 void _writeYamlNode(StringBuffer out, Object? value, int indent) {

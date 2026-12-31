@@ -146,9 +146,12 @@ not interpolated into a world declaration. A world step reaches the running
 target before the next step starts and is reported as `world.apply`;
 `clearWorld` is reported as `world.clear`. A target that lacks a required
 world transport (such as HTTP interception on a web build) blocks the case
-before it runs instead of passing against the real network. Use Recorder 2.0
-(`cockpit record export --capture-world --generate-assertions --verify`) to
-generate a case YAML paired with a redacted world YAML.
+before it runs instead of passing against the real network. Use Recorder 2.0 (`cockpit record start --capture-world` to persist capture
+config and baseline across stateless CLI/MCP calls, then
+`cockpit record export --capture-world --generate-assertions --verify`; both
+accept `--token` for direct `--endpoint`, `--exclude-host`, `--include-binary`,
+and `--include-assets`) to generate a case YAML paired with a redacted world
+YAML.
 
 Search the bundled schema by action name for exact fields, for example:
 
@@ -258,7 +261,8 @@ cockpit run get --run-id <runId>
 
 Use `suite run` for a suite and
 `suite report --run-id <runId> --output-dir <newOrEmptyDirectory>` after terminal
-completion. Case
+completion. Both `case run` and `suite run` accept `--wait-device` and
+`--isolated` for shared-device host coordination. Case
 runs default to the advertised case budget (normally 30 minutes, maximum 6
 hours); suites normally default to 2 hours, maximum 24 hours. Add
 `--timeout 45m` only when the run needs a different budget, and trust the live

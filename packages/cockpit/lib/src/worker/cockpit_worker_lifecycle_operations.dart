@@ -16,6 +16,8 @@ import '../application/cockpit_stop_app_service.dart';
 import '../development/cockpit_development_probe.dart';
 import '../development/cockpit_development_session_handle.dart';
 import '../development/cockpit_development_session_status.dart';
+import '../foundation/cockpit_world_document.dart';
+import '../foundation/cockpit_workspace_file_sandbox.dart';
 import '../session/cockpit_flutter_launch_configuration.dart';
 import '../system_control/cockpit_system_control_action_service.dart';
 import '../system_control/cockpit_system_control_service.dart';
@@ -473,11 +475,17 @@ final class CockpitWorkerLifecycleOperations {
     List<CockpitWorkerResourceGrant> grants,
     CockpitWorkerResultSanitizer sanitizer,
   ) async {
-    final values = _launchInput(input);
+    final values = _launchInput(input, allowWorld: true);
     final target = await _launchTargetBinding(values, context, grants);
     final launchConfiguration = _launchConfiguration(values);
     final authentication = _readLaunchAuthentication(values);
+    final rawWorld = values.optionalObject('world');
     if (target.registration.usesSystemControl) {
+      if (rawWorld != null) {
+        throw const FormatException(
+          'world applies only to entrypoint-backed Flutter target launches.',
+        );
+      }
       if (values.optionalString('mode', maximum: 32) != null) {
         throw const FormatException(
           'mode applies only to entrypoint-backed Flutter target launches.',
@@ -543,6 +551,9 @@ final class CockpitWorkerLifecycleOperations {
     }
     final mode = _appMode(values.optionalString('mode', maximum: 32), target);
     final timeout = _launchTimeout(values, context, const Duration(minutes: 2));
+    final declaredWorldOverride = rawWorld == null
+        ? null
+        : await _resolveAndDeclareWorld(rawWorld, target);
     final portGrant = requireForwardedPortGrant(
       workspaceId: workspaceId,
       grants: grants,
@@ -560,6 +571,7 @@ final class CockpitWorkerLifecycleOperations {
         launchConfiguration: launchConfiguration,
         authenticationEnabled: authentication.enabled,
         authToken: authentication.token,
+        declaredWorldOverride: declaredWorldOverride,
       );
     }
     return runWorkerTransactionalPortLaunch<
@@ -573,10 +585,12 @@ final class CockpitWorkerLifecycleOperations {
         context: context,
         operation: () async {
           await _stopExistingAppsForTarget(target.targetId);
-          final declaredWorld = await _worldDeclarations.resolveForTarget(
-            workspaceRoot: _workspaceRoot,
-            registration: target.registration,
-          );
+          final declaredWorld =
+              declaredWorldOverride ??
+              await _worldDeclarations.resolveForTarget(
+                workspaceRoot: _workspaceRoot,
+                registration: target.registration,
+              );
           return _launchTarget.launch(
             CockpitLaunchTargetRequest(
               projectDir: target.projectDir,
@@ -696,11 +710,15 @@ final class CockpitWorkerLifecycleOperations {
     List<CockpitWorkerResourceGrant> grants,
     CockpitWorkerResultSanitizer sanitizer,
   ) async {
-    final values = _launchInput(input, allowMode: false);
+    final values = _launchInput(input, allowMode: false, allowWorld: true);
     final target = await _launchTargetBinding(values, context, grants);
     final timeout = _launchTimeout(values, context, const Duration(minutes: 2));
     final launchConfiguration = _launchConfiguration(values);
     final authentication = _readLaunchAuthentication(values);
+    final rawWorld = values.optionalObject('world');
+    final declaredWorldOverride = rawWorld == null
+        ? null
+        : await _resolveAndDeclareWorld(rawWorld, target);
     final portGrant = requireForwardedPortGrant(
       workspaceId: workspaceId,
       grants: grants,
@@ -715,6 +733,7 @@ final class CockpitWorkerLifecycleOperations {
       launchConfiguration: launchConfiguration,
       authenticationEnabled: authentication.enabled,
       authToken: authentication.token,
+      declaredWorldOverride: declaredWorldOverride,
     );
   }
 
@@ -928,6 +947,7 @@ final class CockpitWorkerLifecycleOperations {
   CockpitWorkerApplicationInput _launchInput(
     Map<String, Object?> input, {
     bool allowMode = true,
+    bool allowWorld = false,
   }) => CockpitWorkerApplicationInput(
     input,
     allowed: <String>{
@@ -937,9 +957,31 @@ final class CockpitWorkerLifecycleOperations {
       'authenticationEnabled',
       'authToken',
       if (allowMode) 'mode',
+      if (allowWorld) 'world',
     },
     required: const <String>{'targetId'},
   );
+
+  Future<CockpitDecodedWorldDocument> _resolveAndDeclareWorld(
+    Map<String, Object?> worldJson,
+    CockpitWorkerTargetBinding target,
+  ) async {
+    final parsed = CockpitWorld.fromJson(
+      worldJson,
+      path: r'$.input.world',
+      requireSchemaVersion: false,
+    );
+    final resolved = await cockpitResolveWorldAssets(
+      parsed,
+      sandbox: CockpitWorkspaceFileSandbox(_workspaceRoot),
+      path: r'$.input.world',
+    );
+    await _worldDeclarations.declare(
+      cockpitWorldDeclarationKey(target.registration),
+      resolved.world,
+    );
+    return resolved;
+  }
 
   CockpitFlutterLaunchConfiguration _launchConfiguration(
     CockpitWorkerApplicationInput input,
@@ -1038,6 +1080,7 @@ final class CockpitWorkerLifecycleOperations {
     required bool authenticationEnabled,
     required String authToken,
     bool includeTarget = false,
+    CockpitDecodedWorldDocument? declaredWorldOverride,
   }) =>
       runWorkerTransactionalPortLaunch<
         CockpitLaunchDevelopmentSessionResult,
@@ -1049,10 +1092,12 @@ final class CockpitWorkerLifecycleOperations {
         launch: (port) => runWorkerApplicationOperation(
           context: context,
           operation: () async {
-            final declaredWorld = await _worldDeclarations.resolveForTarget(
-              workspaceRoot: _workspaceRoot,
-              registration: target.registration,
-            );
+            final declaredWorld =
+                declaredWorldOverride ??
+                await _worldDeclarations.resolveForTarget(
+                  workspaceRoot: _workspaceRoot,
+                  registration: target.registration,
+                );
             return _developmentRuntime.launch(
               CockpitLaunchDevelopmentSessionRequest(
                 projectDir: target.projectDir,

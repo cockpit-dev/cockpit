@@ -6,13 +6,20 @@ import 'package:args/command_runner.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:path/path.dart' as p;
 
+import '../../application/cockpit_application_service_exception.dart';
+import '../../foundation/cockpit_home.dart';
+import '../../foundation/cockpit_host_coordinator.dart';
 import '../../supervisor/cockpit_supervisor_api_client.dart';
 import '../cockpit_cli_output.dart';
 import '../cockpit_cli_runtime.dart';
 import '../cockpit_suite_report_exporter.dart';
 
 final class CockpitCaseCommand extends Command<int> {
-  CockpitCaseCommand(this.runtime) {
+  CockpitCaseCommand(
+    this.runtime, {
+    CockpitHostCoordinator? coordinator,
+    Map<String, String>? environment,
+  }) {
     addSubcommand(
       CockpitLeafCommand(
         runtime: runtime,
@@ -108,6 +115,20 @@ final class CockpitCaseCommand extends Command<int> {
           ..addOption(
             'target-id',
             help: 'Select a non-development or explicitly registered target.',
+          )
+          ..addFlag(
+            'wait-device',
+            negatable: false,
+            help:
+                'Wait for a busy device lease before submitting instead of '
+                'failing immediately.',
+          )
+          ..addFlag(
+            'isolated',
+            negatable: false,
+            help:
+                'Skip host-coordinator device leasing for isolated CI '
+                'containers.',
           ),
         action: (arguments) async {
           _validateRunSourceSelection(
@@ -173,25 +194,34 @@ final class CockpitCaseCommand extends Command<int> {
               ),
             );
           }
-          final accepted = await client.submitRun(
-            CockpitRunSubmission(
-              workspaceId: workspaceId,
-              source: source,
-              idempotencyKey: CockpitIdempotencyKey(
-                arguments.option('idempotency-key')!,
-              ),
-              inputs: runtime.structuredObject(
-                arguments.option('inputs'),
-                arguments.option('inputs-file'),
-                option: 'inputs',
-              ),
-              targetId: await _runTargetId(
-                runtime,
-                arguments,
-                workspaceId: workspaceId,
-              ),
-              timeoutMs: runtime.commandTimeout.inMilliseconds,
+          final targetId = await _runTargetId(
+            runtime,
+            arguments,
+            workspaceId: workspaceId,
+          );
+          final submission = CockpitRunSubmission(
+            workspaceId: workspaceId,
+            source: source,
+            idempotencyKey: CockpitIdempotencyKey(
+              arguments.option('idempotency-key')!,
             ),
+            inputs: runtime.structuredObject(
+              arguments.option('inputs'),
+              arguments.option('inputs-file'),
+              option: 'inputs',
+            ),
+            targetId: targetId,
+            timeoutMs: runtime.commandTimeout.inMilliseconds,
+          );
+          final accepted = await _submitWithDeviceLease(
+            runtime: runtime,
+            targetId: targetId,
+            sessionLabel: 'case-run',
+            waitDevice: arguments.flag('wait-device'),
+            isolated: arguments.flag('isolated'),
+            coordinator: coordinator,
+            environment: environment,
+            submit: () => client.submitRun(submission),
           );
           await runtime.success(accepted.toJson());
           return cockpitSuccessExitCode;
@@ -210,7 +240,11 @@ final class CockpitCaseCommand extends Command<int> {
 }
 
 final class CockpitSuiteCommand extends Command<int> {
-  CockpitSuiteCommand(this.runtime) {
+  CockpitSuiteCommand(
+    this.runtime, {
+    CockpitHostCoordinator? coordinator,
+    Map<String, String>? environment,
+  }) {
     addSubcommand(
       CockpitLeafCommand(
         runtime: runtime,
@@ -311,6 +345,20 @@ final class CockpitSuiteCommand extends Command<int> {
           ..addOption(
             'target-id',
             help: 'Select a non-development or explicitly registered target.',
+          )
+          ..addFlag(
+            'wait-device',
+            negatable: false,
+            help:
+                'Wait for a busy device lease before submitting instead of '
+                'failing immediately.',
+          )
+          ..addFlag(
+            'isolated',
+            negatable: false,
+            help:
+                'Skip host-coordinator device leasing for isolated CI '
+                'containers.',
           ),
         action: (arguments) async {
           _validateRunSourceSelection(
@@ -379,25 +427,34 @@ final class CockpitSuiteCommand extends Command<int> {
               ),
             );
           }
-          final accepted = await client.submitRun(
-            CockpitRunSubmission(
-              workspaceId: workspaceId,
-              source: source,
-              idempotencyKey: CockpitIdempotencyKey(
-                arguments.option('idempotency-key')!,
-              ),
-              inputs: runtime.structuredObject(
-                arguments.option('inputs'),
-                arguments.option('inputs-file'),
-                option: 'inputs',
-              ),
-              targetId: await _runTargetId(
-                runtime,
-                arguments,
-                workspaceId: workspaceId,
-              ),
-              timeoutMs: runtime.commandTimeout.inMilliseconds,
+          final targetId = await _runTargetId(
+            runtime,
+            arguments,
+            workspaceId: workspaceId,
+          );
+          final submission = CockpitRunSubmission(
+            workspaceId: workspaceId,
+            source: source,
+            idempotencyKey: CockpitIdempotencyKey(
+              arguments.option('idempotency-key')!,
             ),
+            inputs: runtime.structuredObject(
+              arguments.option('inputs'),
+              arguments.option('inputs-file'),
+              option: 'inputs',
+            ),
+            targetId: targetId,
+            timeoutMs: runtime.commandTimeout.inMilliseconds,
+          );
+          final accepted = await _submitWithDeviceLease(
+            runtime: runtime,
+            targetId: targetId,
+            sessionLabel: 'suite-run',
+            waitDevice: arguments.flag('wait-device'),
+            isolated: arguments.flag('isolated'),
+            coordinator: coordinator,
+            environment: environment,
+            submit: () => client.submitRun(submission),
           );
           await runtime.success(accepted.toJson());
           return cockpitSuccessExitCode;
@@ -778,6 +835,66 @@ Map<String, Object?> _streamItemJson(CockpitRunStreamItem item) =>
         'afterSequence': item.afterSequence,
       },
     };
+
+Future<T> _submitWithDeviceLease<T>({
+  required CockpitCliRuntime runtime,
+  required String? targetId,
+  required String sessionLabel,
+  required bool waitDevice,
+  required bool isolated,
+  required CockpitHostCoordinator? coordinator,
+  required Map<String, String>? environment,
+  required Future<T> Function() submit,
+}) async {
+  final target = targetId?.trim();
+  if (isolated || target == null || target.isEmpty) {
+    return submit();
+  }
+  final effectiveCoordinator =
+      coordinator ?? _defaultRunHostCoordinator(environment);
+  try {
+    return await effectiveCoordinator.withLease(
+      resourceKey: 'device:$target',
+      workspacePath: runtime.workingDirectory,
+      sessionLabel: sessionLabel,
+      wait: waitDevice,
+      waitTimeout: runtime.remainingTimeout,
+      isolated: isolated,
+      action: (_) => submit(),
+    );
+  } on CockpitHostResourceBusyException catch (error) {
+    throw CockpitApplicationServiceException(
+      code: 'deviceBusy',
+      message: error.toString(),
+      details: <String, Object?>{
+        'resourceKey': error.resourceKey,
+        'ownerWorkspacePath': error.ownerWorkspacePath,
+        'ownerPid': error.ownerPid,
+        'sessionLabel': error.sessionLabel,
+        'expiresAtUtc': error.expiresAtUtc.toUtc().toIso8601String(),
+        if (error.leaseId != null) 'leaseId': error.leaseId,
+        if (error.waited != null) 'waitedMs': error.waited!.inMilliseconds,
+      },
+    );
+  }
+}
+
+CockpitHostCoordinator _defaultRunHostCoordinator(
+  Map<String, String>? environment,
+) {
+  final env = environment ?? Platform.environment;
+  final platform = Platform.isWindows
+      ? CockpitHostPlatform.windows
+      : Platform.isMacOS
+      ? CockpitHostPlatform.macos
+      : CockpitHostPlatform.linux;
+  final home = CockpitHomeResolver(
+    platform: platform,
+    environment: env,
+    userHome: env[Platform.isWindows ? 'USERPROFILE' : 'HOME'] ?? '',
+  ).resolve();
+  return CockpitHostCoordinator.forHome(CockpitHomePaths(home));
+}
 
 int _integer(
   ArgResults arguments,

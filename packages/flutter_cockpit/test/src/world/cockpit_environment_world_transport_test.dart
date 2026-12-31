@@ -278,6 +278,7 @@ void main() {
       final transport = CockpitEnvironmentWorldTransport(
         onViewportChange: (viewport) async {
           changes.add(viewport);
+          return true;
         },
       );
       addTearDown(transport.dispose);
@@ -422,6 +423,63 @@ void main() {
         await transport.dispose();
         expect(transport.current.isEmpty, isTrue);
         expect(transport.captureFreezeListenable.value, isFalse);
+      },
+    );
+
+    testWidgets(
+      'CockpitEnvironmentScope clips logical viewport when native resize is unavailable',
+      (tester) async {
+        final transport = CockpitEnvironmentWorldTransport(
+          onViewportChange: (_) async => false,
+        );
+        addTearDown(transport.dispose);
+
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(size: Size(800, 600)),
+            child: CockpitEnvironmentScope(
+              transport: transport,
+              child: const SizedBox.expand(
+                key: ValueKey<String>('viewport-child'),
+              ),
+            ),
+          ),
+        );
+
+        expect(
+          tester.getSize(find.byKey(const ValueKey<String>('viewport-child'))),
+          const Size(800, 600),
+        );
+        expect(find.byType(ClipRect), findsNothing);
+
+        await transport.apply(
+          _worldWithEnvironment(
+            CockpitWorldEnvironment(
+              viewport: CockpitWorldViewport(width: 390, height: 500),
+            ),
+          ),
+          assets,
+        );
+        await tester.pump();
+
+        expect(transport.nativeViewportApplied, isFalse);
+        expect(find.byType(ClipRect), findsOneWidget);
+        expect(
+          tester.getSize(find.byKey(const ValueKey<String>('viewport-child'))),
+          const Size(390, 500),
+        );
+        expect(
+          MediaQuery.of(
+            tester.element(
+              find.byKey(const ValueKey<String>('viewport-child')),
+            ),
+          ).size,
+          const Size(390, 500),
+        );
+
+        await transport.apply(null, assets);
+        await tester.pump();
+        expect(find.byType(ClipRect), findsNothing);
       },
     );
   });

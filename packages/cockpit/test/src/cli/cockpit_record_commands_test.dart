@@ -10,6 +10,7 @@ import 'package:cockpit/src/cli/cockpit_command_runner.dart';
 import 'package:cockpit/src/cli/cockpit_dev_runtime.dart';
 import 'package:cockpit/src/cli/cockpit_record_runtime.dart';
 import 'package:cockpit/src/cli/commands/record_commands.dart';
+import 'package:cockpit/src/cli/commands/verify_command.dart';
 import 'package:cockpit/src/development/cockpit_checkout_identity.dart';
 import 'package:cockpit/src/foundation/cockpit_locked_json_store.dart';
 import 'package:cockpit/src/foundation/cockpit_permissions.dart';
@@ -758,6 +759,88 @@ void main() {
       ]);
       expect(failExit, 1);
       expect(stderr.toString(), contains('Replay mismatch'));
+    },
+  );
+
+  test(
+    'record rejects --token without --endpoint and default --verify fails non-zero when replay fails',
+    () async {
+      stderr.clear();
+      final badTokenExit = await runner().run(const <String>[
+        'record',
+        'status',
+        '--token',
+        'secret',
+        '--format',
+        'json',
+      ]);
+      expect(badTokenExit, cockpitDataExitCode);
+      expect(stderr.toString(), contains('--token'));
+
+      app.useValidCaseDocument = true;
+      var verifyCalled = false;
+      final defaultVerifyRunner = CockpitCommandRunner(
+        runtime: CockpitCliRuntime(
+          workingDirectory: workingDirectory.path,
+          stdoutSink: stdout,
+          stderrSink: stderr,
+          clientProvider: () async => throw StateError('No supervisor'),
+        ),
+        verifyExecutor: (request) async {
+          verifyCalled = true;
+          expect(request.casePaths, hasLength(1));
+          expect(request.world, isNotNull);
+          return CockpitVerifyResult(
+            exitCode: cockpitVerifyFailedExitCode,
+            outcome: 'failed',
+            summary: 'Default replay failed',
+            layout: request.layout,
+          );
+        },
+      );
+      stdout.clear();
+      stderr.clear();
+      final exit = await defaultVerifyRunner.run(<String>[
+        'record',
+        'export',
+        '--endpoint',
+        app.endpoint.toString(),
+        '--out',
+        'flows/default-verify.case.yaml',
+        '--capture-world',
+        '--verify',
+        '--format',
+        'json',
+      ]);
+      expect(verifyCalled, isTrue);
+      expect(exit, 1);
+      expect(stderr.toString(), contains('Default replay failed'));
+    },
+  );
+
+  test(
+    'record --token forwards x-cockpit-token to recorder and captured-body endpoints',
+    () async {
+      app.useValidCaseDocument = true;
+      app.authTokens.clear();
+      stdout.clear();
+      stderr.clear();
+      final exit = await runner().run(<String>[
+        'record',
+        'export',
+        '--endpoint',
+        app.endpoint.toString(),
+        '--token',
+        'direct-secret-tok',
+        '--capture-world',
+        '--format',
+        'json',
+      ]);
+      expect(exit, cockpitSuccessExitCode, reason: stderr.toString());
+      expect(app.authTokens, isNotEmpty);
+      expect(app.authTokens, everyElement('direct-secret-tok'));
+      // Hit at least /recorder/export, /snapshot, and /network/captured-body.
+      expect(app.authTokens.length, greaterThanOrEqualTo(3));
     },
   );
 }

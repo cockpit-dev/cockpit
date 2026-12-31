@@ -25,7 +25,7 @@ profiles:
     tags: [smoke]
     excludeTags: [flaky]
     performanceBudget:
-      maxFrameBuildMs: 16
+      maxP95FrameMs: 16
     reports: [json, junit, html, summary]
     timeoutMs: 120000
 ''';
@@ -106,6 +106,22 @@ profiles:
     timeoutMs: 0
 '''),
           throwsFormatException,
+        );
+        expect(
+          () => CockpitProjectConfig.parse('''
+schemaVersion: cockpit.config/v1
+profiles:
+  ci:
+    performanceBudget:
+      maxFrameBuildMs: 16
+'''),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              allOf(contains('performanceBudget'), contains('maxFrameBuildMs')),
+            ),
+          ),
         );
       },
     );

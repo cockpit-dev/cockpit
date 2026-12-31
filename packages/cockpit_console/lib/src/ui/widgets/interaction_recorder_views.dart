@@ -481,7 +481,7 @@ final class _InteractionRecorderExportPaneState
                                 ),
                               ),
                               ConsoleCopyButton(
-                                text: 'cockpit verify $activeFileName',
+                                text: 'cockpit verify --case $activeFileName',
                                 copyLabel: context.t.common.copy,
                                 copiedLabel: context.t.recorder.yamlCopied,
                                 iconSize: 13,

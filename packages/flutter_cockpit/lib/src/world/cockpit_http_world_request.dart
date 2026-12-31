@@ -386,6 +386,10 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
   Future<HttpClientResponse> _executePatch() async {
     final patch = rule.patch!;
     final upstreamRequest = await _delegate.openUrl(method, uri);
+    if (_aborted) {
+      upstreamRequest.abort(_abortError, _abortStackTrace);
+      _throwIfAborted();
+    }
     _activeHopRequest = upstreamRequest;
     try {
       upstreamRequest
@@ -505,6 +509,7 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
             collected.bytes,
             strict: patch.strict,
             reason: 'Failed to decompress "$encodingHeader" response: $error',
+            stripContentEncoding: false,
           );
         }
       }
@@ -515,7 +520,7 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
       } on FormatException catch (error) {
         return _passthroughBytesOrThrow(
           upstreamResponse,
-          collected.bytes,
+          decodedBytes,
           strict: patch.strict,
           reason:
               'Upstream response was not valid UTF-8 JSON: ${error.message}',
@@ -527,7 +532,7 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
       } on FormatException catch (error) {
         return _passthroughBytesOrThrow(
           upstreamResponse,
-          collected.bytes,
+          decodedBytes,
           strict: patch.strict,
           reason: 'Failed to apply world patch "${rule.id}": ${error.message}',
         );
@@ -560,6 +565,7 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
     required String reason,
   }) {
     if (strict) {
+      unawaited(response.listen((_) {}, onError: (_) {}).cancel());
       throw HttpException(reason, uri: uri);
     }
     onWarning?.call('Skipping world patch "${rule.id}": $reason');
@@ -571,13 +577,30 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
     Uint8List bytes, {
     required bool strict,
     required String reason,
+    bool stripContentEncoding = true,
   }) {
     if (strict) {
       throw HttpException(reason, uri: uri);
     }
     onWarning?.call('Skipping world patch "${rule.id}": $reason');
-    final copied = CockpitHttpWorldHeaders();
-    upstream.headers.forEach((name, values) => copied.set(name, values));
+    final CockpitHttpWorldHeaders copied;
+    if (stripContentEncoding) {
+      copied = _copyResponseHeadersForPatch(
+        upstream.headers,
+        patchedLength: bytes.length,
+      );
+    } else {
+      copied = CockpitHttpWorldHeaders();
+      upstream.headers.forEach((name, values) {
+        final lower = name.toLowerCase();
+        if (lower == HttpHeaders.transferEncodingHeader ||
+            lower == HttpHeaders.contentLengthHeader) {
+          return;
+        }
+        copied.set(lower, values);
+      });
+      copied.contentLength = bytes.length;
+    }
     return CockpitHttpWorldResponse.bytes(
       statusCode: upstream.statusCode,
       reasonPhrase: upstream.reasonPhrase,
@@ -625,6 +648,10 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
       hops,
       networkRedirects,
     );
+    if (_aborted) {
+      nextRequest.abort(_abortError, _abortStackTrace);
+      _throwIfAborted();
+    }
     _activeHopRequest = nextRequest;
     try {
       final remainingRedirects = (maxRedirects - hops.length).clamp(

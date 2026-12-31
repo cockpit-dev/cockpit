@@ -12,6 +12,7 @@ import '../application/cockpit_inspect_ui_service.dart';
 import '../application/cockpit_interactive_result_profile.dart';
 import '../application/cockpit_interactive_snapshot_store.dart';
 import '../application/cockpit_interaction_recorder_app_service.dart';
+import '../application/cockpit_interaction_recording_service.dart';
 import '../application/cockpit_world_service.dart';
 import '../foundation/cockpit_world_document.dart';
 import '../foundation/cockpit_workspace_file_sandbox.dart';
@@ -302,6 +303,8 @@ final class CockpitWorkerInteractiveOperations {
   final CockpitWorldService _world;
   final CockpitWorldDeclarationStore _worldDeclarations;
   final CockpitInteractionRecorderAppService _interactionRecorder;
+  final Map<String, _RecorderWorldState> _recorderWorldStates =
+      <String, _RecorderWorldState>{};
 
   Future<Map<String, Object?>> execute({
     required String kind,
@@ -1584,7 +1587,11 @@ final class CockpitWorkerInteractiveOperations {
     final pair = await _session(
       input,
       extra: switch (kind) {
-        'recorder.start' => const <String>{'name'},
+        'recorder.start' => const <String>{
+          'name',
+          'captureWorld',
+          'worldCaptureConfig',
+        },
         'recorder.steps' => const <String>{'after'},
         _ => const <String>{},
       },
@@ -1604,48 +1611,148 @@ final class CockpitWorkerInteractiveOperations {
     if (requestTimeout <= Duration.zero) {
       throw TimeoutException('Workspace operation deadline expired.');
     }
+    final sessionId = pair.binding.sessionId;
+    final captureWorld = kind == 'recorder.start'
+        ? pair.input.boolean('captureWorld', defaultValue: false)
+        : false;
+    final rawWorldConfig = kind == 'recorder.start'
+        ? pair.input.optionalObject('worldCaptureConfig')
+        : null;
+    final parsedWorldConfig = rawWorldConfig == null
+        ? null
+        : CockpitWorldCaptureConfig.fromJson(rawWorldConfig);
     final result = await runWorkerApplicationOperation(
       context: context,
-      operation: () => switch (kind) {
-        'recorder.start' => _interactionRecorder.start(
-          app.handle,
-          name: pair.input.optionalString('name', maximum: 256),
-          requestTimeout: requestTimeout,
-        ),
-        'recorder.pause' => _interactionRecorder.pause(
-          app.handle,
-          requestTimeout: requestTimeout,
-        ),
-        'recorder.resume' => _interactionRecorder.resume(
-          app.handle,
-          requestTimeout: requestTimeout,
-        ),
-        'recorder.stop' => _interactionRecorder.stop(
-          app.handle,
-          requestTimeout: requestTimeout,
-        ),
-        'recorder.get' => _interactionRecorder.session(
-          app.handle,
-          requestTimeout: requestTimeout,
-        ),
-        'recorder.steps' => _interactionRecorder.steps(
-          app.handle,
-          after:
-              pair.input.optionalInteger(
-                'after',
-                minimum: 0,
-                maximum: 1000000,
-              ) ??
-              0,
-          requestTimeout: requestTimeout,
-        ),
-        _ => _interactionRecorder.export(
-          app.handle,
-          requestTimeout: requestTimeout,
-        ),
+      operation: () async {
+        if (kind == 'recorder.start') {
+          _recorderWorldStates.remove(sessionId);
+          Set<String> baselineIds = const <String>{};
+          CockpitWorldCaptureConfig? effectiveConfig;
+          if (captureWorld) {
+            baselineIds = await _snapshotBaselineRequestIds(app.handle);
+            final autoPorts = _loopbackPortsForApp(app.handle);
+            effectiveConfig = CockpitWorldCaptureConfig(
+              excludedHosts:
+                  parsedWorldConfig?.excludedHosts ?? const <String>{},
+              excludedPorts: <int>{
+                ...?parsedWorldConfig?.excludedPorts,
+                ...autoPorts,
+              },
+              includeBinary: parsedWorldConfig?.includeBinary ?? false,
+              includeAssets: parsedWorldConfig?.includeAssets ?? false,
+              maxInlineBodyBytes:
+                  parsedWorldConfig?.maxInlineBodyBytes ??
+                  cockpitWorldInlineBodyMaximumBytes,
+              unmatchedPolicy:
+                  parsedWorldConfig?.unmatchedPolicy ??
+                  CockpitWorldUnmatchedPolicy.passthrough,
+            );
+          }
+          final started = await _interactionRecorder.start(
+            app.handle,
+            name: pair.input.optionalString('name', maximum: 256),
+            requestTimeout: requestTimeout,
+          );
+          if (captureWorld) {
+            _recorderWorldStates[sessionId] = _RecorderWorldState(
+              captureWorld: true,
+              worldCaptureConfig: effectiveConfig!.toJson(),
+              baselineRequestIds: baselineIds,
+            );
+            return <String, Object?>{
+              ...started,
+              'captureWorld': true,
+              if (effectiveConfig.toJson().isNotEmpty)
+                'worldCaptureConfig': effectiveConfig.toJson(),
+              if (baselineIds.isNotEmpty)
+                'baselineRequestIds': baselineIds.toList()..sort(),
+            };
+          }
+          return started;
+        }
+        return switch (kind) {
+          'recorder.pause' => _interactionRecorder.pause(
+            app.handle,
+            requestTimeout: requestTimeout,
+          ),
+          'recorder.resume' => _interactionRecorder.resume(
+            app.handle,
+            requestTimeout: requestTimeout,
+          ),
+          'recorder.stop' => _interactionRecorder.stop(
+            app.handle,
+            requestTimeout: requestTimeout,
+          ),
+          'recorder.get' => () async {
+            final current = await _interactionRecorder.session(
+              app.handle,
+              requestTimeout: requestTimeout,
+            );
+            final state = _recorderWorldStates[sessionId];
+            if (state == null || current['phase'] == 'idle') {
+              return current;
+            }
+            return state.applyTo(current);
+          }(),
+          'recorder.steps' => _interactionRecorder.steps(
+            app.handle,
+            after:
+                pair.input.optionalInteger(
+                  'after',
+                  minimum: 0,
+                  maximum: 1000000,
+                ) ??
+                0,
+            requestTimeout: requestTimeout,
+          ),
+          _ => () async {
+            final exported = await _interactionRecorder.export(
+              app.handle,
+              requestTimeout: requestTimeout,
+            );
+            final state = _recorderWorldStates[sessionId];
+            if (state == null) {
+              return exported;
+            }
+            return state.applyTo(exported);
+          }(),
+        };
       },
     );
     return _sanitize(result, pair.binding, sanitizer);
+  }
+
+  Future<Set<String>> _snapshotBaselineRequestIds(CockpitAppHandle app) async {
+    try {
+      final read = await _readNetwork.read(
+        CockpitReadNetworkRequest(
+          baseUri: app.baseUri,
+          authToken: app.authToken,
+          includeEntries: true,
+          maxEntries: 100,
+        ),
+      );
+      return <String>{
+        for (final entry in read.entries ?? const <CockpitNetworkEntry>[])
+          entry.requestId,
+      };
+    } on CockpitApplicationServiceException {
+      return const <String>{};
+    }
+  }
+
+  Set<int> _loopbackPortsForApp(CockpitAppHandle app) {
+    final ports = <int>{};
+    void addPort(Uri? uri) {
+      if (uri != null && uri.hasPort && uri.port > 0 && uri.port <= 65535) {
+        ports.add(uri.port);
+      }
+    }
+
+    addPort(app.baseUri);
+    addPort(app.developmentSession?.supervisorBaseUri);
+    addPort(app.developmentSession?.vmServiceUri);
+    return ports;
   }
 
   Future<Map<String, Object?>> _stopRecordingOperation(
@@ -1849,6 +1956,28 @@ final class _SessionInput {
 
   final CockpitWorkerApplicationInput input;
   final CockpitWorkerSessionBinding binding;
+}
+
+final class _RecorderWorldState {
+  const _RecorderWorldState({
+    required this.captureWorld,
+    required this.worldCaptureConfig,
+    required this.baselineRequestIds,
+  });
+
+  final bool captureWorld;
+  final Map<String, Object?> worldCaptureConfig;
+  final Set<String> baselineRequestIds;
+
+  Map<String, Object?> applyTo(
+    Map<String, Object?> payload,
+  ) => <String, Object?>{
+    ...payload,
+    'captureWorld': captureWorld,
+    if (worldCaptureConfig.isNotEmpty) 'worldCaptureConfig': worldCaptureConfig,
+    if (baselineRequestIds.isNotEmpty)
+      'baselineRequestIds': baselineRequestIds.toList()..sort(),
+  };
 }
 
 String? _networkRequestId(String? value, String path) {

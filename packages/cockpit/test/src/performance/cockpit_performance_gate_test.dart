@@ -162,6 +162,100 @@ maxPeakHeapRegressionRatio: 0.1
       expect(result.renderHtmlTrendTable(), contains('FAIL'));
     });
 
+    test('enforces cold-start budgets using canonical startup.firstMs key', () {
+      final baseline =
+          _report(
+              platform: 'macos',
+              p90Us: 6000,
+              p99Us: 8000,
+              jank: 0,
+              frames: 100,
+            )
+            ..['startup'] = const <String, Object?>{
+              'appMs': 10,
+              'firstMs': 200,
+              'readyMs': 260,
+            };
+      final current =
+          _report(
+              platform: 'macos',
+              p90Us: 6000,
+              p99Us: 8000,
+              jank: 0,
+              frames: 100,
+            )
+            ..['startup'] = const <String, Object?>{
+              'appMs': 12,
+              'firstMs': 420,
+              'readyMs': 510,
+            };
+      const budget = CockpitPerformanceBudget(
+        maxColdStartFirstFrameMs: 400,
+        maxColdStartRegressionRatio: 0.25,
+      );
+
+      final result = compareCockpitPerformanceReports(
+        baseline: baseline,
+        current: current,
+        budget: budget,
+      );
+
+      expect(result.passed, isFalse);
+      expect(
+        result.violations.map((v) => '${v.metric}:${v.rule}'),
+        containsAll(const <String>[
+          'coldStartFirstFrameMs:absolute',
+          'coldStartFirstFrameMs:regression',
+        ]),
+      );
+
+      final bundleBaseline = <String, Object?>{
+        'startup': const <String, Object?>{
+          'appMs': 10,
+          'firstMs': 200,
+          'readyMs': 260,
+        },
+        'reports': <Object?>[
+          _report(
+            platform: 'macos',
+            p90Us: 6000,
+            p99Us: 8000,
+            jank: 0,
+            frames: 100,
+          ),
+        ],
+      };
+      final bundleCurrent = <String, Object?>{
+        'startup': const <String, Object?>{
+          'appMs': 12,
+          'firstMs': 420,
+          'readyMs': 510,
+        },
+        'reports': <Object?>[
+          _report(
+            platform: 'macos',
+            p90Us: 6000,
+            p99Us: 8000,
+            jank: 0,
+            frames: 100,
+          ),
+        ],
+      };
+      final bundleResult = compareCockpitPerformanceReports(
+        baseline: bundleBaseline,
+        current: bundleCurrent,
+        budget: budget,
+      );
+      expect(bundleResult.passed, isFalse);
+      expect(
+        bundleResult.violations.map((v) => '${v.metric}:${v.rule}'),
+        containsAll(const <String>[
+          'coldStartFirstFrameMs:absolute',
+          'coldStartFirstFrameMs:regression',
+        ]),
+      );
+    });
+
     test('computes exact p95 from retained frame timings when present', () {
       final frames = <Object?>[
         for (var i = 0; i < 100; i += 1)

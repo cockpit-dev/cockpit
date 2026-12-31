@@ -338,10 +338,13 @@ Semantics is supplementary; direct Widget text remains discoverable even below
 The bridge exposes Element/RenderObject targets, optional Semantics, route and focus state, framework
 and isolate errors, app logs, HTTP activity, rebuild signals, screenshots,
 recording, idle state, deterministic `CockpitWorld` (`cockpit.world/v1`)
-transports (`worldRestart` with cold-start bootstrap gating and isolated
-per-launch storage), unified `CockpitAppExtension` hooks (state contributors,
-control actions, widget/navigation adapters, idle contributors, interceptors),
-single-pass `CockpitStyleInspector` snapshots, and typed command results.
+transports (`worldRestart` with cold-start bootstrap gating, isolated
+per-launch storage, and `FlutterCockpit.markEnvironmentBound(locale: true,
+themeMode: true)` for collaborative L2 shell bindings), unified
+`CockpitAppExtension` hooks (state contributors with repeatable `--namespace`
+filtering, control actions, widget/navigation adapters, idle contributors,
+interceptors), single-pass `CockpitStyleInspector` snapshots, and typed
+command results.
 Cockpit reads these through the same handle. On web and Wasm targets, the
 pure-Dart entrypoint avoids `dart:io`; `dart:io` HTTP and world transports
 stay isolated behind conditional exports and the Flutter entrypoint.
@@ -351,8 +354,11 @@ On native Flutter targets, HTTP activity is collected at the `dart:io`
 `IOHttpClientAdapter`, and direct `HttpClient` calls without app code changes;
 initialize the bridge before constructing long-lived clients. If a client must
 be created earlier, inject `CockpitHttpNetworkObserver.createHttpClient` (or
-Dio's `IOHttpClientAdapter(createHttpClient: ...)`). Browser `fetch` and
-`BrowserClient` traffic use the browser/host evidence path instead.
+Dio's `IOHttpClientAdapter(createHttpClient: ...)`). Set
+`CockpitHttpNetworkObserverConfiguration(retainCapturedBodies: true)` in the
+development entrypoint when world capture or replay needs retained bounded
+bodies. Browser `fetch` and `BrowserClient` traffic use the browser/host
+evidence path instead.
 
 ## Platform Behavior
 

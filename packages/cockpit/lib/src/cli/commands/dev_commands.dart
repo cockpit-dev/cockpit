@@ -92,6 +92,21 @@ CockpitLeafCommand _start(CockpitCliRuntime runtime) => CockpitLeafCommand(
       ..addOption('device')
       ..addOption('flavor')
       ..addOption(
+        'world',
+        help: 'Path to a cockpit.world/v1 YAML, JSON, or LON file.',
+      )
+      ..addFlag(
+        'wait-device',
+        negatable: false,
+        help: 'Wait for a busy device instead of failing immediately.',
+      )
+      ..addFlag(
+        'isolated',
+        negatable: false,
+        help:
+            'Skip global host-coordinator waiting for isolated CI containers.',
+      )
+      ..addOption(
         'auth',
         help: 'Require this authentication token for the remote bridge.',
         valueHelp: 'TOKEN',
@@ -117,6 +132,9 @@ CockpitLeafCommand _start(CockpitCliRuntime runtime) => CockpitLeafCommand(
         platform: arguments.option('platform'),
         deviceId: arguments.option('device'),
         flavor: arguments.option('flavor'),
+        worldPath: arguments.option('world'),
+        waitDevice: arguments.flag('wait-device'),
+        isolated: arguments.flag('isolated'),
         launchConfiguration: cockpitReadFlutterLaunchConfiguration(arguments),
         authenticationEnabled: authSelection?.enabled,
         authToken: authSelection?.token,
@@ -470,6 +488,22 @@ CockpitLeafCommand _world(
       ..addOption('input', help: 'World document as LON, JSON, or YAML.')
       ..addOption('name', help: 'World name for `capture`.')
       ..addOption('out', help: 'Output YAML file path for `capture`.')
+      ..addMultiOption(
+        'exclude-host',
+        help: 'Exclude matching host or host:port during `capture`.',
+      )
+      ..addFlag(
+        'include-binary',
+        negatable: false,
+        help: 'Include binary HTTP responses during `capture`.',
+      )
+      ..addFlag(
+        'include-assets',
+        negatable: false,
+        help:
+            'Write binary and oversized HTTP response bodies to sibling asset '
+            'files referenced by bodyFile during `capture`.',
+      )
       ..addFlag(
         'transient',
         negatable: false,
@@ -487,12 +521,21 @@ CockpitLeafCommand _world(
     final input = arguments.option('input');
     final name = arguments.option('name');
     final out = arguments.option('out');
+    final excludedHosts = arguments.multiOption('exclude-host').toSet();
+    final includeBinary = arguments.flag('include-binary');
+    final includeAssets = arguments.flag('include-assets');
     final sessionReference = arguments.option('session');
     final persist = !arguments.flag('transient');
     final service = CockpitDevWorldService(runtime, dev);
-    if (action != 'capture' && (name != null || out != null)) {
+    if (action != 'capture' &&
+        (name != null ||
+            out != null ||
+            excludedHosts.isNotEmpty ||
+            includeBinary ||
+            includeAssets)) {
       throw const FormatException(
-        '--name and --out are supported only with `dev world capture`.',
+        '--name, --out, --exclude-host, --include-binary, and '
+        '--include-assets are supported only with `dev world capture`.',
       );
     }
     return switch (action) {
@@ -525,6 +568,9 @@ CockpitLeafCommand _world(
           sessionReference: sessionReference,
           name: name,
           out: out,
+          excludedHosts: excludedHosts,
+          includeBinary: includeBinary,
+          includeAssets: includeAssets,
         );
       }(),
       'status' => () {

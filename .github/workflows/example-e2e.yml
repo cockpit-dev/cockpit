@@ -1029,11 +1029,17 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: |
           set -euo pipefail
+          flutter config --enable-macos-desktop
+          flutter precache --macos
           plutil -lint \
             packages/flutter_cockpit/ios/flutter_cockpit/Sources/flutter_cockpit/PrivacyInfo.xcprivacy \
             packages/flutter_cockpit/macos/flutter_cockpit/Sources/flutter_cockpit/PrivacyInfo.xcprivacy
           FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(which flutter)" 2>/dev/null || which flutter)")")"
           FRAMEWORK_DIR="$FLUTTER_ROOT/bin/cache/artifacts/engine/darwin-x64/FlutterMacOS.xcframework/macos-arm64_x86_64"
+          if [[ ! -d "$FRAMEWORK_DIR" ]]; then
+            echo "FlutterMacOS framework directory not found: $FRAMEWORK_DIR" >&2
+            exit 1
+          fi
           swiftc -typecheck -F "$FRAMEWORK_DIR" \
             packages/flutter_cockpit/macos/flutter_cockpit/Sources/flutter_cockpit/FlutterCockpitPlugin.swift \
             packages/flutter_cockpit/macos/flutter_cockpit/Sources/flutter_cockpit/FlutterCockpitRecordingManager.swift
@@ -1094,13 +1100,14 @@ jobs:
           dart run tool/install_cockpit.dart --output "$RUNNER_TEMP/cockpit-bin/cockpit"
           echo "$RUNNER_TEMP/cockpit-bin" >> "$GITHUB_PATH"
 
-      - name: Run stateless module-mode verify and DAG sharding
+      - name: Run stateless module-mode verify preflight and DAG sharding
         working-directory: examples/cockpit_demo
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/stateless-demo-reports"
           mkdir -p "$OUT"
           cockpit verify \
+            --preflight \
             --config cockpit/cockpit.yaml \
             --profile smoke \
             --platform "${{ matrix.platform }}" \
@@ -1108,6 +1115,7 @@ jobs:
             --output-dir "$OUT/full"
           for idx in 1 2 3; do
             cockpit verify \
+              --preflight \
               --config cockpit/cockpit.yaml \
               --profile smoke \
               --platform "${{ matrix.platform }}" \
@@ -1120,10 +1128,11 @@ jobs:
             --out "$OUT/merged" \
             --github-summary
 
-      - name: Run stateless direct-mode verify on cockpit_console
+      - name: Run stateless direct-mode verify preflight on cockpit_console
         working-directory: packages/cockpit_console
         run: |
           cockpit verify \
+            --preflight \
             --suite cockpit/e2e/suites/console_regression.suite.yaml \
             --platform "${{ matrix.platform }}" \
             --isolated \

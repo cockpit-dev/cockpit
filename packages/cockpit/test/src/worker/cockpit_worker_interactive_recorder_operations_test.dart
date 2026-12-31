@@ -214,6 +214,58 @@ void main() {
       ),
     );
   });
+
+  test(
+    'recorder.start persists captureWorld, worldCaptureConfig, excludedPorts, and baseline across status/stop/export',
+    () async {
+      final harness = await _Harness.create();
+      addTearDown(harness.dispose);
+
+      final started = await harness.execute('recorder.start', <String, Object?>{
+        'sessionId': harness.sessionId,
+        'captureWorld': true,
+        'worldCaptureConfig': const <String, Object?>{
+          'excludedHosts': <Object?>['telemetry.example.com'],
+          'includeBinary': true,
+        },
+      });
+      expect(started['captureWorld'], isTrue);
+      final config = started['worldCaptureConfig']! as Map<Object?, Object?>;
+      expect(config['excludedHosts'], const <String>['telemetry.example.com']);
+      expect(config['includeBinary'], isTrue);
+      // App bridge loopback port is auto-populated in excludedPorts.
+      expect(config['excludedPorts'], contains(harness.app.endpoint.port));
+
+      final status = await harness.execute('recorder.get', <String, Object?>{
+        'sessionId': harness.sessionId,
+      });
+      expect(status['captureWorld'], isTrue);
+      expect(status['worldCaptureConfig'], config);
+
+      await harness.execute('recorder.stop', <String, Object?>{
+        'sessionId': harness.sessionId,
+      });
+
+      final exported = await harness.execute(
+        'recorder.export',
+        <String, Object?>{'sessionId': harness.sessionId},
+      );
+      expect(exported['captureWorld'], isTrue);
+      expect(exported['worldCaptureConfig'], config);
+
+      // A new recorder.start without captureWorld clears persisted state.
+      final restarted = await harness.execute(
+        'recorder.start',
+        <String, Object?>{'sessionId': harness.sessionId},
+      );
+      expect(restarted.containsKey('captureWorld'), isFalse);
+      final clearedExport = await harness.execute(
+        'recorder.export',
+        <String, Object?>{'sessionId': harness.sessionId},
+      );
+      expect(clearedExport.containsKey('captureWorld'), isFalse);
+    },
+  );
 }
 
 final class _Harness {

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
@@ -90,6 +91,58 @@ Future<List<CockpitVisualIgnoreRegion>> resolveCockpitVisualIgnoreRegions(
     regions.add(await resolveSelector(map));
   }
   return regions;
+}
+
+/// Validates and extracts a `{selector: "..."}` ignore-region entry.
+///
+/// Returns `null` when [map] is a structured locator object instead of a
+/// selector string entry. Rejects unknown extra fields and blank selector
+/// strings.
+String? cockpitExtractIgnoreRegionSelector(Map<String, Object?> map) {
+  if (!map.containsKey('selector')) return null;
+  if (map.length > 1) {
+    final extra = map.keys.where((key) => key != 'selector').toList()..sort();
+    throw FormatException(
+      'ignoreRegions selector entry cannot include unknown field(s): '
+      '${extra.join(', ')}.',
+    );
+  }
+  final raw = map['selector'];
+  if (raw is! String || raw.trim().isEmpty) {
+    throw const FormatException(
+      'ignoreRegions.selector must be a non-empty string.',
+    );
+  }
+  return raw;
+}
+
+/// Serializes visual comparison metadata for `CockpitLocatorResolution.matchedSignals`
+/// so passed `assertScreenshot` steps carry interactive diff metadata into reports.
+Map<String, String> cockpitVisualComparisonSignals(
+  CockpitVisualComparison comparison,
+) => <String, String>{
+  'comparisonMode': comparison.comparisonMode.name,
+  'differingPixelRatio': comparison.differingPixelRatio.toString(),
+  'actualSize': jsonEncode(<String, int>{
+    'width': comparison.width,
+    'height': comparison.height,
+  }),
+  if (comparison.diffRegions.isNotEmpty)
+    'diffRegions': jsonEncode(
+      comparison.diffRegions
+          .map((region) => region.toJson())
+          .toList(growable: false),
+    ),
+};
+
+void _validatePixelTolerance(double pixelTolerance) {
+  if (!pixelTolerance.isFinite || pixelTolerance < 0) {
+    throw ArgumentError.value(
+      pixelTolerance,
+      'pixelTolerance',
+      'must be a finite non-negative number.',
+    );
+  }
 }
 
 final class CockpitVisualIgnoreRegion {
@@ -316,6 +369,7 @@ final class CockpitVisualMatcher {
     int maxDiffRegions = 10,
     int diffMergeRadius = 4,
   }) async {
+    _validatePixelTolerance(pixelTolerance);
     final screenshotFile = await _resolveFile(
       screenshotPath,
       workspaceRelative: false,
@@ -352,6 +406,7 @@ final class CockpitVisualMatcher {
     int maxDiffRegions = 10,
     int diffMergeRadius = 4,
   }) async {
+    _validatePixelTolerance(pixelTolerance);
     final screenshotFile = await _resolveFile(
       screenshotPath,
       workspaceRelative: false,
@@ -781,6 +836,7 @@ bool _differsPerceptually({
 
   final neighborLin = <(double, double, double, double)>[];
   var maxPairDeltaE = 0.0;
+  var matchedNeighbor = false;
   var darkLin = (_srgbToLinear(rr), _srgbToLinear(rg), _srgbToLinear(rb), ra);
   var brightLin = darkLin;
   var minLum = _linearLum(darkLin.$1, darkLin.$2, darkLin.$3);
@@ -796,9 +852,10 @@ bool _differsPerceptually({
       final nb = n.bNormalized.toDouble();
       final na = n.aNormalized.toDouble();
       final nLab = _rgbToLab(nr, ng, nb);
-      if ((la - na).abs() <= alphaTolerance &&
+      if (!matchedNeighbor &&
+          (la - na).abs() <= alphaTolerance &&
           _deltaE2000(leftLab, nLab) <= deltaEThreshold) {
-        return false;
+        matchedNeighbor = true;
       }
       final lin = (_srgbToLinear(nr), _srgbToLinear(ng), _srgbToLinear(nb), na);
       neighborLin.add(lin);
@@ -836,6 +893,7 @@ bool _differsPerceptually({
     }
   }
   if (maxPairDeltaE < 10.0) return true;
+  if (matchedNeighbor) return false;
 
   // Check if actual lies on the linear RGB blend segment [darkLin, brightLin].
   final ar = _srgbToLinear(lr);

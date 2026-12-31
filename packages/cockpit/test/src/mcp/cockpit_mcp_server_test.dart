@@ -189,6 +189,16 @@ void main() {
         ),
       );
       await expectLater(
+        tools['workspace_rebind']!.call(<String, Object?>{
+          'workspaceId': 'ws-1',
+          'path': canonicalOutside,
+          'expectedCheckoutId': 'checkout-1',
+        }),
+        throwsA(
+          isA<CockpitMcpError>().having((error) => error.code, 'code', -32602),
+        ),
+      );
+      await expectLater(
         tools['artifact_read']!.call(<String, Object?>{
           'runId': 'run-1',
           'artifactId': 'art-1',

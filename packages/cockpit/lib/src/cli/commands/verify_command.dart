@@ -1,18 +1,57 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import '../../adapters/cockpit_performance_adapter.dart';
+import '../../application/cockpit_app_handle.dart';
+import '../../application/cockpit_application_service_exception.dart';
+import '../../application/cockpit_launch_remote_session_service.dart';
+import '../../application/cockpit_platform_app_stopper.dart';
 import '../../config/cockpit_project_config.dart';
+import '../../foundation/cockpit_crash_evidence_collector.dart';
 import '../../foundation/cockpit_home.dart';
 import '../../foundation/cockpit_host_coordinator.dart';
+import '../../foundation/cockpit_storage_key.dart';
+import '../../foundation/cockpit_version.dart';
+import '../../foundation/cockpit_workspace_file_sandbox.dart';
+import '../../foundation/cockpit_world_document.dart';
 import '../../infrastructure/cockpit_file_system.dart';
+import '../../performance/cockpit_performance_gate.dart';
+import '../../remote/cockpit_local_session_port_resolver.dart';
+import '../../remote/cockpit_remote_automation_adapter.dart';
+import '../../remote/cockpit_remote_capture_adapter.dart';
+import '../../remote/cockpit_remote_performance_adapter.dart';
+import '../../remote/cockpit_remote_recording_adapter.dart';
+import '../../remote/cockpit_remote_session_client.dart';
+import '../../remote/cockpit_remote_world_adapter.dart';
+import '../../runner/cockpit_case_execution_control.dart';
+import '../../runner/cockpit_case_runner.dart';
 import '../../suite/cockpit_handoff_builder.dart';
 import '../../suite/cockpit_suite_compiler.dart';
 import '../../suite/cockpit_suite_execution_plan.dart';
+import '../../suite/cockpit_suite_report_assembler.dart';
+import '../../suite/cockpit_suite_report_renderer.dart';
+import '../../suite/cockpit_suite_report_writer.dart';
+import '../../suite/cockpit_suite_row_attempt_executor.dart';
+import '../../suite/cockpit_suite_scheduler.dart';
+import '../../system_control/cockpit_system_control_action_service.dart';
+import '../../system_control/cockpit_system_control_service.dart';
+import '../../system_control/cockpit_system_test_automation_adapter.dart';
+import '../../system_control/cockpit_system_test_evidence_adapters.dart';
+import '../../system_control/cockpit_system_test_target.dart';
 import '../../test/cockpit_test_document_compiler.dart';
+import '../../test/cockpit_test_execution_plan.dart';
+import '../../test/cockpit_test_safety_policy.dart';
+import '../../test/cockpit_test_secret_resolver.dart';
+import '../../test/cockpit_test_variable_binder.dart';
+import '../../worker/cockpit_case_run_adapter.dart';
+import '../../worker/cockpit_case_world_files.dart';
 import '../../worker/cockpit_worker_logger.dart';
+import '../cockpit_cli_output.dart';
 import '../cockpit_cli_runtime.dart';
 import 'init_command.dart';
 import 'report_command.dart';
@@ -73,6 +112,8 @@ final class CockpitVerifyRequest {
     required this.isolated,
     required this.outputDirectory,
     required this.githubSummary,
+    this.githubAnnotations = false,
+    this.preflight = false,
     required this.redactor,
     required this.timeout,
     required Iterable<String> registeredSecretEnvNames,
@@ -104,6 +145,8 @@ final class CockpitVerifyRequest {
   final bool isolated;
   final String? outputDirectory;
   final bool githubSummary;
+  final bool githubAnnotations;
+  final bool preflight;
   final CockpitWorkerLogRedactor redactor;
   final Duration timeout;
   final List<String> registeredSecretEnvNames;
@@ -190,6 +233,35 @@ final class CockpitVerifyResult {
   };
 }
 
+final class CockpitVerifyLaunchedSession {
+  const CockpitVerifyLaunchedSession({
+    required this.session,
+    required this.close,
+    this.appExitCode,
+    this.stderrOutput,
+    this.processName,
+    this.appId,
+    this.performanceReports = const <Map<String, Object?>>[],
+  });
+
+  final CockpitWorkerHealthySession session;
+  final Future<void> Function() close;
+  final int? Function()? appExitCode;
+  final String? Function()? stderrOutput;
+  final String? processName;
+  final String? appId;
+  final List<Map<String, Object?>> performanceReports;
+}
+
+typedef CockpitVerifySessionLauncher =
+    Future<CockpitVerifyLaunchedSession> Function({
+      required CockpitVerifyRequest request,
+      required String platform,
+      required String deviceId,
+      required CockpitDecodedWorldDocument? world,
+      required Duration timeout,
+    });
+
 typedef CockpitVerifyExecutor =
     Future<CockpitVerifyResult> Function(CockpitVerifyRequest request);
 
@@ -197,6 +269,9 @@ CockpitLeafCommand cockpitVerifyCommand(
   CockpitCliRuntime runtime, {
   CockpitVerifyExecutor? executor,
   CockpitHostCoordinator? coordinator,
+  CockpitVerifySessionLauncher? sessionLauncher,
+  CockpitCrashEvidenceCollector? crashEvidenceCollector,
+  CockpitSuiteReportWriter? reportWriter,
   CockpitFileSystem fileSystem = const LocalCockpitFileSystem(),
   Map<String, String>? environment,
 }) => CockpitLeafCommand(
@@ -218,6 +293,13 @@ CockpitLeafCommand cockpitVerifyCommand(
     ..addMultiOption('exclude-tag', help: 'Exclude matching tags (repeatable).')
     ..addOption('shard', help: 'CI shard slice formatted as k/N (1 <= k <= N).')
     ..addFlag(
+      'preflight',
+      negatable: false,
+      help:
+          'Compile, filter, shard, and write preflight reports without '
+          'launching a Flutter app.',
+    )
+    ..addFlag(
       'wait-device',
       negatable: false,
       help: 'Wait for a busy device instead of failing immediately.',
@@ -229,12 +311,19 @@ CockpitLeafCommand cockpitVerifyCommand(
     )
     ..addOption(
       'output-dir',
-      help: 'Directory to write report.json, junit.xml, and summary.md.',
+      help:
+          'Directory to write report.json, index.html, junit.xml, and '
+          'summary.md.',
     )
     ..addFlag(
       'github-summary',
       negatable: false,
       help: 'Append the Markdown summary to GITHUB_STEP_SUMMARY.',
+    )
+    ..addFlag(
+      'github-annotations',
+      negatable: false,
+      help: 'Emit GitHub Actions ::error / ::warning workflow annotations.',
     )
     ..addFlag(
       'init',
@@ -249,6 +338,16 @@ CockpitLeafCommand cockpitVerifyCommand(
       env,
     );
     try {
+      if (arguments.rest.isNotEmpty) {
+        runtime.error(
+          code: 'usage',
+          message: redactor.redactText(
+            'Unexpected positional argument(s): ${arguments.rest.join(', ')}. '
+            'Pass --case or --suite instead.',
+          ),
+        );
+        return cockpitUsageExitCode;
+      }
       if (arguments.flag('init')) {
         final scaffold = cockpitScaffoldProject(
           projectDirectory: runtime.workingDirectory,
@@ -336,6 +435,19 @@ CockpitLeafCommand cockpitVerifyCommand(
           ? Duration(milliseconds: profile!.timeoutMs!)
           : runtime.remainingTimeout;
 
+      final preflight = arguments.flag('preflight');
+      final rawPlatform = arguments.option('platform') ?? profile?.platform;
+      final rawDevice = arguments.option('device') ?? profile?.device;
+      final resolvedPlatform = preflight
+          ? rawPlatform
+          : _resolveVerifyPlatform(rawPlatform);
+      final resolvedDevice = preflight
+          ? rawDevice
+          : _resolveVerifyDevice(
+              platform: resolvedPlatform!,
+              explicit: rawDevice,
+            );
+
       final request = CockpitVerifyRequest(
         layout: resolved.layout,
         config: resolved.config,
@@ -343,8 +455,8 @@ CockpitLeafCommand cockpitVerifyCommand(
         profile: profile,
         suitePaths: suitePaths,
         casePaths: casePaths,
-        platform: arguments.option('platform') ?? profile?.platform,
-        device: arguments.option('device') ?? profile?.device,
+        platform: resolvedPlatform,
+        device: resolvedDevice,
         world: profile?.world,
         tags: tags,
         excludeTags: excludeTags,
@@ -353,6 +465,8 @@ CockpitLeafCommand cockpitVerifyCommand(
         isolated: arguments.flag('isolated'),
         outputDirectory: outputDirectory,
         githubSummary: arguments.flag('github-summary'),
+        githubAnnotations: arguments.flag('github-annotations'),
+        preflight: preflight,
         redactor: redactor,
         timeout: effectiveTimeout,
         registeredSecretEnvNames: registeredSecretNames,
@@ -361,8 +475,17 @@ CockpitLeafCommand cockpitVerifyCommand(
 
       final runExecutor =
           executor ??
-          (req) => defaultCockpitVerifyExecutor(req, fileSystem: fileSystem);
-      final device = request.device?.trim();
+          (req) => defaultCockpitVerifyExecutor(
+            req,
+            fileSystem: fileSystem,
+            sessionLauncher: sessionLauncher,
+            crashEvidenceCollector: crashEvidenceCollector,
+            reportWriter: reportWriter,
+          );
+      final leaseKey =
+          !preflight && resolvedPlatform != null && resolvedDevice != null
+          ? _verifyDeviceLeaseKey(resolvedPlatform, resolvedDevice)
+          : null;
       final deadline = DateTime.now().add(effectiveTimeout);
       Future<CockpitVerifyResult> executeWithTimeout() {
         final remaining = deadline.difference(DateTime.now());
@@ -377,11 +500,9 @@ CockpitLeafCommand cockpitVerifyCommand(
       }
 
       var result =
-          device != null &&
-              device.isNotEmpty &&
-              (coordinator != null || !request.isolated)
+          leaseKey != null && (coordinator != null || !request.isolated)
           ? await (coordinator ?? _defaultHostCoordinator(env)).withLease(
-              resourceKey: 'device:$device',
+              resourceKey: leaseKey,
               workspacePath: resolved.layout.workspaceRoot,
               sessionLabel: profileName ?? 'verify',
               wait: request.waitDevice,
@@ -392,7 +513,8 @@ CockpitLeafCommand cockpitVerifyCommand(
           : await executeWithTimeout();
 
       if (result.exitCode == cockpitVerifyFailedExitCode &&
-          request.outputDirectory != null) {
+          request.outputDirectory != null &&
+          !result.reportPaths.containsKey('handoffLon')) {
         final handoffFiles = await _writeFailureHandoff(
           request: request,
           result: result,
@@ -402,6 +524,23 @@ CockpitLeafCommand cockpitVerifyCommand(
           'handoffLon': handoffFiles.lonFile.path,
           'handoffJson': handoffFiles.jsonFile.path,
         });
+      }
+      if (request.githubAnnotations && result.report != null) {
+        final annotations = redactor.redactText(
+          const CockpitSuiteReportRenderer().renderGitHubAnnotations(
+            result.report!,
+          ),
+        );
+        if (annotations.isNotEmpty) {
+          final isStructuredStdout =
+              runtime.outputSelection.format == CockpitCliFormat.json ||
+              runtime.outputSelection.format == CockpitCliFormat.jsonl;
+          if (isStructuredStdout) {
+            runtime.stderrSink.write(annotations);
+          } else {
+            runtime.stdoutSink.write(annotations);
+          }
+        }
       }
       await runtime.success(redactor.redact(result.toJson()));
       return result.exitCode;
@@ -472,28 +611,56 @@ CockpitLeafCommand cockpitVerifyCommand(
 
 /// Default stateless in-process executor (no `cockpitd` dependency).
 ///
-/// Validates and filters discovered suites/cases, applies DAG-component-safe
-/// sharding via [CockpitSuiteCompiler] for suites (allowing valid 0-case
-/// shards), and writes redacted CI report files.
+/// When [CockpitVerifyRequest.preflight] is true, compiles, filters, shards,
+/// redacts, and writes preflight reports without launching a Flutter app.
+/// Otherwise launches the target app in-process, executes every sharded case
+/// through [CockpitSuiteScheduler] and [CockpitCaseRunner], collects crash
+/// evidence on abnormal exit, evaluates `profile.performanceBudget`, and writes
+/// canonical `cockpit.report.bundle/v2` reports.
 Future<CockpitVerifyResult> defaultCockpitVerifyExecutor(
   CockpitVerifyRequest request, {
   CockpitFileSystem fileSystem = const LocalCockpitFileSystem(),
+  CockpitVerifySessionLauncher? sessionLauncher,
+  CockpitCrashEvidenceCollector? crashEvidenceCollector,
+  CockpitSuiteReportWriter? reportWriter,
+}) async {
+  if (request.preflight) {
+    return _executePreflight(request, fileSystem: fileSystem);
+  }
+  return _executeStatelessRun(
+    request,
+    fileSystem: fileSystem,
+    sessionLauncher: sessionLauncher,
+    crashEvidenceCollector: crashEvidenceCollector,
+    reportWriter: reportWriter,
+  );
+}
+
+final class _CompiledVerifySelection {
+  const _CompiledVerifySelection({
+    required this.diagnostics,
+    required this.compiledSuites,
+    required this.plans,
+    required this.standaloneCases,
+    required this.selectedSuitePaths,
+    required this.selectedCaseLabels,
+    required this.defaultSuiteId,
+  });
+
+  final List<Map<String, Object?>> diagnostics;
+  final List<CockpitCompiledTestSuite> compiledSuites;
+  final List<CockpitSuiteExecutionPlan> plans;
+  final List<CockpitCompiledTestCase> standaloneCases;
+  final List<String> selectedSuitePaths;
+  final List<String> selectedCaseLabels;
+  final String defaultSuiteId;
+}
+
+Future<_CompiledVerifySelection> _compileVerifySelection(
+  CockpitVerifyRequest request, {
+  required CockpitFileSystem fileSystem,
 }) async {
   final redactor = request.redactor;
-  if (request.suitePaths.isEmpty && request.casePaths.isEmpty) {
-    return CockpitVerifyResult(
-      exitCode: cockpitVerifyBlockedExitCode,
-      outcome: 'blocked',
-      summary:
-          'No suites or cases found. Run `cockpit init` or pass '
-          '--case / --suite.',
-      layout: request.layout,
-      profileName: request.profileName,
-      shard: request.shard,
-      registeredSecretEnvCount: request.registeredSecretEnvNames.length,
-    );
-  }
-
   const compiler = CockpitTestDocumentCompiler();
   const suiteCompiler = CockpitSuiteCompiler();
   final suiteResolver = _FileSystemSuiteCaseResolver(
@@ -504,11 +671,11 @@ Future<CockpitVerifyResult> defaultCockpitVerifyExecutor(
   final includeTags = request.tags.toSet();
   final excludedTags = request.excludeTags.toSet();
   final diagnostics = <Map<String, Object?>>[];
+  final compiledSuites = <CockpitCompiledTestSuite>[];
+  final plans = <CockpitSuiteExecutionPlan>[];
   final selectedSuitePaths = <String>[];
   final selectedCaseLabels = <String>[];
-  final reportCases = <Map<String, Object?>>[];
-  final junitEntries = <({String label, String suiteId})>[];
-  final standaloneCases = <({String id, String path, Set<String> tags})>[];
+  final standaloneCompiled = <CockpitCompiledTestCase>[];
 
   for (final suitePath in request.suitePaths) {
     final compiled = _compileFile(
@@ -527,22 +694,25 @@ Future<CockpitVerifyResult> defaultCockpitVerifyExecutor(
         excludeTags: excludedTags,
       );
       if (filteredSuite == null) continue;
+      final effectiveCompiled = CockpitCompiledTestSuite(
+        suite: filteredSuite,
+        sourceSha256: compiled.sourceSha256,
+        sourceMap: compiled.sourceMap,
+      );
       final plan = await suiteCompiler.compile(
-        compiledSuite: CockpitCompiledTestSuite(
-          suite: filteredSuite,
-          sourceSha256: compiled.sourceSha256,
-          sourceMap: compiled.sourceMap,
-        ),
+        compiledSuite: effectiveCompiled,
         resolver: suiteResolver,
         shardIndex: request.shard?.index,
         shardCount: request.shard?.total,
       );
+      compiledSuites.add(effectiveCompiled);
       final caseNodes = plan.caseNodes.toList()
         ..sort(
           (left, right) =>
               _planNodeSortKey(left).compareTo(_planNodeSortKey(right)),
         );
       if (caseNodes.isEmpty) continue;
+      plans.add(plan);
       selectedSuitePaths.add(suitePath);
       final seenEntryLabels = <String>{};
       for (final node in caseNodes) {
@@ -550,20 +720,6 @@ Future<CockpitVerifyResult> defaultCockpitVerifyExecutor(
         if (seenEntryLabels.add(label)) {
           selectedCaseLabels.add(label);
         }
-        final targetId =
-            node.targetId ?? request.device ?? request.platform ?? 'preflight';
-        reportCases.add(<String, Object?>{
-          'entryId': node.entryId,
-          'targetId': targetId,
-          if (node.matrix.isNotEmpty) 'matrix': node.matrix,
-          'outcome': 'passed',
-          'stability': 'stable',
-          'durationMs': 0,
-        });
-        junitEntries.add((
-          label: _junitCaseLabel(node),
-          suiteId: filteredSuite.id,
-        ));
       }
     } on FormatException catch (error) {
       diagnostics.add(<String, Object?>{
@@ -580,6 +736,8 @@ Future<CockpitVerifyResult> defaultCockpitVerifyExecutor(
     }
   }
 
+  final standaloneWithPaths =
+      <({String path, CockpitCompiledTestCase compiled})>[];
   for (final casePath in request.casePaths) {
     final compiled = _compileFile(
       casePath,
@@ -590,62 +748,149 @@ Future<CockpitVerifyResult> defaultCockpitVerifyExecutor(
       diagnostics: diagnostics,
     );
     if (compiled is CockpitCompiledTestCase) {
-      standaloneCases.add((
-        id: compiled.testCase.id,
-        path: casePath,
-        tags: compiled.testCase.tags,
-      ));
+      standaloneWithPaths.add((path: casePath, compiled: compiled));
     }
   }
 
-  if (diagnostics.isNotEmpty) {
-    return CockpitVerifyResult(
-      exitCode: cockpitVerifyBlockedExitCode,
-      outcome: 'blocked',
-      summary:
-          'Verification blocked by ${diagnostics.length} document error(s).',
-      layout: request.layout,
-      profileName: request.profileName,
-      shard: request.shard,
-      diagnostics: diagnostics,
-      registeredSecretEnvCount: request.registeredSecretEnvNames.length,
-    );
-  }
-
-  final filteredCases = standaloneCases.where((entry) {
-    if (includeTags.isNotEmpty &&
-        entry.tags.intersection(includeTags).isEmpty) {
-      return false;
-    }
-    if (excludedTags.isNotEmpty &&
-        entry.tags.intersection(excludedTags).isNotEmpty) {
-      return false;
-    }
-    return true;
-  }).toList()..sort((left, right) => left.id.compareTo(right.id));
+  final filteredCases =
+      standaloneWithPaths.where((entry) {
+        final tags = entry.compiled.testCase.tags;
+        if (includeTags.isNotEmpty && tags.intersection(includeTags).isEmpty) {
+          return false;
+        }
+        if (excludedTags.isNotEmpty &&
+            tags.intersection(excludedTags).isNotEmpty) {
+          return false;
+        }
+        return true;
+      }).toList()..sort(
+        (left, right) =>
+            left.compiled.testCase.id.compareTo(right.compiled.testCase.id),
+      );
 
   final selectedStandalone = request.shard == null
       ? filteredCases
-      : <({String id, String path, Set<String> tags})>[
+      : <({String path, CockpitCompiledTestCase compiled})>[
           for (var index = 0; index < filteredCases.length; index += 1)
             if (index % request.shard!.total == request.shard!.index - 1)
               filteredCases[index],
         ];
-
-  final defaultSuiteId =
-      request.profileName ??
-      request.config?.project?.name ??
-      p.basename(request.layout.projectRoot);
   for (final item in selectedStandalone) {
+    standaloneCompiled.add(item.compiled);
     selectedCaseLabels.add(item.path);
-    reportCases.add(<String, Object?>{
-      'entryId': item.id,
-      'targetId': request.device ?? request.platform ?? 'preflight',
-      'outcome': 'passed',
-      'stability': 'stable',
-      'durationMs': 0,
-    });
-    junitEntries.add((label: item.id, suiteId: defaultSuiteId));
+  }
+
+  final defaultSuiteId = _sanitizeProtocolId(
+    request.profileName ??
+        request.config?.project?.name ??
+        p.basename(request.layout.projectRoot),
+    fallback: 'verify',
+  );
+  if (filteredCases.isNotEmpty) {
+    final inlineSuite = CockpitTestSuite(
+      id: defaultSuiteId,
+      cases: <CockpitTestSuiteEntry>[
+        for (final item in filteredCases)
+          CockpitTestSuiteEntry(
+            id: item.compiled.testCase.id,
+            source: CockpitTestSuiteInlineCaseSource(
+              testCase: item.compiled.testCase,
+            ),
+          ),
+      ],
+      report: CockpitTestSuiteReportPolicy(formats: _reportFormatsFor(request)),
+    );
+    final syntheticSha = sha256
+        .convert(utf8.encode(jsonEncode(inlineSuite.toJson())))
+        .toString();
+    final syntheticCompiled = CockpitCompiledTestSuite(
+      suite: inlineSuite,
+      sourceSha256: syntheticSha,
+      sourceMap: const <String, CockpitTestSourceLocation>{},
+    );
+    compiledSuites.add(syntheticCompiled);
+    if (selectedStandalone.isNotEmpty) {
+      final plan = await suiteCompiler.compile(
+        compiledSuite: syntheticCompiled,
+        resolver: suiteResolver,
+        shardIndex: request.shard?.index,
+        shardCount: request.shard?.total,
+      );
+      if (plan.caseNodes.isNotEmpty) {
+        plans.add(plan);
+      }
+    }
+  }
+
+  return _CompiledVerifySelection(
+    diagnostics: diagnostics,
+    compiledSuites: compiledSuites,
+    plans: plans,
+    standaloneCases: standaloneCompiled,
+    selectedSuitePaths: selectedSuitePaths,
+    selectedCaseLabels: selectedCaseLabels,
+    defaultSuiteId: defaultSuiteId,
+  );
+}
+
+Future<CockpitVerifyResult> _executePreflight(
+  CockpitVerifyRequest request, {
+  required CockpitFileSystem fileSystem,
+}) async {
+  final redactor = request.redactor;
+  if (request.suitePaths.isEmpty && request.casePaths.isEmpty) {
+    return CockpitVerifyResult(
+      exitCode: cockpitVerifyBlockedExitCode,
+      outcome: 'blocked',
+      summary:
+          'No suites or cases found. Run `cockpit init` or pass '
+          '--case / --suite.',
+      layout: request.layout,
+      profileName: request.profileName,
+      shard: request.shard,
+      registeredSecretEnvCount: request.registeredSecretEnvNames.length,
+    );
+  }
+
+  final selection = await _compileVerifySelection(
+    request,
+    fileSystem: fileSystem,
+  );
+  if (selection.diagnostics.isNotEmpty) {
+    return CockpitVerifyResult(
+      exitCode: cockpitVerifyBlockedExitCode,
+      outcome: 'blocked',
+      summary:
+          'Verification blocked by ${selection.diagnostics.length} document error(s).',
+      layout: request.layout,
+      profileName: request.profileName,
+      shard: request.shard,
+      diagnostics: selection.diagnostics,
+      registeredSecretEnvCount: request.registeredSecretEnvNames.length,
+    );
+  }
+
+  final reportCases = <Map<String, Object?>>[];
+  final junitEntries = <({String label, String suiteId})>[];
+  for (final plan in selection.plans) {
+    final caseNodes = plan.caseNodes.toList()
+      ..sort(
+        (left, right) =>
+            _planNodeSortKey(left).compareTo(_planNodeSortKey(right)),
+      );
+    for (final node in caseNodes) {
+      final targetId =
+          node.targetId ?? request.device ?? request.platform ?? 'preflight';
+      reportCases.add(<String, Object?>{
+        'entryId': node.entryId,
+        'targetId': targetId,
+        if (node.matrix.isNotEmpty) 'matrix': node.matrix,
+        'outcome': 'passed',
+        'stability': 'stable',
+        'durationMs': 0,
+      });
+      junitEntries.add((label: _junitCaseLabel(node), suiteId: plan.suite.id));
+    }
   }
 
   final counts = <String, int>{
@@ -672,7 +917,7 @@ Future<CockpitVerifyResult> defaultCockpitVerifyExecutor(
     final reportPayload = redactor.redact(<String, Object?>{
       'schemaVersion': cockpitVerifyReportSchemaVersion,
       'generatedAt': DateTime.now().toUtc().toIso8601String(),
-      'suiteId': defaultSuiteId,
+      'suiteId': selection.defaultSuiteId,
       'mode': request.layout.mode.name,
       if (request.shard != null) 'shard': request.shard.toString(),
       'outcome': 'passed',
@@ -690,7 +935,10 @@ Future<CockpitVerifyResult> defaultCockpitVerifyExecutor(
     );
     await cockpitWriteTextAtomically(
       junitPath,
-      _renderVerifyJunit(suiteId: defaultSuiteId, entries: junitEntries),
+      _renderVerifyJunit(
+        suiteId: selection.defaultSuiteId,
+        entries: junitEntries,
+      ),
     );
     await cockpitWriteTextAtomically(mdPath, redactor.redactText(summaryText));
     reportPaths['json'] = jsonPath;
@@ -715,13 +963,627 @@ Future<CockpitVerifyResult> defaultCockpitVerifyExecutor(
     layout: request.layout,
     profileName: request.profileName,
     shard: request.shard,
-    selectedSuites: selectedSuitePaths,
-    selectedCases: selectedCaseLabels,
+    selectedSuites: selection.selectedSuitePaths,
+    selectedCases: selection.selectedCaseLabels,
     counts: counts,
     outputDirectory: request.outputDirectory,
     reportPaths: reportPaths,
     githubSummaryPath: githubSummaryPath,
     registeredSecretEnvCount: request.registeredSecretEnvNames.length,
+  );
+}
+
+Future<CockpitVerifyResult> _executeStatelessRun(
+  CockpitVerifyRequest request, {
+  required CockpitFileSystem fileSystem,
+  CockpitVerifySessionLauncher? sessionLauncher,
+  CockpitCrashEvidenceCollector? crashEvidenceCollector,
+  CockpitSuiteReportWriter? reportWriter,
+}) async {
+  final redactor = request.redactor;
+  if (request.suitePaths.isEmpty && request.casePaths.isEmpty) {
+    return CockpitVerifyResult(
+      exitCode: cockpitVerifyBlockedExitCode,
+      outcome: 'blocked',
+      executionMode: 'statelessExecution',
+      summary:
+          'No suites or cases found. Run `cockpit init` or pass '
+          '--case / --suite.',
+      layout: request.layout,
+      profileName: request.profileName,
+      shard: request.shard,
+      registeredSecretEnvCount: request.registeredSecretEnvNames.length,
+    );
+  }
+
+  final selection = await _compileVerifySelection(
+    request,
+    fileSystem: fileSystem,
+  );
+  if (selection.diagnostics.isNotEmpty) {
+    return CockpitVerifyResult(
+      exitCode: cockpitVerifyBlockedExitCode,
+      outcome: 'blocked',
+      executionMode: 'statelessExecution',
+      summary:
+          'Verification blocked by ${selection.diagnostics.length} document error(s).',
+      layout: request.layout,
+      profileName: request.profileName,
+      shard: request.shard,
+      diagnostics: selection.diagnostics,
+      registeredSecretEnvCount: request.registeredSecretEnvNames.length,
+    );
+  }
+
+  final world = await _loadProfileWorld(request, fileSystem: fileSystem);
+  final startedAt = DateTime.now().toUtc();
+  final projectId = _sanitizeProtocolId(
+    request.config?.project?.name ?? p.basename(request.layout.projectRoot),
+    fallback: 'project',
+  );
+  const workspaceId = 'local';
+  final writer =
+      reportWriter ??
+      CockpitSuiteReportWriter(crashEvidenceCollector: crashEvidenceCollector);
+  final crashCollector =
+      crashEvidenceCollector ?? const CockpitCrashEvidenceCollector();
+  final shardModel = request.shard == null
+      ? null
+      : CockpitTestReportShard(
+          index: request.shard!.index,
+          total: request.shard!.total,
+        );
+
+  if (selection.plans.isEmpty) {
+    if (selection.compiledSuites.isEmpty) {
+      final shardNote = request.shard == null
+          ? ''
+          : ' (shard ${request.shard})';
+      return CockpitVerifyResult(
+        exitCode: cockpitVerifyPassedExitCode,
+        outcome: 'passed',
+        executionMode: 'statelessExecution',
+        summary: 'Empty selection passed$shardNote.',
+        layout: request.layout,
+        profileName: request.profileName,
+        shard: request.shard,
+        selectedSuites: selection.selectedSuitePaths,
+        selectedCases: selection.selectedCaseLabels,
+        counts: const <String, int>{
+          'total': 0,
+          'passed': 0,
+          'failed': 0,
+          'blocked': 0,
+          'skipped': 0,
+          'cancelled': 0,
+          'interrupted': 0,
+          'internalError': 0,
+          'flaky': 0,
+        },
+        outputDirectory: request.outputDirectory,
+        registeredSecretEnvCount: request.registeredSecretEnvNames.length,
+      );
+    }
+    final emptySuite = selection.compiledSuites.first;
+    final finishedAt = DateTime.now().toUtc();
+    final emptyReport = CockpitTestSuiteReport(
+      projectId: projectId,
+      workspaceId: workspaceId,
+      runId: 'verify_${startedAt.microsecondsSinceEpoch}',
+      suiteId: emptySuite.suite.id,
+      definition: emptySuite.suite,
+      sourceSha256: emptySuite.sourceSha256,
+      outcome: CockpitRunOutcome.passed,
+      stability: CockpitRunStability.stable,
+      startedAt: startedAt,
+      finishedAt: finishedAt,
+      durationMs: 0,
+      execution: emptySuite.suite.execution,
+      reportPolicy: CockpitTestSuiteReportPolicy(
+        formats: _reportFormatsFor(request),
+      ),
+      shard: shardModel,
+      environment: _verifyEnvironment(
+        request,
+        platform: request.platform,
+        deviceId: request.device,
+      ),
+      cases: const <CockpitTestCaseReport>[],
+    );
+    final reportPaths = <String, String>{};
+    if (request.outputDirectory != null) {
+      final tempSource = await Directory.systemTemp.createTemp(
+        'cockpit_verify_empty_',
+      );
+      try {
+        final written = await writer.write(
+          report: emptyReport,
+          runRoot: request.outputDirectory!,
+          sourceRunRoot: tempSource.path,
+          artifactResources: const <CockpitArtifactResource>[],
+          redactor: redactor,
+          activeWorld: request.world,
+          reproduceCommand: _reproduceCommand(request),
+        );
+        _recordWrittenReportPaths(reportPaths, written);
+      } finally {
+        if (await tempSource.exists()) {
+          await tempSource.delete(recursive: true);
+        }
+      }
+    }
+    final githubSummaryPath = request.githubSummary
+        ? await cockpitAppendGithubSummary(
+            redactor.redactText(
+              const CockpitSuiteReportRenderer().renderGitHubStepSummary(
+                emptyReport,
+              ),
+            ),
+            environment: request.environment,
+          )
+        : null;
+    final shardNote = request.shard == null ? '' : ' (shard ${request.shard})';
+    return CockpitVerifyResult(
+      exitCode: cockpitVerifyPassedExitCode,
+      outcome: 'passed',
+      executionMode: 'statelessExecution',
+      summary: 'Empty selection passed$shardNote.',
+      layout: request.layout,
+      profileName: request.profileName,
+      shard: request.shard,
+      selectedSuites: selection.selectedSuitePaths,
+      selectedCases: selection.selectedCaseLabels,
+      counts: _countsFromReport(emptyReport),
+      outputDirectory: request.outputDirectory,
+      reportPaths: reportPaths,
+      githubSummaryPath: githubSummaryPath,
+      registeredSecretEnvCount: request.registeredSecretEnvNames.length,
+      report: emptyReport,
+    );
+  }
+
+  final platform = _resolveVerifyPlatform(request.platform);
+  if (platform == 'web') {
+    return CockpitVerifyResult(
+      exitCode: cockpitVerifyBlockedExitCode,
+      outcome: 'blocked',
+      executionMode: 'statelessExecution',
+      summary:
+          'Stateless verify cannot launch web automation targets. Use '
+          '`cockpit dev start --platform web` for browser development.',
+      layout: request.layout,
+      profileName: request.profileName,
+      shard: request.shard,
+      diagnostics: const <Map<String, Object?>>[
+        <String, Object?>{
+          'code': 'unsupportedAutomationPlatform',
+          'message': 'Web automation launch is not supported.',
+        },
+      ],
+      registeredSecretEnvCount: request.registeredSecretEnvNames.length,
+    );
+  }
+  final deviceId = _resolveVerifyDevice(
+    platform: platform,
+    explicit: request.device,
+  );
+  if (deviceId == null) {
+    throw FormatException('--device is required for platform "$platform".');
+  }
+
+  final launcher = sessionLauncher ?? _defaultVerifySessionLauncher;
+  final sourceRunRoot = await Directory.systemTemp.createTemp(
+    'cockpit_verify_run_',
+  );
+  CockpitVerifyLaunchedSession? activeSession;
+  final capturedPerformanceReports = <Map<String, Object?>>[];
+  final crashSummaries = <CockpitCrashEvidenceSummary>[];
+  final diagnostics = <Map<String, Object?>>[];
+  var sawProcessCrash = false;
+
+  Future<CockpitVerifyLaunchedSession> launchSession() async {
+    final launched = await launcher(
+      request: request,
+      platform: platform,
+      deviceId: deviceId,
+      world: world,
+      timeout: request.timeout,
+    );
+    capturedPerformanceReports.addAll(launched.performanceReports);
+    return launched;
+  }
+
+  Future<void> closeActiveSession() async {
+    final session = activeSession;
+    activeSession = null;
+    if (session == null) return;
+    final exitCode = session.appExitCode?.call();
+    if (exitCode != null && exitCode != 0) {
+      sawProcessCrash = true;
+      final crash = crashCollector.collectProcessCrash(
+        exitCode: exitCode,
+        processName: session.processName ?? platform,
+        stderrOutput: session.stderrOutput == null
+            ? null
+            : redactor.redactText(session.stderrOutput!() ?? ''),
+      );
+      if (crash != null) crashSummaries.add(crash);
+    }
+    try {
+      await session.close();
+    } on Object catch (error) {
+      diagnostics.add(<String, Object?>{
+        'code': 'sessionCleanupFailed',
+        'message': redactor.redactText('Failed to stop app session: $error'),
+      });
+    }
+  }
+
+  final suiteReports = <CockpitTestSuiteReport>[];
+  final allArtifacts = <CockpitArtifactResource>[];
+  final reportPaths = <String, String>{};
+  try {
+    try {
+      activeSession = await launchSession();
+    } on Object catch (error) {
+      final blocked = _isBlockedLaunchError(error);
+      final exitCode = _extractLaunchExitCode(error);
+      if (exitCode != null && exitCode != 0) {
+        sawProcessCrash = true;
+        final crash = crashCollector.collectProcessCrash(
+          exitCode: exitCode,
+          processName: platform,
+          stderrOutput: redactor.redactText('$error'),
+        );
+        if (crash != null) crashSummaries.add(crash);
+      }
+      await _appendPlatformCrashes(
+        collector: crashCollector,
+        target: crashSummaries,
+        platform: platform,
+        deviceId: deviceId,
+        since: startedAt,
+        forceProbe: crashEvidenceCollector != null,
+      );
+      final message = redactor.redactText(
+        'Failed to launch $platform session on "$deviceId": $error',
+      );
+      final failedReport = _buildLaunchFailureReport(
+        request: request,
+        projectId: projectId,
+        workspaceId: workspaceId,
+        suiteId: selection.defaultSuiteId,
+        startedAt: startedAt,
+        platform: platform,
+        deviceId: deviceId,
+        error: CockpitApiError(
+          code: blocked ? 'launchBlocked' : 'launchFailed',
+          category: blocked
+              ? CockpitErrorCategory.environment
+              : CockpitErrorCategory.driver,
+          message: message,
+          retryable: !blocked,
+          responsibleLayer: CockpitResponsibleLayer.worker,
+        ),
+      );
+      if (request.outputDirectory != null) {
+        final written = await writer.write(
+          report: failedReport,
+          runRoot: request.outputDirectory!,
+          sourceRunRoot: sourceRunRoot.path,
+          artifactResources: const <CockpitArtifactResource>[],
+          redactor: redactor,
+          activeWorld: request.world,
+          recentErrors: <String>[message],
+          crashSummaries: crashSummaries,
+          reproduceCommand: _reproduceCommand(request),
+        );
+        _recordWrittenReportPaths(reportPaths, written);
+      }
+      return CockpitVerifyResult(
+        exitCode: blocked
+            ? cockpitVerifyBlockedExitCode
+            : cockpitVerifyInfrastructureExitCode,
+        outcome: blocked ? 'blocked' : 'internalError',
+        executionMode: 'statelessExecution',
+        summary: message,
+        layout: request.layout,
+        profileName: request.profileName,
+        shard: request.shard,
+        selectedSuites: selection.selectedSuitePaths,
+        selectedCases: selection.selectedCaseLabels,
+        counts: _countsFromReport(failedReport),
+        outputDirectory: request.outputDirectory,
+        reportPaths: reportPaths,
+        diagnostics: <Map<String, Object?>>[
+          <String, Object?>{
+            'code': blocked ? 'launchBlocked' : 'launchFailed',
+            'message': message,
+          },
+          for (final crash in crashSummaries)
+            <String, Object?>{'code': 'crashEvidence', ...crash.toJson()},
+        ],
+        registeredSecretEnvCount: request.registeredSecretEnvNames.length,
+        report: failedReport,
+      );
+    }
+
+    final cancellation = _VerifySuiteCancellation();
+    for (final plan in selection.plans) {
+      final runId =
+          'verify_${DateTime.now().toUtc().microsecondsSinceEpoch}_${suiteReports.length}';
+      final suiteStartedAt = DateTime.now().toUtc();
+      final executor = _VerifySuiteAttemptExecutor(
+        projectId: projectId,
+        workspaceId: workspaceId,
+        workspaceRoot: request.layout.workspaceRoot,
+        sourceRunRoot: sourceRunRoot.path,
+        redactor: redactor,
+        currentSession: () => activeSession!,
+        relaunchSession: () async {
+          await closeActiveSession();
+          activeSession = await launchSession();
+          return activeSession!;
+        },
+        capturedPerformanceReports: capturedPerformanceReports,
+        crashCollector: crashCollector,
+        crashSummaries: crashSummaries,
+        onProcessCrash: () => sawProcessCrash = true,
+      );
+      final schedule = await CockpitSuiteScheduler(
+        executor: CockpitSuiteRowAttemptExecutor(
+          plan: plan,
+          delegate: executor,
+        ),
+      ).run(runId: runId, plan: plan, cancellation: cancellation);
+      final finishedAt = DateTime.now().toUtc();
+      final exitCode = activeSession?.appExitCode?.call();
+      if (exitCode != null && exitCode != 0) {
+        sawProcessCrash = true;
+        final crash = crashCollector.collectProcessCrash(
+          exitCode: exitCode,
+          processName: activeSession?.processName ?? platform,
+          stderrOutput: activeSession?.stderrOutput == null
+              ? null
+              : redactor.redactText(activeSession!.stderrOutput!() ?? ''),
+        );
+        if (crash != null) crashSummaries.add(crash);
+      }
+      final rawReport = const CockpitSuiteReportAssembler().assemble(
+        projectId: projectId,
+        workspaceId: workspaceId,
+        runId: runId,
+        plan: plan,
+        schedule: schedule,
+        startedAt: suiteStartedAt,
+        finishedAt: finishedAt,
+        environment: _verifyEnvironment(
+          request,
+          platform: platform,
+          deviceId: deviceId,
+          appId: activeSession?.appId,
+        ),
+        artifacts: executor.artifacts.map((item) => item.reference),
+      );
+      final withReportPolicy = CockpitTestSuiteReport(
+        projectId: rawReport.projectId,
+        workspaceId: rawReport.workspaceId,
+        runId: rawReport.runId,
+        suiteId: rawReport.suiteId,
+        definition: rawReport.definition,
+        sourceSha256: rawReport.sourceSha256,
+        outcome: rawReport.outcome,
+        stability: rawReport.stability,
+        startedAt: rawReport.startedAt,
+        finishedAt: rawReport.finishedAt,
+        durationMs: rawReport.durationMs,
+        execution: rawReport.execution,
+        reportPolicy: CockpitTestSuiteReportPolicy(
+          formats: _reportFormatsFor(request),
+          includePassedAttempts: rawReport.reportPolicy.includePassedAttempts,
+        ),
+        shard: rawReport.shard,
+        failure: rawReport.failure,
+        environment: rawReport.environment,
+        matrixAxes: rawReport.matrixAxes,
+        cases: rawReport.cases,
+        artifacts: rawReport.artifacts,
+      );
+      final redactedReport = CockpitTestSuiteReport.fromJson(
+        redactor.redact(withReportPolicy.toJson()) as Map<String, Object?>,
+      );
+      suiteReports.add(redactedReport);
+      allArtifacts.addAll(executor.artifacts);
+    }
+  } finally {
+    await closeActiveSession();
+  }
+
+  CockpitFailure? budgetFailure;
+  final rawBudget = request.profile?.performanceBudget;
+  if (rawBudget != null && capturedPerformanceReports.isNotEmpty) {
+    final budget = CockpitPerformanceBudget.fromJson(rawBudget);
+    final currentReport = capturedPerformanceReports.length == 1
+        ? capturedPerformanceReports.single
+        : mergeCockpitPerformanceReports(capturedPerformanceReports);
+    final comparison = compareCockpitPerformanceReports(
+      baseline: currentReport,
+      current: currentReport,
+      budget: budget,
+    );
+    if (!comparison.passed) {
+      for (final violation in comparison.violations) {
+        diagnostics.add(<String, Object?>{
+          'code': 'performanceBudgetExceeded',
+          'metric': violation.metric,
+          'rule': violation.rule,
+          'message': redactor.redactText(violation.message),
+        });
+      }
+      budgetFailure = CockpitFailure(
+        primary: CockpitApiError(
+          code: 'performanceBudgetExceeded',
+          category: CockpitErrorCategory.assertion,
+          message: redactor.redactText(
+            comparison.violations.map((v) => v.message).join('; '),
+          ),
+          retryable: false,
+          responsibleLayer: CockpitResponsibleLayer.worker,
+        ),
+      );
+    }
+  }
+
+  var finalReport = suiteReports.length == 1
+      ? suiteReports.single
+      : _combineSuiteReports(
+          projectId: projectId,
+          workspaceId: workspaceId,
+          suiteId: selection.defaultSuiteId,
+          reports: suiteReports,
+          shard: shardModel,
+          formats: _reportFormatsFor(request),
+          environment: _verifyEnvironment(
+            request,
+            platform: platform,
+            deviceId: deviceId,
+          ),
+        );
+  if (budgetFailure != null) {
+    finalReport = CockpitTestSuiteReport(
+      projectId: finalReport.projectId,
+      workspaceId: finalReport.workspaceId,
+      runId: finalReport.runId,
+      suiteId: finalReport.suiteId,
+      definition: finalReport.definition,
+      sourceSha256: finalReport.sourceSha256,
+      outcome: finalReport.outcome == CockpitRunOutcome.passed
+          ? CockpitRunOutcome.failed
+          : finalReport.outcome,
+      stability: finalReport.stability,
+      startedAt: finalReport.startedAt,
+      finishedAt: finalReport.finishedAt,
+      durationMs: finalReport.durationMs,
+      execution: finalReport.execution,
+      reportPolicy: finalReport.reportPolicy,
+      shard: finalReport.shard,
+      failure: finalReport.failure ?? budgetFailure,
+      environment: finalReport.environment,
+      matrixAxes: finalReport.matrixAxes,
+      cases: finalReport.cases,
+      artifacts: finalReport.artifacts,
+    );
+  }
+  if (finalReport.outcome != CockpitRunOutcome.passed || sawProcessCrash) {
+    await _appendPlatformCrashes(
+      collector: crashCollector,
+      target: crashSummaries,
+      platform: platform,
+      deviceId: deviceId,
+      appIdentifier: finalReport.environment['appId'] as String?,
+      since: startedAt,
+      forceProbe: crashEvidenceCollector != null || sawProcessCrash,
+    );
+  }
+
+  try {
+    if (request.outputDirectory != null) {
+      if (suiteReports.length > 1) {
+        for (final report in suiteReports) {
+          final suiteOut = p.join(
+            request.outputDirectory!,
+            'suites',
+            report.suiteId,
+          );
+          final suiteArtifacts = allArtifacts
+              .where((item) => item.runId == report.runId)
+              .toList(growable: false);
+          await writer.write(
+            report: report,
+            runRoot: suiteOut,
+            sourceRunRoot: sourceRunRoot.path,
+            artifactResources: suiteArtifacts,
+            redactor: redactor,
+            activeWorld: request.world,
+            crashSummaries: crashSummaries,
+            reproduceCommand: _reproduceCommand(request),
+          );
+        }
+      }
+      final written = await writer.write(
+        report: finalReport,
+        runRoot: request.outputDirectory!,
+        sourceRunRoot: sourceRunRoot.path,
+        artifactResources: suiteReports.length == 1
+            ? allArtifacts
+            : const <CockpitArtifactResource>[],
+        redactor: redactor,
+        activeWorld: request.world,
+        recentErrors: <String>[
+          for (final diagnostic in diagnostics)
+            if (diagnostic['message'] != null) '${diagnostic['message']}',
+        ],
+        crashSummaries: crashSummaries,
+        reproduceCommand: _reproduceCommand(request),
+      );
+      _recordWrittenReportPaths(reportPaths, written);
+    }
+  } finally {
+    if (await sourceRunRoot.exists()) {
+      await sourceRunRoot.delete(recursive: true);
+    }
+  }
+
+  final githubSummaryPath = request.githubSummary
+      ? await cockpitAppendGithubSummary(
+          redactor.redactText(
+            const CockpitSuiteReportRenderer().renderGitHubStepSummary(
+              finalReport,
+            ),
+          ),
+          environment: request.environment,
+        )
+      : null;
+
+  final exitCode = _verifyExitCode(
+    finalReport.outcome,
+    sawProcessCrash: sawProcessCrash,
+    hasBudgetFailure: budgetFailure != null,
+  );
+  final outcomeLabel = finalReport.outcome.name;
+  final counts = _countsFromReport(finalReport);
+  final summary = switch (exitCode) {
+    cockpitVerifyPassedExitCode =>
+      'Passed ${counts['passed']} case row(s) on $platform:$deviceId.',
+    cockpitVerifyFailedExitCode =>
+      budgetFailure != null && counts['failed'] == 0
+          ? 'Performance budget exceeded: ${budgetFailure.primary.message}'
+          : 'Failed ${counts['failed']} of ${counts['total']} case row(s) '
+                'on $platform:$deviceId.',
+    cockpitVerifyBlockedExitCode =>
+      'Blocked ${counts['blocked']} case row(s) on $platform:$deviceId.',
+    _ =>
+      'Verification exited with infrastructure/runtime failure ($outcomeLabel) '
+          'on $platform:$deviceId.',
+  };
+
+  return CockpitVerifyResult(
+    exitCode: exitCode,
+    outcome: outcomeLabel,
+    executionMode: 'statelessExecution',
+    summary: redactor.redactText(summary),
+    layout: request.layout,
+    profileName: request.profileName,
+    shard: request.shard,
+    selectedSuites: selection.selectedSuitePaths,
+    selectedCases: selection.selectedCaseLabels,
+    counts: counts,
+    outputDirectory: request.outputDirectory,
+    reportPaths: reportPaths,
+    diagnostics: diagnostics,
+    githubSummaryPath: githubSummaryPath,
+    registeredSecretEnvCount: request.registeredSecretEnvNames.length,
+    report: finalReport,
   );
 }
 
@@ -751,6 +1613,14 @@ CockpitCompiledTestDocument? _compileFile(
   required List<Map<String, Object?>> diagnostics,
 }) {
   final file = fileSystem.file(path);
+  if (fileSystem.link(path).existsSync() || FileSystemEntity.isLinkSync(path)) {
+    diagnostics.add(<String, Object?>{
+      'path': redactor.redactText(path),
+      'code': 'symlinkRejected',
+      'message': 'Refusing to read document through a symbolic link.',
+    });
+    return null;
+  }
   if (!file.existsSync()) {
     diagnostics.add(<String, Object?>{
       'path': redactor.redactText(path),
@@ -808,10 +1678,12 @@ CockpitHostCoordinator _defaultHostCoordinator(
       : Platform.isMacOS
       ? CockpitHostPlatform.macos
       : CockpitHostPlatform.linux;
+  final homeKey = Platform.isWindows ? 'USERPROFILE' : 'HOME';
+  final userHome = environment[homeKey] ?? Platform.environment[homeKey] ?? '';
   final home = CockpitHomeResolver(
     platform: platform,
     environment: environment,
-    userHome: environment[Platform.isWindows ? 'USERPROFILE' : 'HOME'] ?? '',
+    userHome: userHome,
   ).resolve();
   return CockpitHostCoordinator.forHome(CockpitHomePaths(home));
 }
@@ -1033,6 +1905,13 @@ final class _FileSystemSuiteCaseResolver implements CockpitSuiteCaseResolver {
       );
     }
     final file = fileSystem.file(resolvedPath);
+    if (fileSystem.link(resolvedPath).existsSync() ||
+        FileSystemEntity.isLinkSync(resolvedPath)) {
+      throw FormatException(
+        'Suite case reference must not be a symbolic link: '
+        '${source.relativePath}.',
+      );
+    }
     if (!file.existsSync()) {
       throw FileSystemException(
         'Referenced suite case file does not exist.',
@@ -1043,7 +1922,9 @@ final class _FileSystemSuiteCaseResolver implements CockpitSuiteCaseResolver {
         .directory(workspaceRoot)
         .resolveSymbolicLinksSync();
     final realPath = file.resolveSymbolicLinksSync();
-    if (!context.isWithin(realRoot, realPath)) {
+    if (!context.isWithin(realRoot, realPath) ||
+        context.relative(resolvedPath, from: workspaceRoot) !=
+            context.relative(realPath, from: realRoot)) {
       throw FormatException(
         'Suite case reference resolves outside workspace root: '
         '${source.relativePath}.',
@@ -1130,4 +2011,840 @@ String _renderVerifySummary({
   }
   buffer.writeln('- Selected documents: $selectedCount');
   return buffer.toString();
+}
+
+String _resolveVerifyPlatform(String? explicit) {
+  final normalized = explicit?.trim().toLowerCase();
+  if (normalized != null && normalized.isNotEmpty) return normalized;
+  if (Platform.isMacOS) return 'macos';
+  if (Platform.isLinux) return 'linux';
+  if (Platform.isWindows) return 'windows';
+  throw FormatException(
+    'Unable to infer a default desktop platform on ${Platform.operatingSystem}. '
+    'Pass --platform explicitly.',
+  );
+}
+
+String? _resolveVerifyDevice({
+  required String platform,
+  required String? explicit,
+}) {
+  final trimmed = explicit?.trim();
+  if (trimmed != null && trimmed.isNotEmpty) return trimmed;
+  if (platform == 'macos' || platform == 'linux' || platform == 'windows') {
+    return platform;
+  }
+  return null;
+}
+
+String _verifyDeviceLeaseKey(String platform, String deviceId) =>
+    'device:${platform.trim().toLowerCase()}:${deviceId.trim()}';
+
+List<CockpitTestReportFormat> _reportFormatsFor(CockpitVerifyRequest request) {
+  final configured = request.profile?.reports ?? const <String>[];
+  if (configured.isEmpty) {
+    return const <CockpitTestReportFormat>[
+      CockpitTestReportFormat.json,
+      CockpitTestReportFormat.junit,
+      CockpitTestReportFormat.html,
+      CockpitTestReportFormat.summary,
+    ];
+  }
+  final formats = <CockpitTestReportFormat>{
+    for (final name in configured) CockpitTestReportFormat.values.byName(name),
+    CockpitTestReportFormat.json,
+  };
+  return formats.toList(growable: false);
+}
+
+Future<CockpitDecodedWorldDocument?> _loadProfileWorld(
+  CockpitVerifyRequest request, {
+  required CockpitFileSystem fileSystem,
+}) async {
+  final rawWorld = request.world?.trim();
+  if (rawWorld == null || rawWorld.isEmpty) return null;
+  final context = fileSystem.pathContext;
+  final roots = <String>[
+    request.layout.workspaceRoot,
+    if (request.layout.projectRoot != request.layout.workspaceRoot)
+      request.layout.projectRoot,
+  ];
+  final hasExtension = const <String>[
+    '.yaml',
+    '.yml',
+    '.json',
+    '.lon',
+  ].any((suffix) => rawWorld.toLowerCase().endsWith(suffix));
+  final candidates = <String>[
+    if (hasExtension || rawWorld.contains('/') || rawWorld.contains(r'\'))
+      rawWorld
+    else ...<String>[
+      for (final ext in const <String>[
+        'yaml',
+        'yml',
+        'json',
+        'lon',
+      ]) ...<String>[
+        'e2e/worlds/$rawWorld.world.$ext',
+        'worlds/$rawWorld.world.$ext',
+        '${request.layout.shellDirectory}/e2e/worlds/$rawWorld.world.$ext',
+        '${request.layout.shellDirectory}/worlds/$rawWorld.world.$ext',
+        'e2e/worlds/$rawWorld.$ext',
+        'worlds/$rawWorld.$ext',
+      ],
+    ],
+  ];
+  for (final root in roots) {
+    final sandbox = CockpitWorkspaceFileSandbox(root);
+    for (final relativePath in candidates) {
+      final fullPath = context.normalize(
+        context.joinAll(<String>[root, ...relativePath.split('/')]),
+      );
+      if (!fileSystem.file(fullPath).existsSync() &&
+          !FileSystemEntity.isLinkSync(fullPath)) {
+        continue;
+      }
+      final source = sandbox.readString(relativePath);
+      return cockpitDecodeWorldWithAssets(
+        source,
+        path: relativePath,
+        sandbox: sandbox,
+      );
+    }
+  }
+  throw FormatException(
+    'World "$rawWorld" referenced by profile could not be found.',
+  );
+}
+
+Future<CockpitVerifyLaunchedSession> _defaultVerifySessionLauncher({
+  required CockpitVerifyRequest request,
+  required String platform,
+  required String deviceId,
+  required CockpitDecodedWorldDocument? world,
+  required Duration timeout,
+}) async {
+  final sessionPort = await cockpitAllocateHostPort();
+  final launched = await CockpitLaunchRemoteSessionService().launch(
+    CockpitLaunchRemoteSessionRequest(
+      projectDir: request.layout.workspaceRoot,
+      target: request.layout.entrypoint,
+      platform: platform,
+      deviceId: deviceId,
+      sessionPort: sessionPort,
+      launchTimeout: timeout,
+      world: world?.world,
+      worldAssets: world?.assets ?? const <CockpitWorldAssetUpload>[],
+    ),
+  );
+  final handle = launched.sessionHandle;
+  final appHandle = CockpitAppHandle.fromRemoteSession(handle);
+  final client = CockpitRemoteSessionClient(
+    baseUri: handle.baseUri,
+    authToken: handle.authToken,
+  );
+  final status = launched.health;
+  final appId = handle.effectivePlatformAppId ?? handle.appId;
+  CockpitSystemTestAutomationAdapter? systemAutomation;
+  CockpitSystemTestCaptureAdapter? systemCapture;
+  CockpitSystemTestRecordingAdapter? systemRecording;
+  if (appId.trim().isNotEmpty) {
+    final systemControl = CockpitSystemControlService();
+    final systemActions = CockpitSystemControlActionService(
+      systemControlService: systemControl,
+    );
+    final systemTarget = CockpitSystemTestTarget(
+      platform: platform,
+      deviceId: deviceId,
+      appId: appId,
+      targetKind: CockpitTargetKind.flutterApp,
+      processId: handle.processId,
+    );
+    try {
+      final profile = (await systemControl.describe(
+        CockpitSystemControlDescribeRequest(
+          platform: platform,
+          deviceId: deviceId,
+          appId: appId,
+          processId: handle.processId,
+        ),
+      )).profile;
+      final actions = profile.availableActions.toSet();
+      systemAutomation = CockpitSystemTestAutomationAdapter(
+        target: systemTarget,
+        controlService: systemControl,
+        actionService: systemActions,
+        workspaceRoot: request.layout.workspaceRoot,
+      );
+      if (actions.contains(CockpitSystemControlAction.captureScreenshot)) {
+        systemCapture = CockpitSystemTestCaptureAdapter(
+          target: systemTarget,
+          actionService: systemActions,
+        );
+      }
+      if (actions.contains(CockpitSystemControlAction.startRecording) &&
+          actions.contains(CockpitSystemControlAction.stopRecording)) {
+        systemRecording = CockpitSystemTestRecordingAdapter(
+          target: systemTarget,
+          actionService: systemActions,
+        );
+      }
+    } on Object {
+      // Secondary native driver is optional when unavailable on the host.
+    }
+  }
+  final stopper = CockpitPlatformAppStopper();
+  return CockpitVerifyLaunchedSession(
+    appId: appId,
+    processName: appId.isEmpty ? platform : appId,
+    session: CockpitWorkerHealthySession(
+      sessionId: 'verify_${handle.deviceId}_${handle.hostPort}',
+      targetId: _sanitizeProtocolId(
+        '${platform}_$deviceId',
+        fallback: 'target',
+      ),
+      deviceResourceId: _verifyDeviceLeaseKey(platform, deviceId),
+      resourceId: 'session:${handle.deviceId}:${handle.hostPort}',
+      environment: CockpitTestTargetEnvironment.test,
+      buildMode: status.buildMode,
+      automationAdapter: CockpitRemoteAutomationAdapter(
+        client: client,
+        workspaceRoot: request.layout.workspaceRoot,
+      ),
+      captureAdapter: CockpitRemoteCaptureAdapter(client: client),
+      recordingAdapter: CockpitRemoteRecordingAdapter(client: client),
+      performanceAdapter: status.performanceCapture
+          ? CockpitRemotePerformanceAdapter(client: client)
+          : null,
+      worldAdapter: status.worldTransports.isNotEmpty
+          ? CockpitRemoteWorldAdapter(
+              client: client,
+              sandbox: CockpitWorkspaceFileSandbox(
+                request.layout.workspaceRoot,
+              ),
+              declaredWorld: () async => world?.world,
+            )
+          : null,
+      systemAutomationAdapter: systemAutomation,
+      systemCaptureAdapter: systemCapture,
+      systemRecordingAdapter: systemRecording,
+      healthCheck: () async => await client.ping() && await client.ready(),
+      forceAbort: () => stopper.stop(appHandle),
+    ),
+    close: () => stopper.stop(appHandle),
+  );
+}
+
+final class _RecordingPerformanceAdapter implements CockpitPerformanceAdapter {
+  _RecordingPerformanceAdapter(this._delegate, this._captured);
+
+  final CockpitPerformanceAdapter _delegate;
+  final List<Map<String, Object?>> _captured;
+
+  @override
+  Future<CockpitPerformanceCaptureSession> startPerformance(
+    CockpitPerformanceCaptureRequest request,
+  ) => _delegate.startPerformance(request);
+
+  @override
+  Future<CockpitPerformanceReport> stopPerformance() async {
+    final report = await _delegate.stopPerformance();
+    _captured.add(report.toJson());
+    return report;
+  }
+}
+
+final class _VerifySuiteCancellation implements CockpitSuiteCancellation {
+  final Completer<void> _cancelled = Completer<void>();
+
+  @override
+  bool get isCancelled => _cancelled.isCompleted;
+
+  @override
+  Future<void> get whenCancelled => _cancelled.future;
+}
+
+final class _VerifySuiteAttemptExecutor implements CockpitSuiteAttemptExecutor {
+  _VerifySuiteAttemptExecutor({
+    required this.projectId,
+    required this.workspaceId,
+    required this.workspaceRoot,
+    required this.sourceRunRoot,
+    required this.redactor,
+    required this.currentSession,
+    required this.relaunchSession,
+    required this.capturedPerformanceReports,
+    required this.crashCollector,
+    required this.crashSummaries,
+    required this.onProcessCrash,
+  });
+
+  final String projectId;
+  final String workspaceId;
+  final String workspaceRoot;
+  final String sourceRunRoot;
+  final CockpitWorkerLogRedactor redactor;
+  final CockpitVerifyLaunchedSession Function() currentSession;
+  final Future<CockpitVerifyLaunchedSession> Function() relaunchSession;
+  final List<Map<String, Object?>> capturedPerformanceReports;
+  final CockpitCrashEvidenceCollector crashCollector;
+  final List<CockpitCrashEvidenceSummary> crashSummaries;
+  final void Function() onProcessCrash;
+  final List<CockpitArtifactResource> artifacts = <CockpitArtifactResource>[];
+  bool _dirtyWorld = false;
+
+  @override
+  Future<CockpitTestAttemptReport> execute({
+    required CockpitSuitePlanNode node,
+    required String runId,
+    required String attemptId,
+    required int attemptNumber,
+    required CockpitSuiteCancellation cancellation,
+  }) async {
+    final startedAt = DateTime.now().toUtc();
+    if (node.kind == CockpitSuitePlanNodeKind.isolation) {
+      final isolation =
+          node.isolation ?? CockpitTestSuiteIsolation.sharedSession;
+      if (isolation == CockpitTestSuiteIsolation.resetAppData) {
+        return _attemptErrorReport(
+          attemptId: attemptId,
+          attemptNumber: attemptNumber,
+          startedAt: startedAt,
+          targetId: node.targetId ?? currentSession().session.targetId,
+          outcome: CockpitRunOutcome.blocked,
+          code: 'suiteIsolationUnsupported',
+          category: CockpitErrorCategory.unsupported,
+          message:
+              'resetAppData isolation is not supported in stateless verify.',
+          retryable: false,
+        );
+      }
+      if (isolation == CockpitTestSuiteIsolation.restartApp || _dirtyWorld) {
+        await relaunchSession();
+        _dirtyWorld = false;
+      }
+      final finishedAt = DateTime.now().toUtc();
+      return CockpitTestAttemptReport(
+        attemptId: attemptId,
+        number: attemptNumber,
+        outcome: CockpitRunOutcome.passed,
+        startedAt: startedAt,
+        finishedAt: finishedAt,
+        durationMs: finishedAt.difference(startedAt).inMilliseconds,
+        targetId: currentSession().session.targetId,
+      );
+    }
+
+    final compiled = node.compiledCase;
+    late final CockpitTestExecutionPlan plan;
+    try {
+      final bound = CockpitTestVariableBinder(
+        worldFileReader: cockpitWorkspaceWorldFileReader(workspaceRoot),
+      ).bind(compiled, inputs: node.inputs);
+      plan = await cockpitResolvePlanWorldAssets(
+        bound,
+        sandbox: CockpitWorkspaceFileSandbox(workspaceRoot),
+      );
+    } on Object catch (error) {
+      return _attemptErrorReport(
+        attemptId: attemptId,
+        attemptNumber: attemptNumber,
+        startedAt: startedAt,
+        targetId: node.targetId ?? currentSession().session.targetId,
+        outcome: CockpitRunOutcome.blocked,
+        code: CockpitTestErrorCode.validationFailed.name,
+        category: CockpitErrorCategory.invalidInput,
+        message: redactor.redactText('$error'),
+        retryable: false,
+      );
+    }
+
+    final launched = currentSession();
+    final session = launched.session;
+    if (!await session.healthCheck()) {
+      final exitCode = launched.appExitCode?.call();
+      if (exitCode != null && exitCode != 0) {
+        onProcessCrash();
+        final crash = crashCollector.collectProcessCrash(
+          exitCode: exitCode,
+          processName: launched.processName ?? session.targetId,
+          stderrOutput: launched.stderrOutput == null
+              ? null
+              : redactor.redactText(launched.stderrOutput!() ?? ''),
+        );
+        if (crash != null) crashSummaries.add(crash);
+      }
+      return _attemptErrorReport(
+        attemptId: attemptId,
+        attemptNumber: attemptNumber,
+        startedAt: startedAt,
+        targetId: session.targetId,
+        outcome: exitCode != null && exitCode != 0
+            ? CockpitRunOutcome.internalError
+            : CockpitRunOutcome.interrupted,
+        code: exitCode != null && exitCode != 0
+            ? 'appCrashed'
+            : CockpitErrorCode.interrupted,
+        category: CockpitErrorCategory.driver,
+        message: exitCode != null && exitCode != 0
+            ? 'App exited abnormally with code $exitCode.'
+            : 'Automation session became unhealthy before executing case.',
+        retryable: true,
+      );
+    }
+
+    final attemptRoot = p.join(
+      sourceRunRoot,
+      'runs',
+      runId,
+      'cases',
+      cockpitStorageKey(attemptId),
+    );
+    await Directory(attemptRoot).create(recursive: true);
+    final perfAdapter = session.performanceAdapter == null
+        ? null
+        : _RecordingPerformanceAdapter(
+            session.performanceAdapter!,
+            capturedPerformanceReports,
+          );
+    final runner = CockpitCaseRunner(
+      automationAdapter: session.automationAdapter,
+      captureAdapter: session.captureAdapter,
+      recordingAdapter: session.recordingAdapter,
+      performanceAdapter: perfAdapter,
+      worldAdapter: session.worldAdapter,
+      systemAutomationAdapter: session.systemAutomationAdapter,
+      systemCaptureAdapter: session.systemCaptureAdapter,
+      systemRecordingAdapter: session.systemRecordingAdapter,
+      lowerer: session.lowerer,
+      secretResolver: const _DenyVerifySecretResolver(),
+      safetyPolicy: const CockpitDenySensitiveSafetyPolicy(),
+    );
+    final result = await runner.run(
+      compiled: compiled,
+      preparedPlan: plan,
+      context: CockpitTestRunContext(
+        projectId: projectId,
+        workspaceId: workspaceId,
+        runId: runId,
+        caseId: compiled.testCase.id,
+        attemptId: attemptId,
+        engineVersion: cockpitVersion,
+        authorizationMode: CockpitAuthorizationMode.restricted,
+      ),
+      targetId: session.targetId,
+      targetEnvironment: session.environment,
+      targetBuildMode: session.buildMode,
+      reportRoot: attemptRoot,
+      control: CockpitCaseExecutionControl(forceAbort: session.forceAbort),
+    );
+    if (result.steps.any(
+          (step) =>
+              step.stepId == 'residualWorld' &&
+              step.status != CockpitTestStepStatus.passed,
+        ) ||
+        result.primaryError?.code == CockpitTestErrorCode.hardShutdown) {
+      _dirtyWorld = true;
+    }
+    if (result.primaryError != null) {
+      final exitCode =
+          launched.appExitCode?.call() ??
+          (result.primaryError!.details['exitCode'] as int?);
+      if (exitCode != null && exitCode != 0) {
+        onProcessCrash();
+        final crash = crashCollector.collectProcessCrash(
+          exitCode: exitCode,
+          processName: launched.processName ?? session.targetId,
+          stderrOutput: launched.stderrOutput == null
+              ? redactor.redactText(result.primaryError!.message)
+              : redactor.redactText(launched.stderrOutput!() ?? ''),
+          timestamp: result.finishedAt,
+        );
+        if (crash != null) crashSummaries.add(crash);
+      }
+    }
+    final localArtifacts = result.bundlePath == null
+        ? const <CockpitArtifactResource>[]
+        : await _collectLocalAttemptArtifacts(
+            workspaceId: workspaceId,
+            runId: runId,
+            attemptId: attemptId,
+            bundleRoot: result.bundlePath!,
+            sourceRunRoot: sourceRunRoot,
+          );
+    artifacts.addAll(localArtifacts);
+    final finishedAt = result.finishedAt.isBefore(result.startedAt)
+        ? result.startedAt
+        : result.finishedAt;
+    return CockpitTestAttemptReport(
+      attemptId: attemptId,
+      number: attemptNumber,
+      outcome: _mapTestOutcome(result.outcome),
+      stability: result.stability,
+      startedAt: result.startedAt,
+      finishedAt: finishedAt,
+      durationMs: result.durationMs < 0 ? 0 : result.durationMs,
+      targetId: result.targetId,
+      failure: result.primaryError == null
+          ? null
+          : CockpitFailure(
+              primary: cockpitMapTestErrorToApiError(
+                result.primaryError!,
+                redactor,
+              ),
+              warnings: <CockpitApiWarning>[
+                for (final warning in result.cleanupErrors)
+                  CockpitApiWarning(
+                    stage: CockpitWarningStage.cleanup,
+                    error: cockpitMapTestErrorToApiError(warning, redactor),
+                  ),
+              ],
+            ),
+      artifacts: localArtifacts.map((item) => item.reference),
+    );
+  }
+}
+
+final class _DenyVerifySecretResolver implements CockpitTestSecretResolver {
+  const _DenyVerifySecretResolver();
+
+  @override
+  Future<String> resolve(String reference) async {
+    throw const FormatException(
+      'Secret references require cockpitd runtime authorization.',
+    );
+  }
+}
+
+Future<List<CockpitArtifactResource>> _collectLocalAttemptArtifacts({
+  required String workspaceId,
+  required String runId,
+  required String attemptId,
+  required String bundleRoot,
+  required String sourceRunRoot,
+}) async {
+  final dir = Directory(bundleRoot);
+  if (!await dir.exists()) return const <CockpitArtifactResource>[];
+  final now = DateTime.now().toUtc();
+  final resources = <CockpitArtifactResource>[];
+  var index = 0;
+  await for (final entity in dir.list(recursive: true, followLinks: false)) {
+    final type = await FileSystemEntity.type(entity.path, followLinks: false);
+    if (type != FileSystemEntityType.file) continue;
+    final file = File(entity.path);
+    final relativePath = p
+        .relative(file.path, from: sourceRunRoot)
+        .replaceAll('\\', '/');
+    final fileName = p.basename(file.path);
+    final ext = p.extension(fileName).toLowerCase();
+    final digest = (await sha256.bind(file.openRead()).first).toString();
+    final sizeBytes = await file.length();
+    final artifactId = 'art_${cockpitStorageKey(attemptId)}_${index++}';
+    resources.add(
+      CockpitArtifactResource(
+        artifactId: artifactId,
+        workspaceId: workspaceId,
+        runId: runId,
+        attemptId: attemptId,
+        kind: fileName == 'manifest.json'
+            ? 'attempt.manifest'
+            : 'attempt.evidence',
+        relativePath: relativePath,
+        mediaType: switch (ext) {
+          '.json' => 'application/json',
+          '.png' => 'image/png',
+          '.jpg' || '.jpeg' => 'image/jpeg',
+          '.webp' => 'image/webp',
+          '.mp4' => 'video/mp4',
+          '.txt' || '.log' => 'text/plain',
+          _ => 'application/octet-stream',
+        },
+        sizeBytes: sizeBytes,
+        sha256: digest,
+        createdAt: now,
+        downloadUrl: '/api/v2/runs/$runId/artifacts/$artifactId',
+      ),
+    );
+  }
+  return resources;
+}
+
+CockpitRunOutcome _mapTestOutcome(CockpitTestOutcome outcome) =>
+    switch (outcome) {
+      CockpitTestOutcome.passed => CockpitRunOutcome.passed,
+      CockpitTestOutcome.failed => CockpitRunOutcome.failed,
+      CockpitTestOutcome.blocked => CockpitRunOutcome.blocked,
+      CockpitTestOutcome.skipped => CockpitRunOutcome.skipped,
+      CockpitTestOutcome.cancelled => CockpitRunOutcome.cancelled,
+      CockpitTestOutcome.interrupted => CockpitRunOutcome.interrupted,
+      CockpitTestOutcome.internalError => CockpitRunOutcome.internalError,
+    };
+
+CockpitTestAttemptReport _attemptErrorReport({
+  required String attemptId,
+  required int attemptNumber,
+  required DateTime startedAt,
+  required String targetId,
+  required CockpitRunOutcome outcome,
+  required String code,
+  required CockpitErrorCategory category,
+  required String message,
+  required bool retryable,
+}) {
+  final finishedAt = DateTime.now().toUtc();
+  return CockpitTestAttemptReport(
+    attemptId: attemptId,
+    number: attemptNumber,
+    outcome: outcome,
+    startedAt: startedAt,
+    finishedAt: finishedAt.isBefore(startedAt) ? startedAt : finishedAt,
+    durationMs: finishedAt
+        .difference(startedAt)
+        .inMilliseconds
+        .clamp(0, 1 << 30),
+    targetId: targetId,
+    failure: CockpitFailure(
+      primary: CockpitApiError(
+        code: code,
+        category: category,
+        message: message,
+        retryable: retryable,
+        responsibleLayer: CockpitResponsibleLayer.worker,
+      ),
+    ),
+  );
+}
+
+CockpitTestSuiteReport _combineSuiteReports({
+  required String projectId,
+  required String workspaceId,
+  required String suiteId,
+  required List<CockpitTestSuiteReport> reports,
+  required CockpitTestReportShard? shard,
+  required List<CockpitTestReportFormat> formats,
+  required Map<String, Object?> environment,
+}) {
+  final cases = <CockpitTestCaseReport>[
+    for (final report in reports) ...report.cases,
+  ];
+  final earliest = reports
+      .map((item) => item.startedAt)
+      .reduce((a, b) => a.isBefore(b) ? a : b);
+  final latest = reports
+      .map((item) => item.finishedAt)
+      .reduce((a, b) => a.isAfter(b) ? a : b);
+  final outcome =
+      <CockpitRunOutcome>[
+        CockpitRunOutcome.internalError,
+        CockpitRunOutcome.interrupted,
+        CockpitRunOutcome.cancelled,
+        CockpitRunOutcome.failed,
+        CockpitRunOutcome.blocked,
+      ].firstWhere(
+        (candidate) => reports.any((report) => report.outcome == candidate),
+        orElse: () => CockpitRunOutcome.passed,
+      );
+  final combinedSuite = CockpitTestSuite(
+    id: suiteId,
+    cases: <CockpitTestSuiteEntry>[
+      for (final report in reports)
+        for (final entry in report.cases)
+          CockpitTestSuiteEntry(
+            id: entry.entryId,
+            source: CockpitTestSuiteInlineCaseSource(
+              testCase: entry.definition,
+            ),
+          ),
+    ],
+    report: CockpitTestSuiteReportPolicy(formats: formats),
+  );
+  final sourceSha = sha256
+      .convert(
+        utf8.encode(
+          (reports.map((r) => r.sourceSha256).toList()..sort()).join(','),
+        ),
+      )
+      .toString();
+  final failure = reports
+      .map((r) => r.failure)
+      .whereType<CockpitFailure>()
+      .firstOrNull;
+  return CockpitTestSuiteReport(
+    projectId: projectId,
+    workspaceId: workspaceId,
+    runId: 'verify_${earliest.microsecondsSinceEpoch}',
+    suiteId: suiteId,
+    definition: combinedSuite,
+    sourceSha256: sourceSha,
+    outcome: outcome,
+    stability: reports.any((r) => r.stability == CockpitRunStability.flaky)
+        ? CockpitRunStability.flaky
+        : CockpitRunStability.stable,
+    startedAt: earliest,
+    finishedAt: latest,
+    durationMs: latest.difference(earliest).inMilliseconds,
+    execution: combinedSuite.execution,
+    reportPolicy: combinedSuite.report,
+    shard: shard,
+    failure: failure,
+    environment: environment,
+    cases: cases,
+  );
+}
+
+CockpitTestSuiteReport _buildLaunchFailureReport({
+  required CockpitVerifyRequest request,
+  required String projectId,
+  required String workspaceId,
+  required String suiteId,
+  required DateTime startedAt,
+  required String platform,
+  required String deviceId,
+  required CockpitApiError error,
+}) {
+  final now = DateTime.now().toUtc();
+  final suite = CockpitTestSuite(
+    id: suiteId,
+    cases: const <CockpitTestSuiteEntry>[],
+    report: CockpitTestSuiteReportPolicy(formats: _reportFormatsFor(request)),
+  );
+  return CockpitTestSuiteReport(
+    projectId: projectId,
+    workspaceId: workspaceId,
+    runId: 'verify_${startedAt.microsecondsSinceEpoch}',
+    suiteId: suiteId,
+    definition: suite,
+    sourceSha256: sha256.convert(utf8.encode(suiteId)).toString(),
+    outcome:
+        error.category == CockpitErrorCategory.environment ||
+            error.category == CockpitErrorCategory.unsupported
+        ? CockpitRunOutcome.blocked
+        : CockpitRunOutcome.internalError,
+    stability: CockpitRunStability.unknown,
+    startedAt: startedAt,
+    finishedAt: now,
+    durationMs: now.difference(startedAt).inMilliseconds,
+    execution: suite.execution,
+    reportPolicy: suite.report,
+    shard: request.shard == null
+        ? null
+        : CockpitTestReportShard(
+            index: request.shard!.index,
+            total: request.shard!.total,
+          ),
+    failure: CockpitFailure(primary: error),
+    environment: _verifyEnvironment(
+      request,
+      platform: platform,
+      deviceId: deviceId,
+    ),
+    cases: const <CockpitTestCaseReport>[],
+  );
+}
+
+Map<String, Object?> _verifyEnvironment(
+  CockpitVerifyRequest request, {
+  String? platform,
+  String? deviceId,
+  String? appId,
+}) => <String, Object?>{
+  'executionMode': 'statelessExecution',
+  'platform': ?platform,
+  'device': ?deviceId,
+  if (request.world != null) 'world': request.world,
+  if (appId != null && appId.isNotEmpty) 'appId': appId,
+};
+
+Map<String, int> _countsFromReport(CockpitTestSuiteReport report) =>
+    <String, int>{
+      for (final entry in report.counts.toJson().entries)
+        entry.key: entry.value! as int,
+    };
+
+void _recordWrittenReportPaths(
+  Map<String, String> target,
+  CockpitSuiteReportFiles written,
+) {
+  for (final entry in written.paths.entries) {
+    target[entry.key.name] = entry.value;
+  }
+  target['manifest'] = written.manifestPath;
+  if (written.handoffLonPath != null) {
+    target['handoffLon'] = written.handoffLonPath!;
+  }
+  if (written.handoffJsonPath != null) {
+    target['handoffJson'] = written.handoffJsonPath!;
+  }
+}
+
+Future<void> _appendPlatformCrashes({
+  required CockpitCrashEvidenceCollector collector,
+  required List<CockpitCrashEvidenceSummary> target,
+  required String platform,
+  required String deviceId,
+  String? appIdentifier,
+  required DateTime since,
+  required bool forceProbe,
+}) async {
+  if (!forceProbe && platform != 'macos' && platform != 'ios') return;
+  try {
+    target.addAll(
+      await collector.collectPlatformCrashSummaries(
+        platform: platform,
+        appIdentifier: appIdentifier,
+        deviceId: deviceId,
+        since: since,
+      ),
+    );
+  } on Object {
+    // Platform crash collection is best-effort evidence.
+  }
+}
+
+bool _isBlockedLaunchError(Object error) {
+  if (error is FormatException || error is ArgumentError) return true;
+  if (error is CockpitApplicationServiceException) {
+    return const <String>{
+      'unsupportedPlatform',
+      'unsupportedAutomationPlatform',
+      'androidDeviceUnresponsive',
+      'androidDeviceOffline',
+      'deviceBusy',
+    }.contains(error.code);
+  }
+  return false;
+}
+
+int? _extractLaunchExitCode(Object error) {
+  if (error is CockpitApplicationServiceException) {
+    final raw = error.details['exitCode'] ?? error.details['processExitCode'];
+    if (raw is int) return raw;
+  }
+  return null;
+}
+
+int _verifyExitCode(
+  CockpitRunOutcome outcome, {
+  required bool sawProcessCrash,
+  required bool hasBudgetFailure,
+}) {
+  if (hasBudgetFailure) {
+    return outcome == CockpitRunOutcome.interrupted ||
+            outcome == CockpitRunOutcome.internalError ||
+            outcome == CockpitRunOutcome.cancelled
+        ? cockpitVerifyInfrastructureExitCode
+        : cockpitVerifyFailedExitCode;
+  }
+  if (sawProcessCrash && outcome != CockpitRunOutcome.failed) {
+    return cockpitVerifyInfrastructureExitCode;
+  }
+  return switch (outcome) {
+    CockpitRunOutcome.passed => cockpitVerifyPassedExitCode,
+    CockpitRunOutcome.failed => cockpitVerifyFailedExitCode,
+    CockpitRunOutcome.blocked => cockpitVerifyBlockedExitCode,
+    CockpitRunOutcome.skipped => cockpitVerifyPassedExitCode,
+    CockpitRunOutcome.cancelled ||
+    CockpitRunOutcome.interrupted ||
+    CockpitRunOutcome.internalError => cockpitVerifyInfrastructureExitCode,
+  };
 }

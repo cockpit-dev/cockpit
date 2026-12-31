@@ -29,7 +29,7 @@ import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
 /// of `flutter_cockpit` imports.
 final class CockpitDemoExtension extends CockpitAppExtension {
   CockpitDemoExtension({
-    required TodoAppService? Function() serviceResolver,
+    TodoAppService? Function()? serviceResolver,
     CockpitDemoDatabase? database,
     GlobalKey<NavigatorState>? navigatorKey,
     DateTime Function()? nowProvider,
@@ -41,14 +41,14 @@ final class CockpitDemoExtension extends CockpitAppExtension {
        _liveFeedUri = liveFeedUri {
     _dbTransport = DemoDbWorldTransport(
       databaseResolver: () => _database,
-      serviceResolver: _serviceResolver,
+      serviceResolver: _resolveService,
       nowProvider: _nowProvider,
     );
     _idleContributor = _TodoSyncIdleContributor(
-      serviceResolver: _serviceResolver,
+      serviceResolver: _resolveService,
     );
     _navigationAdapter = _CockpitDemoNavigationAdapter(
-      serviceResolver: _serviceResolver,
+      serviceResolver: _resolveService,
       databaseResolver: () => _database,
       navigatorKeyResolver: () => _navigatorKey,
       nowProvider: _nowProvider,
@@ -58,7 +58,7 @@ final class CockpitDemoExtension extends CockpitAppExtension {
 
   static const String extensionId = 'cockpit_demo.showcase';
 
-  final TodoAppService? Function() _serviceResolver;
+  final TodoAppService? Function()? _serviceResolver;
   CockpitDemoDatabase? _database;
   GlobalKey<NavigatorState>? _navigatorKey;
   final DateTime Function() _nowProvider;
@@ -69,6 +69,9 @@ final class CockpitDemoExtension extends CockpitAppExtension {
   late final _CockpitDemoNavigationAdapter _navigationAdapter;
   CockpitEventSink? _events;
   TodoAppService? _boundService;
+
+  TodoAppService? _resolveService() =>
+      _serviceResolver?.call() ?? _boundService;
 
   @override
   String get id => extensionId;
@@ -93,7 +96,7 @@ final class CockpitDemoExtension extends CockpitAppExtension {
   @override
   void onAttach(CockpitExtensionContext context) {
     _events = context.events;
-    final current = _serviceResolver();
+    final current = _resolveService();
     if (current != null) {
       _bindServiceHooks(current);
     }
@@ -142,23 +145,23 @@ final class CockpitDemoExtension extends CockpitAppExtension {
   @override
   List<CockpitStateContributor> get stateContributors =>
       <CockpitStateContributor>[
-        _TasksStateContributor(_serviceResolver),
-        _SyncStateContributor(_serviceResolver),
-        _SettingsStateContributor(_serviceResolver),
+        _TasksStateContributor(_resolveService),
+        _SyncStateContributor(_resolveService),
+        _SettingsStateContributor(_resolveService),
       ];
 
   @override
   List<CockpitControlAction> get controlActions => <CockpitControlAction>[
-    _SetThemeModeAction(_serviceResolver),
-    _SetSortModeAction(_serviceResolver),
-    _SetCompactModeAction(_serviceResolver),
+    _SetThemeModeAction(_resolveService),
+    _SetSortModeAction(_resolveService),
+    _SetCompactModeAction(_resolveService),
     _SeedTasksAction(
-      serviceResolver: _serviceResolver,
+      serviceResolver: _resolveService,
       databaseResolver: () => _database,
       nowProvider: _nowProvider,
     ),
     _ClearTasksAction(
-      serviceResolver: _serviceResolver,
+      serviceResolver: _resolveService,
       databaseResolver: () => _database,
     ),
   ];
@@ -598,13 +601,22 @@ final class DemoDbWorldTransport implements CockpitWorldTransport {
       );
     }
 
-    _backup ??= await _captureBackup(db);
-    await _insertSeedTasks(
-      db,
-      rawTasks,
-      nowProvider: _nowProvider,
-      replaceExisting: true,
-    );
+    final capturedNewBackup = _backup == null;
+    final backup = _backup ?? await _captureBackup(db);
+    try {
+      await _insertSeedTasks(
+        db,
+        rawTasks,
+        nowProvider: _nowProvider,
+        replaceExisting: true,
+      );
+      _backup = backup;
+    } on Object {
+      if (capturedNewBackup) {
+        _backup = null;
+      }
+      rethrow;
+    }
     _seedHits += 1;
     await _serviceResolver()?.loadTasks();
   }
@@ -1229,17 +1241,39 @@ Future<List<String>> _insertSeedTasks(
       if (title is! String || title.trim().isEmpty) {
         throw FormatException('tasks[$index].title must be non-empty.');
       }
-      final id = (item['id'] as String?)?.trim().isNotEmpty == true
-          ? (item['id']! as String).trim()
+      final rawId = item['id'];
+      if (rawId != null && rawId is! String) {
+        throw FormatException('tasks[$index].id must be a string.');
+      }
+      final trimmedId = (rawId as String?)?.trim();
+      final id = trimmedId != null && trimmedId.isNotEmpty
+          ? trimmedId
           : 'seed-$nowUtcMs-$index';
-      final notes = item['notes'] as String? ?? '';
-      final priorityRaw = item['priority'] as String? ?? 'medium';
+      final rawNotes = item['notes'];
+      if (rawNotes != null && rawNotes is! String) {
+        throw FormatException('tasks[$index].notes must be a string.');
+      }
+      final notes = rawNotes as String? ?? '';
+      final rawPriority = item['priority'];
+      if (rawPriority != null && rawPriority is! String) {
+        throw FormatException('tasks[$index].priority must be a string.');
+      }
+      final priorityRaw = rawPriority as String? ?? 'medium';
       final priority = TodoPriority.values.firstWhere(
         (value) => value.name == priorityRaw,
         orElse: () => throw FormatException('Invalid priority "$priorityRaw".'),
       );
-      final isCompleted = item['isCompleted'] as bool? ?? false;
+      final rawCompleted = item['isCompleted'];
+      if (rawCompleted != null && rawCompleted is! bool) {
+        throw FormatException('tasks[$index].isCompleted must be a boolean.');
+      }
+      final isCompleted = rawCompleted as bool? ?? false;
       final dueOffsetDays = item['dueOffsetDays'];
+      if (dueOffsetDays != null && dueOffsetDays is! int) {
+        throw FormatException(
+          'tasks[$index].dueOffsetDays must be an integer.',
+        );
+      }
       final dueAtMs = dueOffsetDays is int
           ? todoDuePreset(
               dueOffsetDays,

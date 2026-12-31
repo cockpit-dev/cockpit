@@ -248,7 +248,7 @@ final class CockpitDeferredHttpRequest implements HttpClientRequest {
         detail: 'Request body exceeded $maxBufferBytes byte deferred buffer.',
       ),
     ]);
-    _spillOpenFuture = _openSpilledRequest();
+    _spillOpenFuture = _openSpilledRequest()..ignore();
   }
 
   Future<HttpClientRequest> _openSpilledRequest() async {

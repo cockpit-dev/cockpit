@@ -24,6 +24,9 @@ void main() {
         'dev_network_read',
         'dev_errors_read',
         'dev_logs_read',
+        'dev_routes',
+        'dev_actions',
+        'dev_diagnose',
       ];
       for (final name in readOnlyTools) {
         final tool = tools[name];
@@ -60,8 +63,27 @@ void main() {
       ]);
       expect(commandTool.inputSchema['additionalProperties'], isFalse);
 
-      // No `dev.diagnose` / `diagnose` operation exists in the live catalog.
-      expect(tools, isNot(contains('dev_diagnose')));
+      final gotoTool = tools['dev_goto'];
+      expect(gotoTool, isNotNull);
+      expect(gotoTool!.enabledByDefault, isTrue);
+      expect(gotoTool.annotations.readOnly, isFalse);
+      expect(gotoTool.annotations.requiresSession, isTrue);
+      expect(gotoTool.inputSchema['required'], const <String>[
+        'workspaceId',
+        'sessionId',
+        'path',
+      ]);
+
+      final worldTool = tools['dev_world'];
+      expect(worldTool, isNotNull);
+      expect(worldTool!.enabledByDefault, isTrue);
+      expect(worldTool.annotations.readOnly, isFalse);
+      expect(worldTool.annotations.requiresSession, isTrue);
+      expect(worldTool.inputSchema['required'], const <String>[
+        'workspaceId',
+        'sessionId',
+        'action',
+      ]);
     },
   );
 
@@ -115,6 +137,7 @@ void main() {
       await tools['dev_describe_app']!.call(const <String, Object?>{
         'workspaceId': 'ws-1',
         'sessionId': 'sess-1',
+        'namespaces': <String>['auth', 'cart'],
         'timeoutMs': 15000,
       });
       final describeCall = stub.calls.last;
@@ -129,6 +152,107 @@ void main() {
         ),
       );
       expect(describeCommand.commandType, CockpitCommandType.describeApp);
+      expect(describeCommand.parameters['namespaces'], <String>[
+        'auth',
+        'cart',
+      ]);
+
+      await tools['dev_routes']!.call(const <String, Object?>{
+        'workspaceId': 'ws-1',
+        'sessionId': 'sess-1',
+      });
+      expect(
+        CockpitCommand.fromJson(
+          Map<String, Object?>.from(
+            (stub.calls.last['input']! as Map<Object?, Object?>)['command']!
+                as Map<Object?, Object?>,
+          ),
+        ).commandType,
+        CockpitCommandType.describeRoutes,
+      );
+
+      await tools['dev_goto']!.call(const <String, Object?>{
+        'workspaceId': 'ws-1',
+        'sessionId': 'sess-1',
+        'path': '/orders/42',
+        'query': <String, Object?>{'id': '42', 'tab': 'items'},
+        'mode': 'replace',
+      });
+      final gotoCmd = CockpitCommand.fromJson(
+        Map<String, Object?>.from(
+          (stub.calls.last['input']! as Map<Object?, Object?>)['command']!
+              as Map<Object?, Object?>,
+        ),
+      );
+      expect(gotoCmd.commandType, CockpitCommandType.navigate);
+      expect(gotoCmd.parameters['path'], '/orders/42');
+      expect(gotoCmd.parameters['query'], <String, Object?>{
+        'id': '42',
+        'tab': 'items',
+      });
+      expect(gotoCmd.parameters['mode'], 'replace');
+
+      await tools['dev_actions']!.call(const <String, Object?>{
+        'workspaceId': 'ws-1',
+        'sessionId': 'sess-1',
+      });
+      expect(
+        CockpitCommand.fromJson(
+          Map<String, Object?>.from(
+            (stub.calls.last['input']! as Map<Object?, Object?>)['command']!
+                as Map<Object?, Object?>,
+          ),
+        ).commandType,
+        CockpitCommandType.describeActions,
+      );
+
+      await tools['dev_world']!.call(const <String, Object?>{
+        'workspaceId': 'ws-1',
+        'sessionId': 'sess-1',
+        'action': 'status',
+      });
+      expect(stub.calls.last['kind'], 'world.status');
+
+      await tools['dev_world']!.call(const <String, Object?>{
+        'workspaceId': 'ws-1',
+        'sessionId': 'sess-1',
+        'action': 'apply',
+        'world': <String, Object?>{'world': 'offline'},
+        'persist': false,
+      });
+      expect(stub.calls.last['kind'], 'world.apply');
+      expect(stub.calls.last['input'], const <String, Object?>{
+        'sessionId': 'sess-1',
+        'world': 'offline',
+        'persist': false,
+      });
+
+      await tools['dev_world']!.call(const <String, Object?>{
+        'workspaceId': 'ws-1',
+        'sessionId': 'sess-1',
+        'action': 'clear',
+      });
+      expect(stub.calls.last['kind'], 'world.clear');
+
+      final diagnose =
+          (await tools['dev_diagnose']!.call(const <String, Object?>{
+                'workspaceId': 'ws-1',
+                'sessionId': 'sess-1',
+                'maxErrors': 5,
+                'maxLines': 10,
+                'maxNetworkEntries': 7,
+              }))['structuredContent']!
+              as Map<String, Object?>;
+      expect(
+        diagnose.keys,
+        containsAll(const <String>[
+          'status',
+          'ui',
+          'errors',
+          'logs',
+          'network',
+        ]),
+      );
 
       await tools['dev_network_read']!.call(const <String, Object?>{
         'workspaceId': 'ws-1',

@@ -102,7 +102,7 @@ Before the first start, the project must already contain the development-only
 ```bash
 cockpit target discover
 # choose one exact id from the targets list
-cockpit dev start --device <deviceId>
+cockpit dev start --device <deviceId> --world cockpit/worlds/offline.yaml
 cockpit dev inspect
 cockpit dev tap 'FilledButton["Save"]'
 cockpit dev type "hello" --into '@message'
@@ -114,7 +114,7 @@ cockpit dev inspect-style '[key="title"]'
 cockpit dev routes
 cockpit dev goto /tasks/42
 cockpit dev actions
-cockpit dev describe-app
+cockpit dev describe-app --namespace auth
 cockpit dev app-action setThemeMode mode=dark
 cockpit dev wait
 cockpit dev screenshot
@@ -173,16 +173,25 @@ longer fail current evidence while new errors remain reportable.
 
 Use `dev world apply|status|clear|capture` to drive `cockpit.world/v1`
 declarations (L1 HTTP/SSE/WebSocket, L2 environment, L3 platform channels, L4
-fixtures, and open `extensions`). Pass `--transient` to limit `apply`/`clear`
-to the running launch instead of persisting across hot restarts; use `capture`
-to turn live traffic into a redacted YAML world file. Use `dev inspect-style`
-to read bounded single-pass style properties, and `dev routes`, `dev goto`,
-and `dev actions` to discover and invoke registered `CockpitAppExtension`
-navigation adapters and control actions.
+fixtures, and open `extensions`). Pass `--world <file>` to `dev start` to
+seed the initial world, `--wait-device` / `--isolated` to coordinate shared
+devices across projects, and repeatable `--namespace <name>` on
+`dev describe-app` to filter state contributors. Pass `--transient` to limit
+`apply`/`clear` to the running launch instead of persisting across hot
+restarts; use `capture` (with optional `--exclude-host`, `--include-binary`,
+and `--include-assets`, which requires `--out`) to turn live traffic into a
+redacted YAML world file. Use `dev inspect-style` to read bounded single-pass
+style properties, and `dev routes`, `dev goto`, and `dev actions` to discover
+and invoke registered `CockpitAppExtension` navigation adapters and control
+actions.
 
-For Recorder 2.0, pass `--capture-world`, `--generate-assertions`, and
-`--verify` to `cockpit record export` (with optional `--world-out`) to emit
-both a replayable `cockpit.test/v2` case and a redacted `cockpit.world/v1`
+For Recorder 2.0, pass `--token` when targeting a direct `--endpoint`, and
+use `--exclude-host`, `--include-binary`, and `--include-assets` on
+`cockpit record start|export`. `cockpit record start --capture-world` persists
+world capture configuration and baseline state across stateless CLI/MCP calls;
+pass `--capture-world`, `--generate-assertions`, and `--verify` to
+`cockpit record export` (with optional `--world-out`) to emit both a
+replayable `cockpit.test/v2` case and a redacted `cockpit.world/v1`
 declaration. Use `cockpit daemon logs --follow` to stream appended daemon log
 lines while debugging.
 
@@ -338,6 +347,8 @@ cockpit suite report --run-id <runId> \
 ```
 
 The local `--file` and indexed `--suite-id` forms are mutually exclusive.
+Both `cockpit case run` and `cockpit suite run` accept `--wait-device` and
+`--isolated` for shared-device coordination across concurrent projects.
 
 Register installed native applications and other system-controlled surfaces as
 workspace-owned targets. Put the stable platform app/package id on the target;
@@ -455,8 +466,11 @@ cockpit perf merge --inputs shard-1/perf.json,shard-2/perf.json --out reports/pe
 ```
 
 `cockpit verify` reads `cockpit.yaml` (`cockpit.config/v1`), schedules DAG
-shards, writes `report.json`, `junit.xml`, and `summary.md`, and coordinates
-shared devices across concurrent projects via the host coordinator
+shards, executes cases in-process without `cockpitd`, writes canonical
+`cockpit.report.bundle/v2` output (`report.json`, `junit.xml`, `summary.md`,
+and `handoff.lon` on failure), and supports `--preflight` (compile, filter, and
+shard dry-run without launching the app) plus `--github-annotations`. Shared
+devices across concurrent projects are coordinated through the host coordinator
 (`--wait-device` waits for a busy device; `--isolated` skips global host
 waiting in isolated containers). `cockpit perf compare` emits `perf-diff.json`,
 `perf-diff.lon`, and `perf-trend.html` and enforces declared budgets.
@@ -536,9 +550,10 @@ cockpit serve-mcp --profile dart
 MCP exposes bounded resources for server, capabilities, roots, workspaces,
 operations, targets, documents, cases, suites, workspace runs, and artifacts. Its tools
 cover root/workspace lifecycle, advertised operations, target lifecycle,
-direct dev inspection and control (`dev_inspect`, `dev_inspect_style`,
-`dev_describe_app`, `dev_network_read`, `dev_errors_read`, `dev_logs_read`,
-`dev_command`),
+direct dev inspection and control (12 tools: `dev_inspect`,
+`dev_inspect_style`, `dev_describe_app` with optional `namespaces`,
+`dev_network_read`, `dev_errors_read`, `dev_logs_read`, `dev_world`,
+`dev_routes`, `dev_goto`, `dev_actions`, `dev_diagnose`, and `dev_command`),
 case/suite validation and execution, run list/get/cancel/events, artifact listing,
 and verified artifact downloads to explicit files. `run_events` is bounded by a
 short read timeout and returns `afterSequence` so an active stream can be

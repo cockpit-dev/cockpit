@@ -185,24 +185,121 @@ extension CockpitTesterV5Parity on CockpitTester {
     Object? target,
     double pixelTolerance = 0.1,
     double maxDifferingPixelRatio = 0.01,
-    List<Map<String, num>>? ignoreRegions,
+    List<Map<String, Object?>>? ignoreRegions,
     String? comparisonMode,
     String? captureLayer,
     Duration? timeout,
-  }) => _runParity(
-    CockpitCommandType.assertScreenshot,
-    target: target,
-    timeout: timeout,
-    parameters: <String, Object?>{
-      'baseline': baseline,
-      'name': name,
-      'pixelTolerance': pixelTolerance,
-      'maxDifferingPixelRatio': maxDifferingPixelRatio,
-      'ignoreRegions': ?ignoreRegions,
-      'comparisonMode': ?comparisonMode,
-      'captureLayer': ?captureLayer,
-    },
-  );
+  }) {
+    _validateScreenshotOptions(
+      comparisonMode: comparisonMode,
+      captureLayer: captureLayer,
+    );
+    return _runParity(
+      CockpitCommandType.assertScreenshot,
+      target: target,
+      timeout: timeout,
+      parameters: <String, Object?>{
+        'baseline': baseline,
+        'name': name,
+        'pixelTolerance': pixelTolerance,
+        'maxDifferingPixelRatio': maxDifferingPixelRatio,
+        'ignoreRegions': ?ignoreRegions,
+        'comparisonMode': ?comparisonMode,
+        'captureLayer': ?captureLayer,
+      },
+    );
+  }
+
+  /// Asserts that [report] stays within the specified frame and memory budgets.
+  void expectPerformanceBudget(
+    CockpitPerformanceReport report, {
+    double? p95FrameMs,
+    double? p99FrameMs,
+    double? jankRatio,
+    double? peakHeapMb,
+  }) {
+    if (p95FrameMs != null && (!p95FrameMs.isFinite || p95FrameMs < 0)) {
+      throw ArgumentError.value(p95FrameMs, 'p95FrameMs');
+    }
+    if (p99FrameMs != null && (!p99FrameMs.isFinite || p99FrameMs < 0)) {
+      throw ArgumentError.value(p99FrameMs, 'p99FrameMs');
+    }
+    if (jankRatio != null &&
+        (!jankRatio.isFinite || jankRatio < 0 || jankRatio > 1)) {
+      throw ArgumentError.value(jankRatio, 'jankRatio');
+    }
+    if (peakHeapMb != null && (!peakHeapMb.isFinite || peakHeapMb < 0)) {
+      throw ArgumentError.value(peakHeapMb, 'peakHeapMb');
+    }
+
+    final violations = <String>[];
+    if (p95FrameMs != null) {
+      if (report.frames.isEmpty) {
+        violations.add('p95FrameMs unavailable (no frame samples)');
+      } else {
+        final sorted =
+            report.frames.map((frame) => frame.totalUs).toList(growable: false)
+              ..sort();
+        final index = ((sorted.length * 0.95).ceil() - 1).clamp(
+          0,
+          sorted.length - 1,
+        );
+        final actual = sorted[index] / 1000.0;
+        if (actual > p95FrameMs) {
+          violations.add(
+            'p95FrameMs ${actual.toStringAsFixed(2)}ms > '
+            '${p95FrameMs.toStringAsFixed(2)}ms',
+          );
+        }
+      }
+    }
+    if (p99FrameMs != null) {
+      if (report.summary.total.sampleCount == 0) {
+        violations.add('p99FrameMs unavailable (no frame samples)');
+      } else {
+        final actual = report.summary.total.p99Us / 1000.0;
+        if (actual > p99FrameMs) {
+          violations.add(
+            'p99FrameMs ${actual.toStringAsFixed(2)}ms > '
+            '${p99FrameMs.toStringAsFixed(2)}ms',
+          );
+        }
+      }
+    }
+    if (jankRatio != null) {
+      if (report.summary.frameCount == 0) {
+        violations.add('jankRatio unavailable (no frame samples)');
+      } else {
+        final actual = report.summary.jankCount / report.summary.frameCount;
+        if (actual > jankRatio) {
+          violations.add(
+            'jankRatio ${actual.toStringAsFixed(4)} > '
+            '${jankRatio.toStringAsFixed(4)}',
+          );
+        }
+      }
+    }
+    if (peakHeapMb != null) {
+      final peakBytes = report.memory?.summary.processPeakBytes;
+      if (peakBytes == null || peakBytes <= 0) {
+        violations.add('peakHeapMb unavailable (no memory samples)');
+      } else {
+        final actual = peakBytes / (1024 * 1024);
+        if (actual > peakHeapMb) {
+          violations.add(
+            'peakHeapMb ${actual.toStringAsFixed(2)}MiB > '
+            '${peakHeapMb.toStringAsFixed(2)}MiB',
+          );
+        }
+      }
+    }
+    if (violations.isNotEmpty) {
+      throw CockpitTestAssertionException(
+        message: 'Performance budget exceeded: ${violations.join('; ')}.',
+        details: <String, Object?>{'violations': violations},
+      );
+    }
+  }
 
   Future<CockpitCommandExecution> navigate(
     String path, {
@@ -438,6 +535,31 @@ extension CockpitTesterV5Parity on CockpitTester {
       throw CockpitTestCommandException(command: command, execution: execution);
     }
     return execution;
+  }
+}
+
+void _validateScreenshotOptions({
+  String? comparisonMode,
+  String? captureLayer,
+}) {
+  if (comparisonMode != null &&
+      comparisonMode != 'exact' &&
+      comparisonMode != 'perceptual') {
+    throw ArgumentError.value(
+      comparisonMode,
+      'comparisonMode',
+      'Must be exact or perceptual.',
+    );
+  }
+  if (captureLayer != null &&
+      captureLayer != 'auto' &&
+      captureLayer != 'flutter' &&
+      captureLayer != 'native') {
+    throw ArgumentError.value(
+      captureLayer,
+      'captureLayer',
+      'Must be auto, flutter, or native.',
+    );
   }
 }
 

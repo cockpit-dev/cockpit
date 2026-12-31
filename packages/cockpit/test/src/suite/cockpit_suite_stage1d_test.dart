@@ -759,6 +759,125 @@ cases:
     );
 
     test(
+      'CockpitSuiteReportWriter emits redacted handoff files and crash evidence on failure',
+      () async {
+        const canarySecret = 'writer-handoff-secret-443322';
+        final tempDir = await Directory.systemTemp.createTemp(
+          'cockpit_writer_handoff_',
+        );
+        addTearDown(() => tempDir.delete(recursive: true));
+        final crashDir = Directory(p.join(tempDir.path, 'crashes'))
+          ..createSync();
+        File(
+          p.join(crashDir.path, 'demo_app-2026-12-30.ips'),
+        ).writeAsStringSync(
+          '{"app_name":"demo_app"}\n'
+          '{"procName":"demo_app","exception":{"type":"EXC_CRASH","signal":"SIGABRT"},'
+          '"termination":{"indicator":"Abort trap: 6"},"faultingThread":0}',
+        );
+        final suite = CockpitTestSuite(
+          id: 'writerFailSuite',
+          cases: <CockpitTestSuiteEntry>[
+            CockpitTestSuiteEntry(id: 'login', source: _source('loginCase')),
+          ],
+        );
+        final now = DateTime.utc(2026, 12, 30, 12, 0);
+        final report = CockpitTestSuiteReport(
+          projectId: 'proj_1',
+          workspaceId: 'ws_1',
+          runId: 'run_fail_writer',
+          suiteId: suite.id,
+          definition: suite,
+          sourceSha256: 'a' * 64,
+          outcome: CockpitRunOutcome.failed,
+          stability: CockpitRunStability.stable,
+          startedAt: now.subtract(const Duration(minutes: 5)),
+          finishedAt: now,
+          durationMs: 120,
+          execution: suite.execution,
+          reportPolicy: suite.report,
+          environment: const <String, Object?>{
+            'platform': 'macos',
+            'appId': 'demo_app',
+            'world': 'seeded',
+          },
+          cases: <CockpitTestCaseReport>[
+            CockpitTestCaseReport(
+              entryId: 'login',
+              caseId: 'loginCase',
+              definition: _testCase('loginCase'),
+              sourceSha256: 'b' * 64,
+              outcome: CockpitRunOutcome.failed,
+              stability: CockpitRunStability.stable,
+              targetId: 'macos-macos',
+              attempts: <CockpitTestAttemptReport>[
+                CockpitTestAttemptReport(
+                  attemptId: 'at_fail',
+                  number: 1,
+                  outcome: CockpitRunOutcome.failed,
+                  startedAt: now,
+                  finishedAt: now,
+                  durationMs: 120,
+                  targetId: 'macos-macos',
+                  failure: CockpitFailure(
+                    primary: CockpitApiError(
+                      code: CockpitErrorCode.assertionFailed,
+                      category: CockpitErrorCategory.assertion,
+                      message: 'Failed with $canarySecret',
+                      retryable: false,
+                      responsibleLayer: CockpitResponsibleLayer.worker,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        );
+        final redactor = CockpitWorkerLogRedactor()
+          ..registerSensitiveValue(canarySecret);
+        final collector = CockpitCrashEvidenceCollector(
+          runCommand: (_, _) async => ProcessResult(0, 0, '', ''),
+        );
+        final crashSummaries = await collector.collectPlatformCrashSummaries(
+          platform: 'macos',
+          appIdentifier: 'demo_app',
+          searchDirectories: <String>[crashDir.path],
+        );
+        final runRoot = p.join(tempDir.path, 'out');
+        final files =
+            await CockpitSuiteReportWriter(
+              crashEvidenceCollector: collector,
+            ).write(
+              report: report,
+              runRoot: runRoot,
+              sourceRunRoot: tempDir.path,
+              artifactResources: const <CockpitArtifactResource>[],
+              redactor: redactor,
+              crashSummaries: crashSummaries,
+              reproduceCommand: 'cockpit verify --suite writer.suite.yaml',
+            );
+
+        expect(files.handoffLonPath, isNotNull);
+        expect(files.handoffJsonPath, isNotNull);
+        final lonText = File(files.handoffLonPath!).readAsStringSync();
+        final jsonText = File(files.handoffJsonPath!).readAsStringSync();
+        expect(lonText, isNot(contains(canarySecret)));
+        expect(jsonText, isNot(contains(canarySecret)));
+        expect(jsonText, contains('[REDACTED]'));
+        expect(jsonText, contains('SIGABRT'));
+        expect(jsonText, contains('seeded'));
+        final manifest = CockpitTestReportBundleManifest.fromJson(
+          jsonDecode(File(files.manifestPath).readAsStringSync()),
+        );
+        final kindsByPath = <String, String>{
+          for (final file in manifest.files) file.relativePath: file.kind,
+        };
+        expect(kindsByPath['handoff.lon'], 'report.handoff.lon');
+        expect(kindsByPath['handoff.json'], 'report.handoff.json');
+      },
+    );
+
+    test(
       'CockpitSuiteReportMerger merges shard directories and validates coverage',
       () async {
         final tempDir = await Directory.systemTemp.createTemp('cockpit_merge_');

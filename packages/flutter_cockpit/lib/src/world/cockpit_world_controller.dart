@@ -135,12 +135,12 @@ final class CockpitWorldController {
       final target = record?.exists == true ? record!.world : launchWorld;
       if (target == null) {
         await _install(null);
-        _assets.retainOnly(_referencedAssets(null, _recordedWorld));
+        await _assets.retainOnly(_referencedAssets(null, _recordedWorld));
         return;
       }
       _validateSupported(target);
       await _install(target);
-      _assets.retainOnly(_referencedAssets(target, _recordedWorld));
+      await _assets.retainOnly(_referencedAssets(target, _recordedWorld));
     });
   }
 
@@ -201,7 +201,7 @@ final class CockpitWorldController {
         rethrow;
       }
 
-      _assets.retainOnly(_referencedAssets(world, _recordedWorld));
+      await _assets.retainOnly(_referencedAssets(world, _recordedWorld));
       return CockpitWorldResult(changed: true, state: state);
     });
   }
@@ -217,7 +217,7 @@ final class CockpitWorldController {
       }
       final wasActive = _activeWorld != null;
       await _install(null);
-      _assets.retainOnly(_referencedAssets(null, _recordedWorld));
+      await _assets.retainOnly(_referencedAssets(null, _recordedWorld));
       return CockpitWorldResult(changed: wasActive, state: state);
     });
   }

@@ -31,16 +31,16 @@ Use live descriptors for the installed version and current target.
 | Need | Command |
 | --- | --- |
 | Supervisor | `daemon start|status|doctor|logs|restart|stop`, `server` |
-| Dev worlds & extensions | `dev world apply|status|clear|capture`, `dev inspect-style`, `dev routes|goto|actions|app-action` |
-| Project setup & CI | `init`, `doctor`, `verify`, `report merge`, `perf compare|merge` |
-| Recording | `record start|stop|status|steps|export` |
+| Dev worlds & extensions | `dev start --world`, `dev world apply|status|clear|capture`, `dev inspect-style`, `dev describe-app --namespace`, `dev routes|goto|actions|app-action` |
+| Project setup & CI | `init`, `doctor`, `verify` (`--preflight`, `--github-annotations`, `--wait-device`, `--isolated`, `cockpit.report.bundle/v2` + `handoff.lon`), `report merge`, `perf compare|merge` |
+| Recording | `record start|stop|status|steps|export` (`--token`, `--capture-world`, `--exclude-host`, `--include-binary`, `--include-assets`) |
 | Authorization | `daemon policy show|validate|apply` |
 | Roots/workspaces | `root add|list|remove`, `workspace register|list|documents|rebind|unregister` |
 | Targets | `target discover|register|list|get|launch|inspect` |
 | Operations | `op list|run` |
 | Operation contract | `explain KIND` |
-| Cases | `case validate|list|run` |
-| Suites | `suite validate|list|run|report` |
+| Cases | `case validate|list|run` (`--wait-device`, `--isolated`) |
+| Suites | `suite validate|list|run|report` (`--wait-device`, `--isolated`) |
 | Runs | `run list|get|events|cancel` |
 | Artifacts | `artifact list|read` |
 | MCP | `serve-mcp` or the installed `cockpit_mcp` executable |
@@ -115,9 +115,11 @@ unneeded byte counts in terminal output.
 
 CLI and MCP are clients of the same authenticated Supervisor API. MCP tools
 should be selected from their live schemas exactly as CLI operations are
-selected from descriptors (including typed `dev_*` tools: `dev_inspect`,
-`dev_inspect_style`, `dev_describe_app`, `dev_network_read`,
-`dev_errors_read`, `dev_logs_read`, and `dev_command`). Start stdio MCP with:
+selected from descriptors (including 12 typed `dev_*` tools: `dev_inspect`,
+`dev_inspect_style`, `dev_describe_app` with optional `namespaces`,
+`dev_network_read`, `dev_errors_read`, `dev_logs_read`, `dev_world`,
+`dev_routes`, `dev_goto`, `dev_actions`, `dev_diagnose`, and `dev_command`).
+Start stdio MCP with:
 
 ```bash
 cockpit serve-mcp

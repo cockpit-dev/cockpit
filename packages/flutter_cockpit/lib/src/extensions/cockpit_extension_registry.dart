@@ -537,26 +537,27 @@ final class CockpitExtensionRegistry {
       );
     }
     try {
-      for (final route in found.item.describeRoutes()) {
-        if (route.path == request.path && route.inputSchema.isNotEmpty) {
-          final violations = validateCockpitJsonSchema(
-            request.params,
-            route.inputSchema,
+      final matchedRoute = _matchRouteDescriptor(
+        found.item.describeRoutes(),
+        request.path,
+      );
+      if (matchedRoute != null && matchedRoute.inputSchema.isNotEmpty) {
+        final violations = validateCockpitJsonSchema(
+          request.params,
+          matchedRoute.inputSchema,
+        );
+        if (violations.isNotEmpty) {
+          return CockpitNavigationResult.error(
+            code: 'navigationInvalidParams',
+            message:
+                'Navigation params for "${request.path}" failed schema validation.',
+            path: request.path,
+            mode: request.mode,
+            details: <String, Object?>{
+              'extensionId': found.extensionId,
+              'errors': violations,
+            },
           );
-          if (violations.isNotEmpty) {
-            return CockpitNavigationResult.error(
-              code: 'navigationInvalidParams',
-              message:
-                  'Navigation params for "${request.path}" failed schema validation.',
-              path: request.path,
-              mode: request.mode,
-              details: <String, Object?>{
-                'extensionId': found.extensionId,
-                'errors': violations,
-              },
-            );
-          }
-          break;
         }
       }
       return await _runWithTimeoutAndCancel<CockpitNavigationResult>(
@@ -806,12 +807,26 @@ final class CockpitExtensionRegistry {
     }
   }
 
+  static const Set<String> _reservedWorldTransportIds = <String>{
+    'http',
+    'ws',
+    'channel',
+    'environment',
+    'fixtures',
+  };
+
   void _validateWorldTransportIds(
     CockpitAppExtension extension, {
     required String replacingId,
   }) {
     final seenInNew = <String>{};
     for (final transport in extension.worldTransports) {
+      if (_reservedWorldTransportIds.contains(transport.id)) {
+        throw StateError(
+          'World transport "${transport.id}" from extension "${extension.id}" '
+          'conflicts with a built-in Cockpit world transport.',
+        );
+      }
       if (!seenInNew.add(transport.id)) {
         throw StateError(
           'Extension "${extension.id}" declares duplicate world transport '
@@ -830,6 +845,46 @@ final class CockpitExtensionRegistry {
         }
       }
     }
+  }
+
+  CockpitRouteDescriptor? _matchRouteDescriptor(
+    List<CockpitRouteDescriptor> routes,
+    String requestPath,
+  ) {
+    CockpitRouteDescriptor? patternMatch;
+    for (final route in routes) {
+      if (route.path == requestPath) {
+        return route;
+      }
+      if (patternMatch == null &&
+          route.path.contains(':') &&
+          _matchesParameterizedPath(route.path, requestPath)) {
+        patternMatch = route;
+      }
+    }
+    return patternMatch;
+  }
+
+  bool _matchesParameterizedPath(String pattern, String path) {
+    final patternSegments = pattern.split('/');
+    final pathSegments = path.split('/');
+    if (patternSegments.length != pathSegments.length) {
+      return false;
+    }
+    for (var i = 0; i < patternSegments.length; i += 1) {
+      final expected = patternSegments[i];
+      final actual = pathSegments[i];
+      if (expected.startsWith(':') && expected.length > 1) {
+        if (actual.isEmpty) {
+          return false;
+        }
+        continue;
+      }
+      if (expected != actual) {
+        return false;
+      }
+    }
+    return true;
   }
 
   ({String extensionId, CockpitStateContributor item})? _findStateEntry(

@@ -10,10 +10,14 @@ import 'package:cockpit/src/development/cockpit_development_session_machine_laun
 import 'package:cockpit/src/development/cockpit_development_session_status.dart';
 import 'package:cockpit/src/development/cockpit_flutter_run_machine_client.dart';
 import 'package:cockpit/src/development/cockpit_vm_network_profiler.dart';
+import 'package:cockpit/src/foundation/cockpit_host_coordinator.dart';
 import 'package:cockpit/src/foundation/cockpit_ids.dart';
 import 'package:cockpit/src/foundation/cockpit_permissions.dart';
 import 'package:cockpit/src/foundation/cockpit_locked_json_store.dart';
+import 'package:cockpit/src/platform/ios/cockpit_ios_device_connection.dart';
 import 'package:cockpit/src/remote/cockpit_android_port_forwarder.dart';
+import 'package:cockpit/src/remote/cockpit_ios_port_forwarder.dart';
+import 'package:cockpit/src/supervisor/cockpit_daemon_discovery.dart';
 import 'package:cockpit/src/session/cockpit_flutter_launch_configuration.dart';
 import 'package:cockpit/src/session/cockpit_remote_auth_dart_define_file.dart';
 import 'package:cockpit/src/session/cockpit_remote_session_handle.dart';
@@ -659,6 +663,220 @@ void main() {
       );
     },
   );
+
+  test(
+    'launch coordinates device leases, reports busy, honors waitDevice/isolated, and releases on failure',
+    () async {
+      final project = await Directory.systemTemp.createTemp(
+        'cockpit-worker-lease-',
+      );
+      addTearDown(() => project.delete(recursive: true));
+      final entrypoint = File(p.join(project.path, 'cockpit', 'main.dart'));
+      await entrypoint.parent.create(recursive: true);
+      await entrypoint.writeAsString('void main() {}');
+
+      final leaseFile = File(p.join(project.path, 'leases', 'coord.json'));
+      const ownerPid = 7171;
+      final probe = _FakeProcessIdentityProbe(<int, String>{
+        pid: 'self-id',
+        ownerPid: 'other-id',
+      });
+      final owner = CockpitHostCoordinator(
+        file: leaseFile,
+        processIdentityProbe: probe,
+        currentPid: ownerPid,
+      );
+      final runtimeCoordinator = CockpitHostCoordinator(
+        file: leaseFile,
+        processIdentityProbe: probe,
+        currentPid: pid,
+      );
+
+      final held = await owner.acquire(
+        resourceKey: 'device:macos:macos-1',
+        workspacePath: project.path,
+        sessionLabel: 'other-session',
+      );
+      final runtime = CockpitWorkerDevelopmentSessionRuntime(
+        appTempStore: _appTempStore(project),
+        hostCoordinator: runtimeCoordinator,
+        flutterVersionReader: (_) async => '3.44.0',
+        machineLauncher: CockpitDevelopmentSessionMachineLauncher(
+          machineClientStarter:
+              ({
+                required projectDir,
+                required target,
+                required deviceId,
+                flavor,
+                flutterCommand,
+                extraArgs = const <String>[],
+                environment,
+              }) async => _exitingMachineClient(),
+        ),
+      );
+      addTearDown(runtime.dispose);
+
+      const request = CockpitLaunchDevelopmentSessionRequest(
+        projectDir: '',
+        target: 'cockpit/main.dart',
+        platform: 'macos',
+        deviceId: 'macos-1',
+        sessionPort: 47331,
+        launchTimeout: Duration(milliseconds: 200),
+      );
+      final boundRequest = CockpitLaunchDevelopmentSessionRequest(
+        projectDir: project.path,
+        target: request.target,
+        platform: request.platform,
+        deviceId: request.deviceId,
+        sessionPort: request.sessionPort,
+        launchTimeout: request.launchTimeout,
+      );
+
+      await expectLater(
+        runtime.launch(boundRequest),
+        throwsA(
+          isA<CockpitApplicationServiceException>().having(
+            (e) => e.code,
+            'code',
+            'deviceBusy',
+          ),
+        ),
+      );
+
+      await expectLater(
+        runtime.launch(boundRequest, waitDevice: true),
+        throwsA(
+          isA<CockpitApplicationServiceException>().having(
+            (e) => e.code,
+            'code',
+            'deviceBusy',
+          ),
+        ),
+      );
+
+      // Isolated skips contention; failed launch still releases cleanly.
+      await expectLater(
+        runtime.launch(boundRequest, isolated: true),
+        throwsA(isA<CockpitApplicationServiceException>()),
+      );
+      await held.release();
+
+      // Non-isolated failed launch must acquire and release the lease.
+      await expectLater(
+        runtime.launch(boundRequest),
+        throwsA(isA<CockpitApplicationServiceException>()),
+      );
+      expect(
+        await runtimeCoordinator.inspectResource('device:macos:macos-1'),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'iOS port forwarder resolves wrapper flutterCommand instead of using flutterCommand.last',
+    () async {
+      final project = await Directory.systemTemp.createTemp(
+        'cockpit-worker-wrapper-cmd-',
+      );
+      addTearDown(() => project.delete(recursive: true));
+      final entrypoint = File(p.join(project.path, 'cockpit', 'main.dart'));
+      await entrypoint.parent.create(recursive: true);
+      await entrypoint.writeAsString('void main() {}');
+
+      List<String>? seenCommand;
+      String? startedIproxyPath;
+      final fakeSdk = Directory(p.join(project.path, 'custom-fvm-sdk'));
+      final fakeFlutter = File(p.join(fakeSdk.path, 'bin', 'flutter'))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('#!/bin/sh\nexit 0\n');
+      final fakeIproxy =
+          File(
+              p.join(
+                fakeSdk.path,
+                'bin',
+                'cache',
+                'artifacts',
+                'libusbmuxd',
+                'iproxy',
+              ),
+            )
+            ..parent.createSync(recursive: true)
+            ..writeAsStringSync('#!/bin/sh\nexit 0\n');
+      final iosForwarder = CockpitIosPortForwarder(
+        processStarter: (executable, arguments, {environment}) async {
+          startedIproxyPath = executable;
+          throw StateError('stop-after-iproxy-check');
+        },
+        hostPortAvailabilityChecker: (_) async => true,
+      );
+      final runtime = CockpitWorkerDevelopmentSessionRuntime(
+        appTempStore: _appTempStore(project),
+        hostCoordinator: CockpitHostCoordinator(
+          file: File(p.join(project.path, 'leases', 'coord.json')),
+          processIdentityProbe: _FakeProcessIdentityProbe(<int, String>{
+            pid: 'self-id',
+          }),
+          currentPid: pid,
+        ),
+        iosPortForwarder: iosForwarder,
+        flutterVersionReader: (_) async => '3.44.0',
+        flutterRootExecutableResolver: (command, {workingDirectory}) async {
+          seenCommand = List<String>.from(command);
+          return fakeFlutter.path;
+        },
+        machineLauncher: CockpitDevelopmentSessionMachineLauncher(
+          iosDeviceConnectionResolver: (_) async =>
+              const CockpitIosDeviceConnection(
+                isPhysical: true,
+                tunnelIpAddress: 'fd00::1',
+                transportType: 'wired',
+              ),
+          machineClientStarter:
+              ({
+                required projectDir,
+                required target,
+                required deviceId,
+                flavor,
+                flutterCommand,
+                extraArgs = const <String>[],
+                environment,
+              }) async => _exitingMachineClient(),
+        ),
+      );
+      addTearDown(runtime.dispose);
+
+      await expectLater(
+        runtime.launch(
+          CockpitLaunchDevelopmentSessionRequest(
+            projectDir: project.path,
+            target: 'cockpit/main.dart',
+            platform: 'ios',
+            deviceId: 'physical-iphone',
+            sessionPort: 47331,
+            launchTimeout: const Duration(milliseconds: 200),
+            launchConfiguration: CockpitFlutterLaunchConfiguration(
+              flutterCommand: const <String>['fvm', 'flutter'],
+            ),
+          ),
+        ),
+        throwsA(isA<Object>()),
+      );
+
+      expect(seenCommand, const <String>['fvm', 'flutter']);
+      expect(startedIproxyPath, fakeIproxy.resolveSymbolicLinksSync());
+    },
+  );
+}
+
+final class _FakeProcessIdentityProbe implements CockpitProcessIdentityProbe {
+  const _FakeProcessIdentityProbe(this._identities);
+
+  final Map<int, String> _identities;
+
+  @override
+  Future<String?> readStartIdentity(int pid) async => _identities[pid];
 }
 
 final class _DevelopmentTokenGenerator

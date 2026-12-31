@@ -65,6 +65,15 @@ final class SupervisorInteractionRecorderClient
           ),
         ),
         sessionId: key.sessionId,
+        artifactReader:
+            ({required artifactId, required name, required mediaType}) =>
+                client.readDevelopmentArtifactBytes(
+                  workspaceId: key.workspaceId,
+                  sessionId: key.sessionId,
+                  artifactId: artifactId,
+                  name: name,
+                  mediaType: mediaType,
+                ),
       );
 
   final CockpitInteractionRecordingService _service;

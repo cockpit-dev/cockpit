@@ -306,7 +306,9 @@ VM timeline 和 GC 统计请使用 `flutter_cockpit_test` 的 `cockpit.profile`�
   `PUT /world/assets/<sha256>` 上传的摘要寻址二进制资源）和 WebSocket 流。命中的
   请求不会离开应用，并会在网络索引中附带 `CockpitWorldMarker`。
 - **L2（`environment`）**：通过运行时绑定覆写语言、明暗模式、字号缩放、平台、
-  视口、安全区与 feature flags。
+  视口、安全区与 feature flags。应用壳将 `locale` 或 `themeMode` 绑定到
+  `FlutterCockpit.environment` 时，可调用
+  `FlutterCockpit.markEnvironmentBound(locale: true, themeMode: true)` 声明协同绑定。
 - **L3（`channel`）**：支持双绑定的平台通道拦截与合成事件派发，并内置高危通道
   安全阻断。
 - **L4（`fixtures`）**：将具名种子 fixture 分发给扩展注册的处理器。
@@ -426,7 +428,8 @@ selection control 时，状态挂在
 
 HTTP 诊断默认用 `*` 掩码凭据值，同时保留鉴权类型、Cookie 名、query key 和 JSON
 字段名等定位问题所需的结构。只有在本地确实需要查看有界原文时，才应在开发
-专用入口显式使用 `CockpitHttpNetworkObserverConfiguration(redact: false)`；
+专用入口显式使用 `CockpitHttpNetworkObserverConfiguration(redact: false)`，
+或传入 `retainCapturedBodies: true` 为世界导出与回放保留已捕获的响应体；
 不要在生产入口或生成证据的 CI 中关闭脱敏。
 
 在原生 Flutter 平台，采集器通过 `dart:io` 的 `HttpOverrides` 安装，因此

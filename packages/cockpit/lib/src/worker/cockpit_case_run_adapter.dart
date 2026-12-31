@@ -6,6 +6,9 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import '../foundation/cockpit_crash_evidence_collector.dart';
+import '../foundation/cockpit_home.dart';
+import '../foundation/cockpit_host_coordinator.dart';
 import '../foundation/cockpit_ids.dart';
 import '../foundation/cockpit_storage_key.dart';
 import '../application/cockpit_application_service_exception.dart';
@@ -478,6 +481,10 @@ final class CockpitCaseRunAdapterFactory {
     CockpitWorkerCaseResultSanitizer? resultSanitizer,
     CockpitTestWorldFileReader? worldFileReader,
     String? workspaceRoot,
+    CockpitHostCoordinator? hostCoordinator,
+    bool waitDevice = false,
+    bool isolated = false,
+    CockpitCrashEvidenceCollector? crashEvidenceCollector,
     DateTime Function()? utcNow,
   }) : _caseIndex = caseIndex,
        _sessions = sessions,
@@ -494,6 +501,10 @@ final class CockpitCaseRunAdapterFactory {
        _resultSanitizer = resultSanitizer,
        _worldFileReader = worldFileReader,
        _workspaceRoot = workspaceRoot,
+       _hostCoordinator = hostCoordinator,
+       _waitDevice = waitDevice,
+       _isolated = isolated,
+       _crashEvidenceCollector = crashEvidenceCollector,
        _utcNow = utcNow ?? (() => DateTime.now().toUtc());
 
   final String workspaceId;
@@ -515,6 +526,10 @@ final class CockpitCaseRunAdapterFactory {
   final CockpitWorkerCaseResultSanitizer? _resultSanitizer;
   final CockpitTestWorldFileReader? _worldFileReader;
   final String? _workspaceRoot;
+  final CockpitHostCoordinator? _hostCoordinator;
+  final bool _waitDevice;
+  final bool _isolated;
+  final CockpitCrashEvidenceCollector? _crashEvidenceCollector;
   final DateTime Function() _utcNow;
 
   CockpitWorkspaceOperationAdapter validationAdapter() =>
@@ -776,211 +791,75 @@ final class CockpitCaseRunAdapterFactory {
     final runSecretResolver = _secretResolverFactory == null
         ? _secretResolver
         : _secretResolverFactory(runRedactor);
+    final leaseKey = _caseDeviceLeaseKey(
+      compiled.testCase.target.platform,
+      session.deviceResourceId,
+    );
+    Future<Map<String, Object?>> runAttempt() => _executeWithLease(
+      context: context,
+      compiled: compiled,
+      plan: plan,
+      runId: runId,
+      attemptId: attemptId,
+      attemptRoot: attemptRoot,
+      session: session,
+      grants: grants,
+      runRedactor: runRedactor,
+      runSecretResolver: runSecretResolver,
+      onTerminalEventsAppended: () => terminalEventsAppended = true,
+      onCompletionIntentPersisted: () => completionIntentPersisted = true,
+    );
     try {
-      for (final kind in const <CockpitLeaseResourceKind>[
-        CockpitLeaseResourceKind.device,
-        CockpitLeaseResourceKind.session,
-        CockpitLeaseResourceKind.capture,
-        CockpitLeaseResourceKind.recording,
-      ]) {
-        final grant = grants.singleWhere(
-          (candidate) => candidate.resourceKind == kind,
-        );
-        if (grant.workspaceId != workspaceId ||
-            grant.resourceId !=
-                (kind == CockpitLeaseResourceKind.device
-                    ? session.deviceResourceId
-                    : session.resourceId) ||
-            !grant.expiresAt.isAfter(_utcNow())) {
-          throw const FormatException('Case run resource grant is invalid.');
-        }
+      if (leaseKey == null || _isolated) {
+        return await runAttempt();
       }
-      if (!await session.healthCheck()) {
-        throw const FormatException(
-          'Worker-owned automation session is unhealthy.',
-        );
-      }
-      await session.prepare?.call(context.deadline);
-      await _appendEvent(
-        runId,
-        CockpitWorkerEventDraft(
-          kind: 'run.running',
-          entityKind: CockpitRunEventEntityKind.run,
-          lifecycle: CockpitRunLifecycle.running,
-          targetId: session.targetId,
-          requestedPlane: compiled.testCase.target.plane,
-        ),
-      );
-      await _appendEvent(
-        runId,
-        CockpitWorkerEventDraft(
-          kind: 'case.running',
-          entityKind: CockpitRunEventEntityKind.testCase,
-          caseId: compiled.testCase.id,
-          attemptId: attemptId,
-          targetId: session.targetId,
-          requestedPlane: compiled.testCase.target.plane,
-        ),
-      );
-      await _appendEvent(
-        runId,
-        CockpitWorkerEventDraft(
-          kind: 'attempt.running',
-          entityKind: CockpitRunEventEntityKind.attempt,
-          caseId: compiled.testCase.id,
-          attemptId: attemptId,
-          targetId: session.targetId,
-          requestedPlane: compiled.testCase.target.plane,
-        ),
-      );
-      await _runStore.markRunning(
-        idempotencyKey: context.idempotencyKey,
-        runId: runId,
-        attemptId: attemptId,
-        now: _utcNow(),
-      );
-      final control = CockpitCaseExecutionControl(
-        forceAbort: session.forceAbort,
-      );
-      if (session.forceAbort case final forceAbort?) {
-        context.cancellation.registerForceAbort(forceAbort);
-      }
-      unawaited(
-        context.cancellation.whenCancelled.then((_) => control.cancel()),
-      );
-      final redactionScanner = CockpitCaseAttemptRedactionScanner(
-        runStateRoot: runStateRoot,
-        redactor: runRedactor,
-        deadline: context.deadline,
-        isCancelled: () => context.cancellation.isCancelled,
-        utcNow: _utcNow,
-      );
-      final runner = CockpitCaseRunner(
-        automationAdapter: session.automationAdapter,
-        captureAdapter: session.captureAdapter,
-        recordingAdapter: session.recordingAdapter,
-        performanceAdapter: session.performanceAdapter,
-        worldAdapter: session.worldAdapter,
-        systemAutomationAdapter: session.systemAutomationAdapter,
-        systemCaptureAdapter: session.systemCaptureAdapter,
-        systemRecordingAdapter: session.systemRecordingAdapter,
-        lowerer: session.lowerer,
-        secretResolver: runSecretResolver,
-        safetyPolicy: _safetyPolicy,
-        bundlePrePublicationValidator: redactionScanner.validateForPublication,
-      );
-      CockpitTestAttemptResult? successfulResult;
+      final coordinator =
+          _hostCoordinator ??
+          CockpitHostCoordinator.forHome(
+            CockpitHomePaths(CockpitHomeResolver.system().resolve()),
+          );
       try {
-        successfulResult = await runner.run(
-          compiled: compiled,
-          preparedPlan: plan,
-          context: CockpitTestRunContext(
-            projectId: projectId,
-            workspaceId: workspaceId,
-            runId: runId,
-            caseId: compiled.testCase.id,
-            attemptId: attemptId,
-            engineVersion: engineVersion,
-            authorizationMode: authorizationMode,
-          ),
-          targetId: session.targetId,
-          targetEnvironment: session.environment,
-          targetBuildMode: session.buildMode,
-          reportRoot: attemptRoot,
-          control: control,
+        return await coordinator.withLease(
+          resourceKey: leaseKey,
+          workspacePath: _workspaceRoot ?? runStateRoot,
+          sessionLabel: 'case-$runId',
+          wait: _waitDevice,
+          waitTimeout: _leaseWaitTimeout(context.deadline),
+          isolated: _isolated,
+          action: (_) => runAttempt(),
         );
-      } finally {
-        final completedResult = successfulResult;
-        if (completedResult == null) {
-          await redactionScanner.verify(attemptRoot);
-        } else {
-          await redactionScanner._verifyAfterSuccessfulRun(
-            attemptRoot,
-            completedResult,
-          );
-        }
-      }
-      final result = successfulResult;
-      var artifacts = const <CockpitArtifactResource>[];
-      Object? artifactPublicationError;
-      final artifactPublisher = _artifactPublisher;
-      if (artifactPublisher != null && result.bundlePath != null) {
-        try {
-          artifacts = await artifactPublisher.publishAttemptBundle(
-            runId: runId,
-            caseId: compiled.testCase.id,
-            attemptId: attemptId,
-            bundleRoot: result.bundlePath!,
-            deadline: context.deadline,
-            cancellation: context.cancellation,
-          );
-        } on Object catch (error) {
-          if (result.primaryError == null) rethrow;
-          artifactPublicationError = error;
-        }
-      }
-      var json = Map<String, Object?>.from(
-        runRedactor.redact(result.toJson()) as Map<String, Object?>,
-      );
-      final resultSanitizer = _resultSanitizer;
-      if (resultSanitizer == null) {
-        json.remove('bundlePath');
-      } else {
-        json = await resultSanitizer(
-          json,
-          runId: runId,
-          committedBundleRoot: result.bundlePath,
-        );
-      }
-      final output = <String, Object?>{
-        'runId': runId,
-        'attemptId': attemptId,
-        'result': json,
-      };
-      final terminalDrafts = _resultEventDrafts(
-        result,
-        artifacts: artifacts,
-        artifactPublicationError: artifactPublicationError,
-        redactor: runRedactor,
-      );
-      final eventStore = _eventStore;
-      if (eventStore == null) {
-        for (final draft in terminalDrafts) {
-          await _appendEvent(runId, draft);
-        }
-        terminalEventsAppended = true;
-        await _runStore.markCompleted(
-          idempotencyKey: context.idempotencyKey,
-          runId: runId,
-          attemptId: attemptId,
-          output: output,
-          now: _utcNow(),
-        );
-      } else {
-        final intent = await eventStore.appendCompletionBatch(
-          runId: runId,
-          drafts: terminalDrafts,
-          persistIntent: (events) async {
-            completionIntentPersisted = true;
-            final durableIntent = await _runStore.prepareCompletionIntent(
-              idempotencyKey: context.idempotencyKey,
-              runId: runId,
-              attemptId: attemptId,
-              intentId: _newId('cp'),
-              output: output,
-              events: events,
-              now: _utcNow(),
-            );
-            return durableIntent;
+      } on CockpitHostResourceBusyException catch (error) {
+        throw CockpitApplicationServiceException(
+          code: 'deviceBusy',
+          message: error.toString(),
+          details: <String, Object?>{
+            'resourceKey': error.resourceKey,
+            'ownerWorkspacePath': error.ownerWorkspacePath,
+            'ownerPid': error.ownerPid,
+            'sessionLabel': error.sessionLabel,
+            'expiresAtUtc': error.expiresAtUtc.toUtc().toIso8601String(),
+            if (error.leaseId != null) 'leaseId': error.leaseId,
+            if (error.waited != null) 'waitedMs': error.waited!.inMilliseconds,
           },
         );
-        terminalEventsAppended = true;
-        await _runStore.commitCompletionIntent(intent: intent, now: _utcNow());
-        await eventStore.publishRun(runId);
       }
-      return output;
     } on Object catch (error, stackTrace) {
       try {
+        final crashSummaries = await _collectCrashEvidenceForError(
+          error: error,
+          platform: compiled.testCase.target.platform,
+          deviceId: session.deviceResourceId,
+          processName: session.targetId,
+          startedAt: _utcNow(),
+          redactor: runRedactor,
+        );
+        if (crashSummaries.isNotEmpty) {
+          await _writeRedactedCrashEvidence(
+            attemptRoot: attemptRoot,
+            crashSummaries: crashSummaries,
+            redactor: runRedactor,
+          );
+        }
         if (!terminalEventsAppended && !completionIntentPersisted) {
           await _appendInterrupted(
             runId: runId,
@@ -989,6 +868,7 @@ final class CockpitCaseRunAdapterFactory {
             error: error,
             cancelled: context.cancellation.isCancelled,
             redactor: runRedactor,
+            crashSummaries: crashSummaries,
           );
         }
         if (!terminalEventsAppended && !completionIntentPersisted) {
@@ -1006,6 +886,369 @@ final class CockpitCaseRunAdapterFactory {
     }
   }
 
+  Future<Map<String, Object?>> _executeWithLease({
+    required CockpitWorkspaceOperationContext context,
+    required CockpitCompiledTestCase compiled,
+    required CockpitTestExecutionPlan plan,
+    required String runId,
+    required String attemptId,
+    required String attemptRoot,
+    required CockpitWorkerHealthySession session,
+    required List<CockpitWorkerResourceGrant> grants,
+    required CockpitWorkerLogRedactor runRedactor,
+    required CockpitTestSecretResolver runSecretResolver,
+    required void Function() onTerminalEventsAppended,
+    required void Function() onCompletionIntentPersisted,
+  }) async {
+    for (final kind in const <CockpitLeaseResourceKind>[
+      CockpitLeaseResourceKind.device,
+      CockpitLeaseResourceKind.session,
+      CockpitLeaseResourceKind.capture,
+      CockpitLeaseResourceKind.recording,
+    ]) {
+      final grant = grants.singleWhere(
+        (candidate) => candidate.resourceKind == kind,
+      );
+      if (grant.workspaceId != workspaceId ||
+          grant.resourceId !=
+              (kind == CockpitLeaseResourceKind.device
+                  ? session.deviceResourceId
+                  : session.resourceId) ||
+          !grant.expiresAt.isAfter(_utcNow())) {
+        throw const FormatException('Case run resource grant is invalid.');
+      }
+    }
+    if (!await session.healthCheck()) {
+      throw const FormatException(
+        'Worker-owned automation session is unhealthy.',
+      );
+    }
+    await session.prepare?.call(context.deadline);
+    await _appendEvent(
+      runId,
+      CockpitWorkerEventDraft(
+        kind: 'run.running',
+        entityKind: CockpitRunEventEntityKind.run,
+        lifecycle: CockpitRunLifecycle.running,
+        targetId: session.targetId,
+        requestedPlane: compiled.testCase.target.plane,
+      ),
+    );
+    await _appendEvent(
+      runId,
+      CockpitWorkerEventDraft(
+        kind: 'case.running',
+        entityKind: CockpitRunEventEntityKind.testCase,
+        caseId: compiled.testCase.id,
+        attemptId: attemptId,
+        targetId: session.targetId,
+        requestedPlane: compiled.testCase.target.plane,
+      ),
+    );
+    await _appendEvent(
+      runId,
+      CockpitWorkerEventDraft(
+        kind: 'attempt.running',
+        entityKind: CockpitRunEventEntityKind.attempt,
+        caseId: compiled.testCase.id,
+        attemptId: attemptId,
+        targetId: session.targetId,
+        requestedPlane: compiled.testCase.target.plane,
+      ),
+    );
+    await _runStore.markRunning(
+      idempotencyKey: context.idempotencyKey,
+      runId: runId,
+      attemptId: attemptId,
+      now: _utcNow(),
+    );
+    final control = CockpitCaseExecutionControl(forceAbort: session.forceAbort);
+    if (session.forceAbort case final forceAbort?) {
+      context.cancellation.registerForceAbort(forceAbort);
+    }
+    unawaited(context.cancellation.whenCancelled.then((_) => control.cancel()));
+    final redactionScanner = CockpitCaseAttemptRedactionScanner(
+      runStateRoot: runStateRoot,
+      redactor: runRedactor,
+      deadline: context.deadline,
+      isCancelled: () => context.cancellation.isCancelled,
+      utcNow: _utcNow,
+    );
+    final runner = CockpitCaseRunner(
+      automationAdapter: session.automationAdapter,
+      captureAdapter: session.captureAdapter,
+      recordingAdapter: session.recordingAdapter,
+      performanceAdapter: session.performanceAdapter,
+      worldAdapter: session.worldAdapter,
+      systemAutomationAdapter: session.systemAutomationAdapter,
+      systemCaptureAdapter: session.systemCaptureAdapter,
+      systemRecordingAdapter: session.systemRecordingAdapter,
+      lowerer: session.lowerer,
+      secretResolver: runSecretResolver,
+      safetyPolicy: _safetyPolicy,
+      bundlePrePublicationValidator: redactionScanner.validateForPublication,
+    );
+    CockpitTestAttemptResult? successfulResult;
+    try {
+      successfulResult = await runner.run(
+        compiled: compiled,
+        preparedPlan: plan,
+        context: CockpitTestRunContext(
+          projectId: projectId,
+          workspaceId: workspaceId,
+          runId: runId,
+          caseId: compiled.testCase.id,
+          attemptId: attemptId,
+          engineVersion: engineVersion,
+          authorizationMode: authorizationMode,
+        ),
+        targetId: session.targetId,
+        targetEnvironment: session.environment,
+        targetBuildMode: session.buildMode,
+        reportRoot: attemptRoot,
+        control: control,
+      );
+    } finally {
+      final completedResult = successfulResult;
+      if (completedResult == null) {
+        await redactionScanner.verify(attemptRoot);
+      } else {
+        await redactionScanner._verifyAfterSuccessfulRun(
+          attemptRoot,
+          completedResult,
+        );
+      }
+    }
+    final result = successfulResult;
+    final crashSummaries = await _collectCrashEvidenceForResult(
+      result: result,
+      platform: compiled.testCase.target.platform,
+      deviceId: session.deviceResourceId,
+      processName: session.targetId,
+      redactor: runRedactor,
+    );
+    if (crashSummaries.isNotEmpty) {
+      await _writeRedactedCrashEvidence(
+        attemptRoot: attemptRoot,
+        crashSummaries: crashSummaries,
+        redactor: runRedactor,
+      );
+    }
+    var artifacts = const <CockpitArtifactResource>[];
+    Object? artifactPublicationError;
+    final artifactPublisher = _artifactPublisher;
+    if (artifactPublisher != null && result.bundlePath != null) {
+      try {
+        artifacts = await artifactPublisher.publishAttemptBundle(
+          runId: runId,
+          caseId: compiled.testCase.id,
+          attemptId: attemptId,
+          bundleRoot: result.bundlePath!,
+          deadline: context.deadline,
+          cancellation: context.cancellation,
+        );
+      } on Object catch (error) {
+        if (result.primaryError == null) rethrow;
+        artifactPublicationError = error;
+      }
+    }
+    var json = Map<String, Object?>.from(
+      runRedactor.redact(result.toJson()) as Map<String, Object?>,
+    );
+    if (crashSummaries.isNotEmpty) {
+      json['crashSummaries'] = runRedactor.redact(
+        crashSummaries.map((item) => item.toJson()).toList(growable: false),
+      );
+    }
+    final resultSanitizer = _resultSanitizer;
+    if (resultSanitizer == null) {
+      json.remove('bundlePath');
+    } else {
+      json = await resultSanitizer(
+        json,
+        runId: runId,
+        committedBundleRoot: result.bundlePath,
+      );
+    }
+    final output = <String, Object?>{
+      'runId': runId,
+      'attemptId': attemptId,
+      'result': json,
+    };
+    final terminalDrafts = _resultEventDrafts(
+      result,
+      artifacts: artifacts,
+      artifactPublicationError: artifactPublicationError,
+      redactor: runRedactor,
+      crashSummaries: crashSummaries,
+    );
+    final eventStore = _eventStore;
+    if (eventStore == null) {
+      for (final draft in terminalDrafts) {
+        await _appendEvent(runId, draft);
+      }
+      onTerminalEventsAppended();
+      await _runStore.markCompleted(
+        idempotencyKey: context.idempotencyKey,
+        runId: runId,
+        attemptId: attemptId,
+        output: output,
+        now: _utcNow(),
+      );
+    } else {
+      final intent = await eventStore.appendCompletionBatch(
+        runId: runId,
+        drafts: terminalDrafts,
+        persistIntent: (events) async {
+          onCompletionIntentPersisted();
+          final durableIntent = await _runStore.prepareCompletionIntent(
+            idempotencyKey: context.idempotencyKey,
+            runId: runId,
+            attemptId: attemptId,
+            intentId: _newId('cp'),
+            output: output,
+            events: events,
+            now: _utcNow(),
+          );
+          return durableIntent;
+        },
+      );
+      onTerminalEventsAppended();
+      await _runStore.commitCompletionIntent(intent: intent, now: _utcNow());
+      await eventStore.publishRun(runId);
+    }
+    return output;
+  }
+
+  Future<List<CockpitCrashEvidenceSummary>> _collectCrashEvidenceForResult({
+    required CockpitTestAttemptResult result,
+    required String platform,
+    required String deviceId,
+    required String processName,
+    required CockpitWorkerLogRedactor redactor,
+  }) async {
+    final errors = <CockpitTestError>[
+      ?result.primaryError,
+      ...result.cleanupErrors,
+    ];
+    if (errors.isEmpty) return const <CockpitCrashEvidenceSummary>[];
+    final collector =
+        _crashEvidenceCollector ?? const CockpitCrashEvidenceCollector();
+    final summaries = <CockpitCrashEvidenceSummary>[];
+    var sawAbnormalExit = false;
+    for (final error in errors) {
+      final exitCode = _extractExitCode(error.details);
+      if (exitCode != null && exitCode != 0) {
+        sawAbnormalExit = true;
+        final rawStderr = error.details['stderr'];
+        final rawProcess = error.details['processName'];
+        final summary = collector.collectProcessCrash(
+          exitCode: exitCode,
+          processName: rawProcess is String && rawProcess.trim().isNotEmpty
+              ? rawProcess.trim()
+              : processName,
+          stderrOutput: rawStderr is String
+              ? redactor.redactText(rawStderr)
+              : redactor.redactText(error.message),
+          timestamp: result.finishedAt,
+        );
+        if (summary != null) summaries.add(summary);
+      } else if (error.code == CockpitTestErrorCode.hardShutdown) {
+        sawAbnormalExit = true;
+      }
+    }
+    if (sawAbnormalExit &&
+        (_crashEvidenceCollector != null ||
+            platform == 'macos' ||
+            platform == 'ios')) {
+      try {
+        summaries.addAll(
+          await collector.collectPlatformCrashSummaries(
+            platform: platform,
+            deviceId: deviceId,
+            since: result.startedAt,
+          ),
+        );
+      } on Object {
+        // Crash summaries are best-effort triage evidence.
+      }
+    }
+    return summaries;
+  }
+
+  Future<List<CockpitCrashEvidenceSummary>> _collectCrashEvidenceForError({
+    required Object error,
+    required String platform,
+    required String deviceId,
+    required String processName,
+    required DateTime startedAt,
+    required CockpitWorkerLogRedactor redactor,
+  }) async {
+    if (error is! CockpitApplicationServiceException) {
+      return const <CockpitCrashEvidenceSummary>[];
+    }
+    final exitCode = _extractExitCode(error.details);
+    if (exitCode == null || exitCode == 0) {
+      return const <CockpitCrashEvidenceSummary>[];
+    }
+    final collector =
+        _crashEvidenceCollector ?? const CockpitCrashEvidenceCollector();
+    final rawStderr = error.details['stderr'];
+    final rawProcess = error.details['processName'];
+    final summaries = <CockpitCrashEvidenceSummary>[];
+    final processSummary = collector.collectProcessCrash(
+      exitCode: exitCode,
+      processName: rawProcess is String && rawProcess.trim().isNotEmpty
+          ? rawProcess.trim()
+          : processName,
+      stderrOutput: rawStderr is String
+          ? redactor.redactText(rawStderr)
+          : redactor.redactText(error.message),
+      timestamp: startedAt,
+    );
+    if (processSummary != null) summaries.add(processSummary);
+    if (_crashEvidenceCollector != null ||
+        platform == 'macos' ||
+        platform == 'ios') {
+      try {
+        summaries.addAll(
+          await collector.collectPlatformCrashSummaries(
+            platform: platform,
+            deviceId: deviceId,
+            since: startedAt,
+          ),
+        );
+      } on Object {
+        // Crash summaries are best-effort triage evidence.
+      }
+    }
+    return summaries;
+  }
+
+  Future<void> _writeRedactedCrashEvidence({
+    required String attemptRoot,
+    required List<CockpitCrashEvidenceSummary> crashSummaries,
+    required CockpitWorkerLogRedactor redactor,
+  }) async {
+    final directory = Directory(attemptRoot);
+    await directory.create(recursive: true);
+    final payload = redactor.redact(<String, Object?>{
+      'schemaVersion': 'cockpit.crash-evidence/v1',
+      'crashSummaries': crashSummaries
+          .map((item) => item.toJson())
+          .toList(growable: false),
+    });
+    final target = File(p.join(attemptRoot, 'crash-evidence.json'));
+    final temporary = File('$attemptRoot/.crash.${_newId('wr')}.tmp');
+    try {
+      await temporary.writeAsString(jsonEncode(payload), flush: true);
+      await temporary.rename(target.path);
+    } on Object {
+      if (await temporary.exists()) await temporary.delete();
+      rethrow;
+    }
+  }
+
   Future<void> _appendEvent(String runId, CockpitWorkerEventDraft draft) async {
     final events = _eventStore;
     if (events == null) return;
@@ -1019,6 +1262,8 @@ final class CockpitCaseRunAdapterFactory {
     required Object error,
     required bool cancelled,
     required CockpitWorkerLogRedactor redactor,
+    List<CockpitCrashEvidenceSummary> crashSummaries =
+        const <CockpitCrashEvidenceSummary>[],
   }) async {
     final outcome = cancelled
         ? CockpitRunOutcome.cancelled
@@ -1035,6 +1280,16 @@ final class CockpitCaseRunAdapterFactory {
         message: redactor.redactText('$error'),
         retryable: !cancelled,
         responsibleLayer: CockpitResponsibleLayer.worker,
+        redactedDetails: crashSummaries.isEmpty
+            ? const <String, Object?>{}
+            : Map<String, Object?>.from(
+                redactor.redact(<String, Object?>{
+                      'crashSummaries': crashSummaries
+                          .map((item) => item.toJson())
+                          .toList(growable: false),
+                    })
+                    as Map<String, Object?>,
+              ),
       ),
     );
     await _appendEvent(
@@ -1078,6 +1333,8 @@ final class CockpitCaseRunAdapterFactory {
     required List<CockpitArtifactResource> artifacts,
     required Object? artifactPublicationError,
     required CockpitWorkerLogRedactor redactor,
+    List<CockpitCrashEvidenceSummary> crashSummaries =
+        const <CockpitCrashEvidenceSummary>[],
   }) {
     final caseId = result.context.caseId;
     final attemptId = result.context.attemptId;
@@ -1119,10 +1376,30 @@ final class CockpitCaseRunAdapterFactory {
     }
     final outcome = _runOutcome(result.outcome);
     final stability = _runStability(result.stability);
-    final failure = result.primaryError == null
+    final primaryApiError = result.primaryError == null
+        ? null
+        : _apiError(result.primaryError!, redactor);
+    final failure = primaryApiError == null
         ? null
         : CockpitFailure(
-            primary: _apiError(result.primaryError!, redactor),
+            primary: crashSummaries.isEmpty
+                ? primaryApiError
+                : CockpitApiError(
+                    code: primaryApiError.code,
+                    category: primaryApiError.category,
+                    message: primaryApiError.message,
+                    retryable: primaryApiError.retryable,
+                    responsibleLayer: primaryApiError.responsibleLayer,
+                    redactedDetails: Map<String, Object?>.from(
+                      redactor.redact(<String, Object?>{
+                            ...primaryApiError.redactedDetails,
+                            'crashSummaries': crashSummaries
+                                .map((item) => item.toJson())
+                                .toList(growable: false),
+                          })
+                          as Map<String, Object?>,
+                    ),
+                  ),
             warnings: <CockpitApiWarning>[
               for (final warning in result.cleanupErrors)
                 CockpitApiWarning(
@@ -1276,6 +1553,11 @@ final class CockpitCaseRunAdapterFactory {
   String _newId(String prefix) =>
       _tokenGenerator.nextResourceId(prefix.substring(0, 1));
 
+  Duration _leaseWaitTimeout(DateTime deadline) {
+    final remaining = deadline.difference(_utcNow());
+    return remaining > Duration.zero ? remaining : Duration.zero;
+  }
+
   Duration _resourceTtl(DateTime deadline) {
     final remaining = deadline.difference(_utcNow());
     if (remaining < const Duration(seconds: 1)) {
@@ -1285,6 +1567,26 @@ final class CockpitCaseRunAdapterFactory {
         ? const Duration(minutes: 5)
         : remaining;
   }
+}
+
+String? _caseDeviceLeaseKey(String platform, String deviceResourceId) {
+  final normalizedPlatform = platform.trim().toLowerCase();
+  var normalizedDevice = deviceResourceId.trim();
+  if (normalizedDevice.startsWith('device:')) {
+    normalizedDevice = normalizedDevice.substring('device:'.length).trim();
+  }
+  if (normalizedDevice.isEmpty ||
+      normalizedPlatform == 'web' ||
+      normalizedPlatform == 'virtual' ||
+      normalizedDevice.startsWith('remote:')) {
+    return null;
+  }
+  return 'device:$normalizedPlatform:$normalizedDevice';
+}
+
+int? _extractExitCode(Map<String, Object?> details) {
+  final raw = details['exitCode'] ?? details['processExitCode'];
+  return raw is int ? raw : null;
 }
 
 String _sourceHash(String source) {

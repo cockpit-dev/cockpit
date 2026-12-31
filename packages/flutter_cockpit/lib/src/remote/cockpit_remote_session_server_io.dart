@@ -218,17 +218,34 @@ final class CockpitRemoteSessionServer {
           );
           return;
         }
+        var timedOut = false;
+        final assetStream = _withIdleTimeout(
+          request,
+          _bodyReadTimeout,
+          onTimeout: () => timedOut = true,
+        );
         final response = await _endpointHandler.handle(
           CockpitRemoteSessionEndpointRequest(
             method: request.method,
             uri: request.uri,
-            binaryStream: request,
+            binaryStream: assetStream,
             contentType: contentTypeHeader.value,
             contentLength: request.contentLength >= 0
                 ? request.contentLength
                 : null,
           ),
         );
+        if (timedOut) {
+          await _writeCloseErrorResponse(
+            request.response,
+            HttpStatus.requestTimeout,
+            const <String, Object?>{
+              'error': 'requestTimeout',
+              'message': 'Timed out while reading world asset body.',
+            },
+          );
+          return;
+        }
         if (response.statusCode == HttpStatus.requestEntityTooLarge) {
           await _writeCloseErrorResponse(
             request.response,
@@ -669,6 +686,71 @@ final class _CockpitRequestTooLarge implements Exception {
 
 final class _CockpitRequestTimeout implements Exception {
   const _CockpitRequestTimeout();
+}
+
+Stream<List<int>> _withIdleTimeout(
+  Stream<List<int>> source,
+  Duration timeout, {
+  required void Function() onTimeout,
+}) {
+  late final StreamController<List<int>> controller;
+  StreamSubscription<List<int>>? subscription;
+  Timer? timer;
+
+  void resetTimer() {
+    timer?.cancel();
+    timer = Timer(timeout, () {
+      timer = null;
+      if (controller.isClosed) {
+        return;
+      }
+      onTimeout();
+      final sub = subscription;
+      subscription = null;
+      if (sub != null) {
+        sub.pause();
+      }
+      controller.addError(const _CockpitRequestTimeout());
+      unawaited(controller.close());
+    });
+  }
+
+  controller = StreamController<List<int>>(
+    onListen: () {
+      resetTimer();
+      subscription = source.listen(
+        (chunk) {
+          resetTimer();
+          if (!controller.isClosed) {
+            controller.add(chunk);
+          }
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          timer?.cancel();
+          timer = null;
+          if (!controller.isClosed) {
+            controller.addError(error, stackTrace);
+          }
+        },
+        onDone: () {
+          timer?.cancel();
+          timer = null;
+          if (!controller.isClosed) {
+            unawaited(controller.close());
+          }
+        },
+        cancelOnError: true,
+      );
+    },
+    onCancel: () {
+      timer?.cancel();
+      timer = null;
+      final sub = subscription;
+      subscription = null;
+      return sub?.cancel();
+    },
+  );
+  return controller.stream;
 }
 
 bool _constantTimeEquals(String actual, String expected) {

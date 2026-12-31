@@ -56,6 +56,17 @@ abstract final class FlutterCockpit {
   static foundation.ValueListenable<CockpitEnvironmentOverride>
   get environment => binding.environmentWorldTransport.listenable;
 
+  /// Marks collaborative L2 environment fields as bound by the app shell.
+  static void markEnvironmentBound({bool? locale, bool? themeMode}) {
+    final transport = binding.environmentWorldTransport;
+    if (locale == true) {
+      transport.markLocaleBound();
+    }
+    if (themeMode == true) {
+      transport.markThemeModeBound();
+    }
+  }
+
   /// The deterministic world controller owned by the active runtime binding.
   static CockpitWorldController get worldController => binding.worldController;
 

@@ -972,7 +972,7 @@
       "one": "{{n}} assertion",
       "other": "{{n}} assertions"
     },
-    "verify_command": "Replay: cockpit verify {{file}}",
+    "verify_command": "Replay: cockpit verify --case {{file}}",
     "phase": {
       "idle": "Idle",
       "recording": "Recording",
@@ -1011,6 +1011,7 @@
     "restart_with_policy": "Restart with policy",
     "policy_restricted_hint": "Restricted mode blocks privileged operations such as target.launch, command.run, and world.apply.",
     "policy_yolo_hint": "YOLO mode enables full local device, command, and world control for interactive debugging and E2E runs.",
+    "pending_policy_notice": "Running daemon is still {{live}}; restart to apply {{pending}}.",
     "workspace_title": "Workspace & history",
     "workspace_description": "Review active workspace binding and recently opened test documents.",
     "active_workspace_label": "Active workspace",

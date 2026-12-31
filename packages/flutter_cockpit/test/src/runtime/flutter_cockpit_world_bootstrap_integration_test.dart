@@ -300,6 +300,62 @@ void main() {
       expect(events, containsAll(<String>['fixture:teardown', 'ext:clear']));
     },
   );
+
+  testWidgets(
+    'default CockpitHttpNetworkObserverConfiguration retains captured bodies for /network/captured-body',
+    (tester) async {
+      final server = await tester.runAsync(() async {
+        final s = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        s.listen((request) async {
+          request.response
+            ..headers.contentType = ContentType.json
+            ..write('{"hello":"captured"}');
+          await request.response.close();
+        });
+        return s;
+      });
+      addTearDown(() => server!.close(force: true));
+
+      final config = FlutterCockpitConfig(
+        remoteSession: const CockpitRemoteSessionConfiguration(
+          enabled: true,
+          autoStart: false,
+          port: 0,
+        ),
+        httpNetworkObserver: const CockpitHttpNetworkObserverConfiguration(),
+      );
+      final rootKey = GlobalKey<FlutterCockpitRootState>();
+      await tester.pumpWidget(
+        FlutterCockpitApp(
+          config: config,
+          rootKey: rootKey,
+          child: const MaterialApp(home: Scaffold(body: Text('Net'))),
+        ),
+      );
+      await tester.pump();
+
+      await tester.runAsync(() async {
+        final observer = FlutterCockpit.binding.httpNetworkObserver!;
+        expect(observer.retainCapturedBodies, isTrue);
+        expect(observer.maxCapturedBodyBytes, 1 << 20);
+        expect(observer.maxCapturedBodyEntries, 64);
+
+        final client = observer.createHttpClient(null);
+        final res = await (await client.getUrl(
+          Uri.parse('http://127.0.0.1:${server!.port}/probe'),
+        )).close();
+        await utf8.decoder.bind(res).join();
+        client.close(force: true);
+
+        final baseUri = await rootKey.currentState!.waitForRemoteSession();
+        expect(baseUri, isNotNull);
+        final body = await _getJson(
+          baseUri!.resolve('/network/captured-body?requestId=1'),
+        );
+        expect(body['responseBody'], '{"hello":"captured"}');
+      });
+    },
+  );
 }
 
 final class _DemoExtension extends CockpitAppExtension {

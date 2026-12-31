@@ -227,12 +227,12 @@ typedef CockpitEnvironmentFallbackAction =
 /// locale/theme binding diagnostics.
 final class CockpitEnvironmentWorldTransport implements CockpitWorldTransport {
   CockpitEnvironmentWorldTransport({
-    Future<void> Function(CockpitWorldViewport? viewport)? onViewportChange,
+    Future<bool> Function(CockpitWorldViewport? viewport)? onViewportChange,
     CockpitEnvironmentFallbackAction? onFallbackAction,
   }) : _onViewportChange = onViewportChange,
        _onFallbackAction = onFallbackAction;
 
-  final Future<void> Function(CockpitWorldViewport? viewport)?
+  final Future<bool> Function(CockpitWorldViewport? viewport)?
   _onViewportChange;
   final CockpitEnvironmentFallbackAction? _onFallbackAction;
 
@@ -241,6 +241,7 @@ final class CockpitEnvironmentWorldTransport implements CockpitWorldTransport {
         CockpitEnvironmentOverride.empty,
       );
   final ValueNotifier<bool> _captureFreezeActive = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _nativeViewportApplied = ValueNotifier<bool>(false);
 
   int _captureFreezeDepth = 0;
   bool _hasSavedTargetPlatform = false;
@@ -264,6 +265,15 @@ final class CockpitEnvironmentWorldTransport implements CockpitWorldTransport {
   /// True only while a screenshot capture window is active and the active
   /// environment sets `freezeAnimationsOnCapture: true`.
   ValueListenable<bool> get captureFreezeListenable => _captureFreezeActive;
+
+  /// Whether the active viewport override was applied by the native window
+  /// resizer. When `false`, [CockpitEnvironmentScope] clips and sizes the
+  /// logical viewport instead.
+  ValueListenable<bool> get nativeViewportAppliedListenable =>
+      _nativeViewportApplied;
+
+  /// Current value of [nativeViewportAppliedListenable].
+  bool get nativeViewportApplied => _nativeViewportApplied.value;
 
   /// Marks `environment.locale` as bound by the application shell.
   void markLocaleBound() {
@@ -325,8 +335,15 @@ final class CockpitEnvironmentWorldTransport implements CockpitWorldTransport {
     final previous = _current.value;
 
     final onViewportChange = _onViewportChange;
-    if (onViewportChange != null && next.viewport != previous.viewport) {
-      await onViewportChange(next.viewport);
+    if (next.viewport == null) {
+      if (onViewportChange != null && previous.viewport != null) {
+        await onViewportChange(null);
+      }
+      _nativeViewportApplied.value = false;
+    } else if (onViewportChange != null && next.viewport != previous.viewport) {
+      _nativeViewportApplied.value = await onViewportChange(next.viewport);
+    } else if (onViewportChange == null) {
+      _nativeViewportApplied.value = false;
     }
 
     var themeModeFallbackApplied = false;
@@ -368,6 +385,7 @@ final class CockpitEnvironmentWorldTransport implements CockpitWorldTransport {
     _themeModeFallbackApplied = false;
     _captureFreezeDepth = 0;
     _captureFreezeActive.value = false;
+    _nativeViewportApplied.value = false;
     _current.value = CockpitEnvironmentOverride.empty;
   }
 
@@ -431,10 +449,30 @@ class CockpitEnvironmentScope extends StatelessWidget {
               ? override.applyToMediaQuery(base)
               : base,
           child: ValueListenableBuilder<bool>(
-            valueListenable: transport.captureFreezeListenable,
+            valueListenable: transport.nativeViewportAppliedListenable,
             child: subtree,
-            builder: (context, freezeActive, inner) =>
-                TickerMode(enabled: !freezeActive, child: inner!),
+            builder: (context, nativeApplied, viewportChild) {
+              final framed = ValueListenableBuilder<bool>(
+                valueListenable: transport.captureFreezeListenable,
+                child: viewportChild,
+                builder: (context, freezeActive, inner) =>
+                    TickerMode(enabled: !freezeActive, child: inner!),
+              );
+              final viewport = override.viewport;
+              if (viewport == null || nativeApplied) {
+                return framed;
+              }
+              return Align(
+                alignment: Alignment.topLeft,
+                child: ClipRect(
+                  child: SizedBox(
+                    width: viewport.width,
+                    height: viewport.height,
+                    child: framed,
+                  ),
+                ),
+              );
+            },
           ),
         );
       },

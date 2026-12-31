@@ -136,7 +136,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: cockpit-console-release-e2e-${{ matrix.platform }}
+          name: console-release-e2e-${{ matrix.platform }}
           retention-days: 14
           if-no-files-found: warn
           path: ${{ runner.temp }}/console-release-e2e-reports

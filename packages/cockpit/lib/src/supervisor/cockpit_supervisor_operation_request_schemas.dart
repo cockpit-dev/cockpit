@@ -440,9 +440,9 @@ _applicationRequestSchemas = <String, Map<String, Object?>>{
     ],
   ),
   for (final kind in <String>['app.launch', 'target.launch'])
-    kind: _launchRequest(allowMode: true),
+    kind: _launchRequest(allowMode: true, allowWorld: kind == 'target.launch'),
   'session.remote.launch': _launchRequest(),
-  'session.development.launch': _launchRequest(),
+  'session.development.launch': _launchRequest(allowWorld: true),
   'app.stop': _object(
     properties: const <String, Object?>{'appId': _id},
     required: const <String>['appId'],
@@ -713,7 +713,11 @@ _applicationRequestSchemas = <String, Map<String, Object?>>{
     required: const <String>['recordingId'],
   ),
   'recorder.start': _sessionRequest(
-    properties: <String, Object?>{'name': _boundedString(256)},
+    properties: <String, Object?>{
+      'name': _boundedString(256),
+      'captureWorld': _boolean,
+      'worldCaptureConfig': _jsonObject,
+    },
   ),
   for (final kind in const <String>[
     'recorder.pause',
@@ -730,10 +734,14 @@ _applicationRequestSchemas = <String, Map<String, Object?>>{
   ),
 };
 
-Map<String, Object?> _launchRequest({bool allowMode = false}) => _object(
+Map<String, Object?> _launchRequest({
+  bool allowMode = false,
+  bool allowWorld = false,
+}) => _object(
   properties: <String, Object?>{
     'targetId': _id,
     if (allowMode) 'mode': _enum(<String>['development', 'automation']),
+    if (allowWorld) 'world': _jsonObject,
     'launchTimeoutMs': _positiveTimeout,
     'launchConfiguration': _launchConfiguration,
     'authenticationEnabled': <String, Object?>{..._boolean, 'default': false},

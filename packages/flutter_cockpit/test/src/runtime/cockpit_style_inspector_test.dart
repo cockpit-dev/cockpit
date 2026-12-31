@@ -278,6 +278,59 @@ void main() {
     expect(_flatten(clampedHigh.nodes).length, lessThanOrEqualTo(500));
     expect(clampedHigh.truncated, isTrue);
   });
+
+  testWidgets(
+    'keeps overflowing children of non-clipping Stack when parent is outside clipRect',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Align(
+            alignment: Alignment.topLeft,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: <Widget>[
+                Positioned(
+                  left: -120,
+                  top: 20,
+                  width: 40,
+                  height: 40,
+                  child: Stack(
+                    key: const ValueKey<String>('offscreen-stack'),
+                    clipBehavior: Clip.none,
+                    children: <Widget>[
+                      Positioned(
+                        left: 160,
+                        top: 0,
+                        width: 30,
+                        height: 30,
+                        child: Container(
+                          key: const ValueKey<String>('overflow-child'),
+                          color: const Color(0xFF00AAFF),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      final root = tester.element(find.byType(Align));
+      final snapshot = CockpitStyleInspector.collect(
+        root,
+        viewportSize: const Size(200, 200),
+      );
+      final nodes = _flatten(snapshot.nodes);
+      final keys = nodes.map((n) => n.key).whereType<String>().toSet();
+      expect(keys, isNot(contains('offscreen-stack')));
+      expect(keys, contains('overflow-child'));
+      final child = nodes.firstWhere((n) => n.key == 'overflow-child');
+      expect(child.rect.x, 40);
+      expect(child.rect.y, 20);
+    },
+  );
 }
 
 List<CockpitStyleNode> _flatten(List<CockpitStyleNode> nodes) {

@@ -67,37 +67,71 @@ FlutterCockpitConfig buildCockpitDemoConfig({
   );
 }
 
-/// Initializes the cold-start bootstrap gate, L2 environment transport, and L3
-/// platform channel mocking before `runApp`.
-Future<FlutterCockpitBinding> ensureCockpitDemoInitialized() {
-  return FlutterCockpit.ensureInitialized(buildCockpitDemoConfig());
+/// Resolves the optional live WebSocket feed URI from `--dart-define`.
+Uri? resolveCockpitDemoLiveFeedUri() {
+  return _liveFeedUriValue.trim().isEmpty
+      ? null
+      : Uri.tryParse(_liveFeedUriValue.trim());
 }
+
+/// Initializes the cold-start bootstrap gate, L2 environment transport, and
+/// pre-registered [extensions] (including `demoDb`) before `runApp`.
+Future<FlutterCockpitBinding> ensureCockpitDemoInitialized({
+  CockpitDemoDatabase? database,
+  GlobalKey<NavigatorState>? navigatorKey,
+  CockpitDemoExtension? extension,
+}) {
+  final resolvedExtension =
+      extension ??
+      CockpitDemoExtension(
+        database: database,
+        navigatorKey: navigatorKey,
+        nowProvider: _currentDemoNow,
+        liveFeedUri: resolveCockpitDemoLiveFeedUri(),
+      );
+  return FlutterCockpit.ensureInitialized(
+    buildCockpitDemoConfig(
+      extensions: <CockpitAppExtension>[resolvedExtension],
+    ),
+  );
+}
+
+DateTime _currentDemoNow() => FlutterCockpit.isInitialized
+    ? FlutterCockpit.binding.environmentWorldTransport.now()
+    : DateTime.now();
 
 Widget buildCockpitDemoDevelopmentApp({
   CockpitDemoDatabase? database,
   GlobalKey<NavigatorState>? navigatorKey,
+  CockpitDemoExtension? extension,
+  Uri? liveFeedUri,
 }) {
   final resolvedNavigatorKey = navigatorKey ?? GlobalKey<NavigatorState>();
   final resolvedDatabase = database ?? CockpitDemoDatabase.local();
-  final liveFeedUri = _liveFeedUriValue.trim().isEmpty
-      ? null
-      : Uri.tryParse(_liveFeedUriValue.trim());
+  final resolvedLiveFeedUri = liveFeedUri ?? resolveCockpitDemoLiveFeedUri();
 
   TodoAppService? service;
-  final envTransport = FlutterCockpit.binding.environmentWorldTransport
-    ..markLocaleBound()
-    ..markThemeModeBound();
+  FlutterCockpit.markEnvironmentBound(locale: true, themeMode: true);
 
-  final extension = CockpitDemoExtension(
-    serviceResolver: () => service,
+  final resolvedExtension =
+      extension ??
+      CockpitDemoExtension(
+        database: resolvedDatabase,
+        navigatorKey: resolvedNavigatorKey,
+        nowProvider: _currentDemoNow,
+        liveFeedUri: resolvedLiveFeedUri,
+      );
+  resolvedExtension.bindRuntime(
     database: resolvedDatabase,
     navigatorKey: resolvedNavigatorKey,
-    nowProvider: envTransport.now,
-    liveFeedUri: liveFeedUri,
   );
-  FlutterCockpit.registerExtension(extension, replaceExisting: true);
 
-  final config = buildCockpitDemoConfig();
+  final config = buildCockpitDemoConfig(
+    extensions: <CockpitAppExtension>[resolvedExtension],
+  );
+  final navigatorObservers = <NavigatorObserver>[
+    FlutterCockpit.createNavigatorObserver(),
+  ];
 
   Widget child = ValueListenableBuilder<CockpitEnvironmentOverride>(
     valueListenable: FlutterCockpit.environment,
@@ -113,14 +147,12 @@ Widget buildCockpitDemoDevelopmentApp({
         database: resolvedDatabase,
         locale: environment.locale,
         themeModeOverride: themeModeOverride,
-        nowProvider: envTransport.now,
-        liveFeedUri: liveFeedUri,
-        navigatorObservers: <NavigatorObserver>[
-          FlutterCockpit.createNavigatorObserver(),
-        ],
+        nowProvider: _currentDemoNow,
+        liveFeedUri: resolvedLiveFeedUri,
+        navigatorObservers: navigatorObservers,
         onServiceReady: (ready) {
           service = ready;
-          extension.bindRuntime(
+          resolvedExtension.bindRuntime(
             service: ready,
             database: resolvedDatabase,
             navigatorKey: resolvedNavigatorKey,

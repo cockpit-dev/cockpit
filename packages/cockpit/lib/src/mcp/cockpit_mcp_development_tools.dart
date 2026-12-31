@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:path/path.dart' as p;
@@ -443,6 +444,33 @@ List<CockpitMcpTool> _recorderTools(CockpitMcpClientProvider client) {
           input: input,
         ),
         sessionId: sessionId,
+        artifactReader:
+            ({
+              required String artifactId,
+              required String name,
+              required String mediaType,
+            }) async {
+              final tempDir = await Directory.systemTemp.createTemp(
+                'cockpit-mcp-recorder-artifact-',
+              );
+              try {
+                final destination = File(
+                  p.join(tempDir.path, p.basename(name)),
+                );
+                final receipt = await api.downloadDevelopmentArtifactToFile(
+                  workspaceId: workspaceId,
+                  sessionId: sessionId,
+                  artifactId: artifactId,
+                  mediaType: mediaType,
+                  destination: destination,
+                );
+                return await receipt.file.readAsBytes();
+              } finally {
+                if (await tempDir.exists()) {
+                  await tempDir.delete(recursive: true);
+                }
+              }
+            },
       );
       return run(service, arguments);
     },

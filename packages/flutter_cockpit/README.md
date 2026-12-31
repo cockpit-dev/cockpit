@@ -343,7 +343,10 @@ an open `extensions` map:
   `PUT /world/assets/<sha256>`) and WebSocket streams. Matched requests never
   leave the app and carry a `CockpitWorldMarker` in the network index.
 - **L2 (`environment`)**: Overrides locale, brightness, text scale, platform,
-  viewport, safe area, and feature flags through the runtime binding.
+  viewport, safe area, and feature flags through the runtime binding. Call
+  `FlutterCockpit.markEnvironmentBound(locale: true, themeMode: true)` from a
+  collaborative app shell when it binds `locale` or `themeMode` to
+  `FlutterCockpit.environment`.
 - **L3 (`channel`)**: Dual-binding platform channel interception and synthetic
   event dispatch with blocked-channel safety guards.
 - **L4 (`fixtures`)**: Dispatches named seed fixtures to extension-registered
@@ -483,8 +486,9 @@ HTTP diagnostics mask credential values with `*` by default while retaining
 useful structure such as authorization schemes, cookie names, query keys, and JSON
 field names. A development-only entrypoint can explicitly use
 `CockpitHttpNetworkObserverConfiguration(redact: false)` when raw bounded
-payloads are required; never enable raw capture in a production entrypoint or
-an evidence-producing CI run.
+payloads are required, or `retainCapturedBodies: true` to retain captured
+bodies for world export and replay; never enable raw capture in a production
+entrypoint or an evidence-producing CI run.
 
 On native Flutter targets, the observer is installed through `dart:io`
 `HttpOverrides`, so `package:http`'s `IOClient`, Dio's default

@@ -968,7 +968,7 @@
     "assertions_badge": {
       "other": "{{n}} 条断言"
     },
-    "verify_command": "回放：cockpit verify {{file}}",
+    "verify_command": "回放：cockpit verify --case {{file}}",
     "phase": {
       "idle": "空闲",
       "recording": "录制中",
@@ -1007,6 +1007,7 @@
     "restart_with_policy": "按当前策略重启",
     "policy_restricted_hint": "受限模式会拦截 target.launch、command.run 和 world.apply 等高权限操作。",
     "policy_yolo_hint": "YOLO 模式为交互调试和端到端运行开启本地设备、命令与 World 完全控制。",
+    "pending_policy_notice": "当前运行中的守护进程仍为 {{live}}，重启后将应用 {{pending}}。",
     "workspace_title": "工作区与历史",
     "workspace_description": "查看当前工作区绑定与最近打开的测试文档。",
     "active_workspace_label": "当前工作区",

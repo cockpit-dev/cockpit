@@ -719,6 +719,28 @@ base class SessionMonitorNotifier extends Notifier<SessionMonitorState> {
         timeout: _summaryOperationTimeout,
       );
       if (state.selected != key) return;
+      final commandResult = _map(output['command']);
+      if (commandResult?['success'] == false) {
+        final error = _map(commandResult?['error']);
+        final message =
+            _string(error?['message']) ??
+            _string(error?['code']) ??
+            'describeApp failed.';
+        final latest = state.detail(key);
+        _setDetail(
+          key,
+          latest.copyWith(
+            extensions: null,
+            loadingSections: {...latest.loadingSections}
+              ..remove(SessionMonitorSection.overview),
+            sectionErrors: {
+              ...latest.sectionErrors,
+              SessionMonitorSection.overview: message,
+            },
+          ),
+        );
+        return;
+      }
       final appState = _map(output['appState']);
       final latest = state.detail(key);
       final extracted = appState == null
@@ -729,6 +751,8 @@ base class SessionMonitorNotifier extends Notifier<SessionMonitorState> {
         latest.copyWith(
           extensions: <String, Object?>{...?latest.extensions, ...extracted},
           loadingSections: {...latest.loadingSections}
+            ..remove(SessionMonitorSection.overview),
+          sectionErrors: {...latest.sectionErrors}
             ..remove(SessionMonitorSection.overview),
           updatedAt: DateTime.now().toUtc(),
         ),

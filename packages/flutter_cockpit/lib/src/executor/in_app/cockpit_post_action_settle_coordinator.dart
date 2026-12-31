@@ -154,7 +154,12 @@ final class CockpitPostActionSettleCoordinator {
       _ => Duration.zero,
     };
     if (commitDelay > Duration.zero) {
-      await Future<void>.delayed(commitDelay);
+      final cancellationToken = _context.cancellationToken;
+      if (cancellationToken != null) {
+        await cancellationToken.delay(commitDelay);
+      } else {
+        await Future<void>.delayed(commitDelay);
+      }
     }
   }
 

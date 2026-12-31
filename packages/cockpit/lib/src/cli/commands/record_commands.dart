@@ -22,6 +22,7 @@ final class CockpitRecordVerificationInput {
     this.casePath,
     this.worldYaml,
     this.worldPath,
+    this.expectedRelativeWorldPath,
     this.world,
   });
 
@@ -29,6 +30,7 @@ final class CockpitRecordVerificationInput {
   final String? casePath;
   final String? worldYaml;
   final String? worldPath;
+  final String? expectedRelativeWorldPath;
   final CockpitWorld? world;
 }
 
@@ -74,12 +76,54 @@ final class CockpitRecordCommand extends Command<int> {
 
 void _addRecorderTargetOptions(ArgParser parser) {
   cockpitAddDevSessionOption(parser);
-  parser.addOption(
-    'endpoint',
-    help:
-        'Connect directly to this app remote-session base URL instead of the '
-        'development session; only for apps launched outside a managed '
-        'session.',
+  parser
+    ..addOption(
+      'endpoint',
+      help:
+          'Connect directly to this app remote-session base URL instead of the '
+          'development session; only for apps launched outside a managed '
+          'session.',
+    )
+    ..addOption(
+      'token',
+      valueHelp: 'TOKEN',
+      help:
+          'Authentication token sent as x-cockpit-token when using direct '
+          '--endpoint mode.',
+    );
+}
+
+void _addWorldCaptureOptions(ArgParser parser) {
+  parser
+    ..addMultiOption(
+      'exclude-host',
+      help: 'Exclude matching host or host:port from captured world rules.',
+    )
+    ..addFlag(
+      'include-binary',
+      negatable: false,
+      help: 'Include binary HTTP responses in captured world rules.',
+    )
+    ..addFlag(
+      'include-assets',
+      negatable: false,
+      help:
+          'Write binary and oversized HTTP response bodies to sibling asset '
+          'files and reference them with bodyFile.',
+    );
+}
+
+CockpitWorldCaptureConfig? _readWorldCaptureConfig(ArgResults arguments) {
+  final excludedHosts = arguments.multiOption('exclude-host').toSet();
+  final includeBinary = arguments.flag('include-binary');
+  final includeAssets = arguments.flag('include-assets');
+  if (excludedHosts.isEmpty && !includeBinary && !includeAssets) {
+    return null;
+  }
+  return CockpitWorldCaptureConfig(
+    excludedHosts: excludedHosts,
+    includeBinary: includeBinary,
+    includeAssets: includeAssets,
   );
 }
 
@@ -109,6 +153,7 @@ CockpitLeafCommand _lifecycle(
           negatable: false,
           help: 'Capture live HTTP traffic alongside recorded interactions.',
         );
+      _addWorldCaptureOptions(parser);
     }
   },
   action: (arguments) async {
@@ -116,12 +161,14 @@ CockpitLeafCommand _lifecycle(
       action: 'record.$action',
       session: arguments.option('session'),
       endpoint: arguments.option('endpoint'),
+      token: arguments.option('token'),
     );
     if (service == null) return exitCode;
     final payload = switch (action) {
       'start' => await service.start(
         name: _optionalName(arguments),
         captureWorld: arguments.flag('capture-world'),
+        worldCaptureConfig: _readWorldCaptureConfig(arguments),
       ),
       'pause' => await service.pause(),
       'resume' => await service.resume(),
@@ -224,21 +271,24 @@ CockpitLeafCommand _export(
         'verify',
         negatable: false,
         help:
-            'Compile the exported case and world YAML documents (and invoke '
-            'replay verification when configured).',
+            'Compile and replay-verify the exported case under the exported '
+            'world.',
       );
+    _addWorldCaptureOptions(parser);
   },
   action: (arguments) async {
     final (service, exitCode) = await record.resolve(
       action: 'record.export',
       session: arguments.option('session'),
       endpoint: arguments.option('endpoint'),
+      token: arguments.option('token'),
     );
     if (service == null) return exitCode;
     final format = arguments.option('output-format')!;
-    final captureWorld = arguments.flag('capture-world');
+    final captureWorldFlag = arguments.flag('capture-world') ? true : null;
     final generateAssertions = arguments.flag('generate-assertions');
     final verify = arguments.flag('verify');
+    final worldCaptureConfig = _readWorldCaptureConfig(arguments);
     final out = arguments.option('out');
     final worldOut = arguments.option('world-out');
     final resolvedOut = out == null
@@ -246,9 +296,7 @@ CockpitLeafCommand _export(
         : p.normalize(
             p.isAbsolute(out) ? out : p.join(runtime.workingDirectory, out),
           );
-    final resolvedWorldOut = !captureWorld
-        ? null
-        : worldOut != null
+    final candidateWorldOut = worldOut != null
         ? p.normalize(
             p.isAbsolute(worldOut)
                 ? worldOut
@@ -257,10 +305,10 @@ CockpitLeafCommand _export(
         : resolvedOut != null
         ? _defaultWorldOutputPath(resolvedOut)
         : null;
-    final relativeWorldPath = resolvedOut != null && resolvedWorldOut != null
+    final relativeWorldPath = resolvedOut != null && candidateWorldOut != null
         ? p.posix.normalize(
             p
-                .relative(resolvedWorldOut, from: p.dirname(resolvedOut))
+                .relative(candidateWorldOut, from: p.dirname(resolvedOut))
                 .replaceAll('\\', '/'),
           )
         : worldOut != null
@@ -268,12 +316,15 @@ CockpitLeafCommand _export(
         : null;
 
     final exported = await service.exportFlow(
-      captureWorld: captureWorld,
+      captureWorld: captureWorldFlag,
       generateAssertions: generateAssertions,
       worldPath: relativeWorldPath,
+      worldCaptureConfig: worldCaptureConfig,
     );
     final bundle = exported.bundle;
     final worldYaml = exported.worldYaml;
+    final resolvedWorldOut = worldYaml == null ? null : candidateWorldOut;
+    final worldAssets = exported.worldCapture?.assets ?? const [];
 
     if (resolvedOut != null) {
       final document = format == 'yaml'
@@ -287,6 +338,13 @@ CockpitLeafCommand _export(
       final worldFile = File(resolvedWorldOut);
       await worldFile.parent.create(recursive: true);
       await worldFile.writeAsString(worldYaml, flush: true);
+      for (final asset in worldAssets) {
+        final assetFile = File(
+          p.join(p.dirname(resolvedWorldOut), asset.relativePath),
+        );
+        await assetFile.parent.create(recursive: true);
+        await assetFile.writeAsBytes(asset.bytes, flush: true);
+      }
     }
 
     if (verify) {
@@ -316,8 +374,11 @@ CockpitLeafCommand _export(
       'path': resolvedOut,
       if (resolvedWorldOut != null && worldYaml != null)
         'worldPath': resolvedWorldOut,
+      if (worldAssets.isNotEmpty) 'worldAssetCount': worldAssets.length,
       if (exported.generatedAssertionCount > 0)
         'generatedAssertions': exported.generatedAssertionCount,
+      if (exported.bodyFetchErrors.isNotEmpty)
+        'bodyFetchErrors': exported.bodyFetchErrors,
       if (verify) 'verified': true,
     });
     return cockpitSuccessExitCode;
@@ -392,25 +453,32 @@ Future<int> _verifyExportedDocuments(
     }
   }
 
-  if (exportVerifier != null) {
-    final outcome = await exportVerifier(
-      CockpitRecordVerificationInput(
-        caseYaml: caseYaml,
-        casePath: casePath,
-        worldYaml: worldYaml,
-        worldPath: worldPath,
-        world: decodedWorld,
-      ),
+  if (exportVerifier == null) {
+    runtime.error(
+      code: 'verificationUnavailable',
+      message:
+          'Replay verification cannot run because no export verifier is '
+          'configured.',
     );
-    if (!outcome.passed) {
-      runtime.error(
-        code: 'replayVerificationFailed',
-        message:
-            outcome.message ??
-            'Replay verification under exported world failed.',
-      );
-      return 1;
-    }
+    return 1;
+  }
+  final outcome = await exportVerifier(
+    CockpitRecordVerificationInput(
+      caseYaml: caseYaml,
+      casePath: casePath,
+      worldYaml: worldYaml,
+      worldPath: worldPath,
+      expectedRelativeWorldPath: expectedRelativeWorldPath,
+      world: decodedWorld,
+    ),
+  );
+  if (!outcome.passed) {
+    runtime.error(
+      code: 'replayVerificationFailed',
+      message:
+          outcome.message ?? 'Replay verification under exported world failed.',
+    );
+    return 1;
   }
   return cockpitSuccessExitCode;
 }
@@ -429,6 +497,7 @@ Future<int> _read(
     action: action,
     session: arguments.option('session'),
     endpoint: arguments.option('endpoint'),
+    token: arguments.option('token'),
   );
   if (resolved == null) return exitCode;
   await runtime.success(await service(resolved));

@@ -205,10 +205,84 @@ void main() {
       expect(result.world.http[1].times, 1);
       expect(result.world.http[2].path, '/jobs/42');
       expect(result.world.http[2].json, <String, Object?>{'state': 'done'});
-      expect(result.world.http[2].times, 1);
+      // Final steady-state rule stays unbounded so repeated polling succeeds.
+      expect(result.world.http[2].times, isNull);
 
       expect(
         cockpitDecodeWorld(result.yaml, path: 'polling.yaml'),
+        equals(result.world),
+      );
+    },
+  );
+
+  test(
+    'redacts pin, otp, cvv, and sessionToken and externalizes assets when includeAssets is true',
+    () {
+      final largePayload = jsonEncode(<String, Object?>{
+        'session_token': 'sess-live-value',
+        'pin': '1234',
+        'otp': '654321',
+        'cvv': '999',
+        'spinner': 'loading',
+        'padding': 'x' * 2048,
+      });
+      final pngBytes = <int>[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+      final result = cockpitBuildCapturedWorld(
+        worldName: 'assets-and-secrets',
+        includeAssets: true,
+        includeBinary: true,
+        maxInlineBodyBytes: 512,
+        exchanges: <CockpitCapturedHttpExchange>[
+          CockpitCapturedHttpExchange(
+            method: 'POST',
+            uri: Uri.parse('https://api.example.com/checkout/confirm'),
+            statusCode: 200,
+            responseHeaders: const <String, String>{
+              'content-type': 'application/json',
+            },
+            responseBody: largePayload,
+          ),
+          CockpitCapturedHttpExchange(
+            method: 'GET',
+            uri: Uri.parse('https://api.example.com/receipt.png'),
+            statusCode: 200,
+            responseHeaders: const <String, String>{
+              'content-type': 'image/png',
+            },
+            responseBodyBytes: pngBytes,
+            isBinary: true,
+          ),
+        ],
+      );
+
+      expect(result.world.http, hasLength(2));
+      expect(result.assets, hasLength(2));
+
+      final jsonRule = result.world.http[0];
+      expect(jsonRule.bodyFile, startsWith('assets/'));
+      expect(jsonRule.bodyFile, endsWith('.json'));
+      expect(jsonRule.json, isNull);
+      final jsonAsset = result.assets.firstWhere(
+        (asset) => asset.relativePath == jsonRule.bodyFile,
+      );
+      final decodedAsset =
+          jsonDecode(utf8.decode(jsonAsset.bytes)) as Map<String, Object?>;
+      expect(decodedAsset['session_token'], 'mock-token-1');
+      expect(decodedAsset['pin'], 'mock-token-2');
+      expect(decodedAsset['otp'], 'mock-token-3');
+      expect(decodedAsset['cvv'], 'mock-token-4');
+      expect(decodedAsset['spinner'], 'loading');
+
+      final pngRule = result.world.http[1];
+      expect(pngRule.bodyFile, startsWith('assets/'));
+      expect(pngRule.bodyFile, endsWith('.png'));
+      final pngAsset = result.assets.firstWhere(
+        (asset) => asset.relativePath == pngRule.bodyFile,
+      );
+      expect(pngAsset.bytes, pngBytes);
+      expect(
+        cockpitDecodeWorld(result.yaml, path: 'assets.yaml'),
         equals(result.world),
       );
     },

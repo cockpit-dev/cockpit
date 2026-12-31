@@ -151,7 +151,9 @@ final class _CockpitConsoleAppState extends ConsumerState<CockpitConsoleApp> {
         }
       });
       ref.listenManual<CockpitAuthorizationMode>(
-        daemonProvider.select((state) => state.authorizationMode),
+        daemonProvider.select(
+          (state) => state.effectiveRequestedAuthorizationMode,
+        ),
         (previous, next) async {
           try {
             await preferences.setDaemonAuthorizationMode(next);

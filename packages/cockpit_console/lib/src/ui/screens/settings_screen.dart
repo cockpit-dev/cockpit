@@ -184,7 +184,9 @@ final class SettingsScreen extends HookConsumerWidget {
                                     label: Text(strings.policyYolo),
                                   ),
                                 ],
-                                selected: {daemon.authorizationMode},
+                                selected: {
+                                  daemon.effectiveRequestedAuthorizationMode,
+                                },
                                 onSelectionChanged: (selection) => ref
                                     .read(daemonProvider.notifier)
                                     .setAuthorizationMode(selection.first),
@@ -197,14 +199,14 @@ final class SettingsScreen extends HookConsumerWidget {
                                           ? ref
                                                 .read(daemonProvider.notifier)
                                                 .restart(
-                                                  authorizationMode:
-                                                      daemon.authorizationMode,
+                                                  authorizationMode: daemon
+                                                      .effectiveRequestedAuthorizationMode,
                                                 )
                                           : ref
                                                 .read(daemonProvider.notifier)
                                                 .start(
-                                                  authorizationMode:
-                                                      daemon.authorizationMode,
+                                                  authorizationMode: daemon
+                                                      .effectiveRequestedAuthorizationMode,
                                                 ),
                                 icon: daemon.busy
                                     ? const SizedBox.square(
@@ -232,29 +234,57 @@ final class SettingsScreen extends HookConsumerWidget {
                             padding: const EdgeInsets.all(10),
                             decoration: ConsoleShapes.decoration(
                               color:
-                                  daemon.authorizationMode ==
+                                  daemon.effectiveRequestedAuthorizationMode ==
                                       CockpitAuthorizationMode.yolo
                                   ? colors.warningSubtle
                                   : colors.surface2,
                               borderColor:
-                                  daemon.authorizationMode ==
+                                  daemon.effectiveRequestedAuthorizationMode ==
                                       CockpitAuthorizationMode.yolo
                                   ? colors.warning.withValues(alpha: 0.3)
                                   : theme.dividerColor,
                               radius: ConsoleShapes.smallRadius,
                             ),
-                            child: Text(
-                              daemon.authorizationMode ==
-                                      CockpitAuthorizationMode.yolo
-                                  ? strings.policyYoloHint
-                                  : strings.policyRestrictedHint,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color:
-                                    daemon.authorizationMode ==
-                                        CockpitAuthorizationMode.yolo
-                                    ? colors.warningFg
-                                    : colors.inkSecondary,
-                              ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  daemon.effectiveRequestedAuthorizationMode ==
+                                          CockpitAuthorizationMode.yolo
+                                      ? strings.policyYoloHint
+                                      : strings.policyRestrictedHint,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color:
+                                        daemon.effectiveRequestedAuthorizationMode ==
+                                            CockpitAuthorizationMode.yolo
+                                        ? colors.warningFg
+                                        : colors.inkSecondary,
+                                  ),
+                                ),
+                                if (daemon.hasPendingAuthorizationMode) ...[
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    key: const ValueKey(
+                                      'settings-daemon-pending-notice',
+                                    ),
+                                    strings.pendingPolicyNotice(
+                                      live:
+                                          daemon.authorizationMode ==
+                                              CockpitAuthorizationMode.yolo
+                                          ? strings.policyYolo
+                                          : strings.policyRestricted,
+                                      pending:
+                                          daemon.pendingAuthorizationMode ==
+                                              CockpitAuthorizationMode.yolo
+                                          ? strings.policyYolo
+                                          : strings.policyRestricted,
+                                    ),
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: colors.warningFg,
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                           ),
                           if (daemon.error case final error?) ...[

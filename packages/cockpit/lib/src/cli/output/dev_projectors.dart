@@ -156,6 +156,10 @@ Object? _compactDevState(
         ]),
     },
     'app-action' => <String, Object?>{'actionResult': ?state['actionResult']},
+    'inspect-style' => _compactDevInspectStyle(state, more: more),
+    'routes' => _compactDevRoutes(state, more: more),
+    'goto' => _compactDevGoto(state, more: more),
+    'actions' => _compactDevActions(state, more: more),
     _ =>
       more
           ? Map<String, Object?>.from(state)
@@ -693,6 +697,111 @@ Map<String, Object?> _compactDevNetwork(
   if (state['absent'] is List<Object?>) 'absent': state['absent'],
   if (state['continuing'] == true) 'continuing': true,
 };
+
+Map<String, Object?> _compactDevInspectStyle(
+  Map<Object?, Object?> state, {
+  required bool more,
+}) {
+  final rawStyle = state['style'] ?? state['snapshot'];
+  final style = rawStyle is Map<Object?, Object?> ? rawStyle : state;
+  final rawNodes = style['nodes'];
+  final nodes = rawNodes is List<Object?>
+      ? rawNodes.whereType<Map<Object?, Object?>>().toList(growable: false)
+      : const <Map<Object?, Object?>>[];
+  final limit = more ? 50 : 12;
+  return <String, Object?>{
+    ..._pick(style, const <String>[
+      'viewportWidth',
+      'viewportHeight',
+      'devicePixelRatio',
+      'truncated',
+    ]),
+    if (nodes.isNotEmpty)
+      'nodes': nodes
+          .take(limit)
+          .map(
+            (node) => more
+                ? Map<String, Object?>.from(node)
+                : _pick(node, const <String>[
+                    'widgetType',
+                    'key',
+                    'text',
+                    'rect',
+                    'style',
+                  ]),
+          )
+          .toList(growable: false),
+    if (nodes.length > limit) 'more': nodes.length - limit,
+  };
+}
+
+Map<String, Object?> _compactDevRoutes(
+  Map<Object?, Object?> state, {
+  required bool more,
+}) {
+  final rawResult = state['actionResult'];
+  final payload = rawResult is Map<Object?, Object?> ? rawResult : state;
+  final rawRoutes = payload['routes'];
+  final routes = rawRoutes is List<Object?> ? rawRoutes : const <Object?>[];
+  final limit = more ? 100 : 20;
+  return <String, Object?>{
+    ..._pick(payload, const <String>['adapter', 'currentRoute']),
+    'count': routes.length,
+    if (routes.isNotEmpty) 'routes': routes.take(limit).toList(growable: false),
+    if (routes.length > limit) 'more': routes.length - limit,
+  };
+}
+
+Map<String, Object?> _compactDevGoto(
+  Map<Object?, Object?> state, {
+  required bool more,
+}) {
+  final rawResult = state['actionResult'];
+  final payload = rawResult is Map<Object?, Object?> ? rawResult : state;
+  return <String, Object?>{
+    ..._pick(payload, <String>[
+      'navigated',
+      'path',
+      'resolvedRoute',
+      'currentRoute',
+      'previousRoute',
+      'mode',
+      if (more) ...const <String>[
+        'matched',
+        'query',
+        'params',
+        'errorCode',
+        'errorMessage',
+      ],
+    ]),
+  };
+}
+
+Map<String, Object?> _compactDevActions(
+  Map<Object?, Object?> state, {
+  required bool more,
+}) {
+  final rawResult = state['actionResult'];
+  final payload = rawResult is Map<Object?, Object?> ? rawResult : state;
+  final rawActions = payload['actions'];
+  final actions = rawActions is List<Object?>
+      ? rawActions.whereType<Map<Object?, Object?>>().toList(growable: false)
+      : const <Map<Object?, Object?>>[];
+  final limit = more ? 100 : 20;
+  return <String, Object?>{
+    'count': actions.length,
+    if (actions.isNotEmpty)
+      'actions': actions
+          .take(limit)
+          .map(
+            (action) => more
+                ? Map<String, Object?>.from(action)
+                : _pick(action, const <String>['name', 'description']),
+          )
+          .toList(growable: false),
+    if (actions.length > limit) 'more': actions.length - limit,
+  };
+}
 
 /// Concise projection of `dev world` state.
 Map<String, Object?> _compactDevWorld(Map<Object?, Object?> state) {

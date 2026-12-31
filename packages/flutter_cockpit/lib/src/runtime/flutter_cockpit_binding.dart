@@ -593,11 +593,11 @@ final class FlutterCockpitBinding {
     }
   }
 
-  Future<void> _handleEnvironmentViewportChange(
+  Future<bool> _handleEnvironmentViewportChange(
     CockpitWorldViewport? viewport,
   ) async {
     if (kIsWeb) {
-      return;
+      return false;
     }
     final platform = resolveCockpitRemoteSessionPlatform(
       isWeb: kIsWeb,
@@ -607,7 +607,7 @@ final class FlutterCockpitBinding {
       platform: platform,
     );
     if (!availability.available) {
-      return;
+      return false;
     }
     if (viewport != null) {
       if (_savedNativeViewportSize == null) {
@@ -620,11 +620,11 @@ final class FlutterCockpitBinding {
           );
         }
       }
-      await const CockpitNativeViewport().resize(
+      final result = await const CockpitNativeViewport().resize(
         width: viewport.width.round(),
         height: viewport.height.round(),
       );
-      return;
+      return result.accepted;
     }
     final saved = _savedNativeViewportSize;
     _savedNativeViewportSize = null;
@@ -634,6 +634,7 @@ final class FlutterCockpitBinding {
         height: saved.height,
       );
     }
+    return false;
   }
 
   Future<bool> _invokeEnvironmentFallbackAction(
@@ -1713,6 +1714,9 @@ CockpitHttpNetworkObserver? _buildHttpNetworkObserver(
     maxBodyBytes: configuration.maxBodyBytes,
     captureHeaders: configuration.captureHeaders,
     captureBodies: configuration.captureBodies,
+    retainCapturedBodies: configuration.retainCapturedBodies,
+    maxCapturedBodyBytes: configuration.maxCapturedBodyBytes,
+    maxCapturedBodyEntries: configuration.maxCapturedBodyEntries,
     redact: configuration.redact,
     maxWebSocketFrames: configuration.maxWebSocketFrames,
     maxWebSocketPreviewBytes: configuration.maxWebSocketPreviewBytes,

@@ -382,17 +382,21 @@ http:
 ```
 
 ```bash
+cockpit dev start --device <deviceId> --world cockpit/worlds/checkout-error.yaml
 cockpit dev world status
 cockpit dev world apply --file cockpit/worlds/checkout-error.yaml
 cockpit dev world apply --input '{schemaVersion: cockpit.world/v1 world: slow http: [{id: cart path: /api/cart delayMs: 2000}]}'
-cockpit dev world capture --name checkout-live --out cockpit/worlds/checkout-live.yaml
+cockpit dev world capture --name checkout-live --out cockpit/worlds/checkout-live.yaml --exclude-host analytics.example --include-binary --include-assets
 cockpit dev world clear
 ```
 
 `--file` is relative to the working directory. `dev world status` reports
 active state, supported `worldTransports`, per-rule `hits`, `unmatchedHints`,
-and available world files. World-answered requests appear in `dev network` with
-a `world` marker and keep their status, so a 500 remains a failed request.
+and available world files. `dev start --world <file>` seeds the initial world;
+`dev world capture` accepts `--exclude-host`, `--include-binary`, and
+`--include-assets` (requiring `--out`). World-answered requests appear in
+`dev network` with a `world` marker and keep their status, so a 500 remains a
+failed request.
 
 Changes persist across `dev restart` and future launches in isolated
 per-launch storage (with optional bootstrap gating). Add `--transient` to keep
@@ -403,21 +407,32 @@ real environment is needed again.
 
 ```bash
 cockpit dev inspect-style '[key="title"]' --max-nodes 50
+cockpit dev describe-app --namespace auth
 cockpit dev routes
 cockpit dev goto /tasks/42 --query tab=history --mode push
 cockpit dev actions
-cockpit record export --out flow.case.yaml --capture-world --generate-assertions --verify
+cockpit record start --capture-world --exclude-host analytics.example --token <token> --endpoint <url>
+cockpit record export --out flow.case.yaml --capture-world --generate-assertions --verify --include-binary --include-assets
 cockpit init --dry-run
 cockpit doctor
-cockpit verify --profile smoke --shard 1/3 --output-dir reports --wait-device
+cockpit verify --profile smoke --shard 1/3 --output-dir reports --wait-device --github-annotations
+cockpit verify --profile smoke --preflight --output-dir reports
 cockpit report merge --inputs shard-1,shard-2,shard-3 --out merged-report
 cockpit perf compare --baseline base.json --current cur.json --budget budget.yaml --out reports/perf
 cockpit perf merge --inputs shard-1/perf.json,shard-2/perf.json --out reports/perf/merged.json
 cockpit daemon logs --follow
 ```
 
-Use `--isolated` instead of `--wait-device` inside isolated CI containers
-where global host-coordinator waiting is unnecessary.
+`dev describe-app` accepts repeatable `--namespace <name>`. `record start|export`
+accept `--token` (for direct `--endpoint`), `--exclude-host`, `--include-binary`,
+and `--include-assets`; `record start --capture-world` persists capture config
+and baseline across stateless CLI/MCP calls. `verify` executes stateless
+in-process E2E and emits canonical `cockpit.report.bundle/v2` plus `handoff.lon`
+on failure (`--preflight` runs compile/filter/shard only without launching the
+app). `dev start`, `verify`, `case run`, and `suite run` all accept
+`--wait-device` and `--isolated`; use `--isolated` instead of `--wait-device`
+inside isolated CI containers where global host-coordinator waiting is
+unnecessary.
 
 ## Timeouts
 

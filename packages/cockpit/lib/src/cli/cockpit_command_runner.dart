@@ -1,12 +1,15 @@
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
+import 'package:path/path.dart' as p;
 
 import '../application/cockpit_application_service_exception.dart';
+import '../config/cockpit_project_config.dart';
 import '../foundation/cockpit_locked_json_store.dart';
 import '../foundation/cockpit_version.dart';
 import '../supervisor/cockpit_daemon_client.dart';
 import '../supervisor/cockpit_supervisor_api_client.dart';
+import '../worker/cockpit_worker_logger.dart';
 import 'cockpit_cli_output.dart';
 import 'cockpit_cli_runtime.dart';
 import 'cockpit_update_service.dart';
@@ -41,6 +44,7 @@ final class CockpitCommandRunner {
     CockpitCliRuntime? runtime,
     CockpitUpdateService? updateService,
     CockpitVerifyExecutor? verifyExecutor,
+    CockpitRecordExportVerifier? recordExportVerifier,
     CockpitReportMergeHandler? reportMergeHandler,
     List<CockpitDoctorProbe>? doctorProbes,
   }) : runtime = runtime ?? CockpitCliRuntime(),
@@ -48,6 +52,15 @@ final class CockpitCommandRunner {
          'cockpit',
          'Authenticated Cockpit development and E2E client.',
        ) {
+    final effectiveVerifyExecutor =
+        verifyExecutor ?? defaultCockpitVerifyExecutor;
+    final effectiveRecordVerifier =
+        recordExportVerifier ??
+        (CockpitRecordVerificationInput input) => _runRecordReplayVerification(
+          this.runtime,
+          input,
+          verifyExecutor: effectiveVerifyExecutor,
+        );
     _runner.argParser.addFlag(
       'version',
       negatable: false,
@@ -58,7 +71,12 @@ final class CockpitCommandRunner {
       ..addCommand(CockpitDaemonCommand(this.runtime))
       ..addCommand(CockpitDevCommand(this.runtime))
       ..addCommand(CockpitPerfCommand(this.runtime))
-      ..addCommand(CockpitRecordCommand(this.runtime))
+      ..addCommand(
+        CockpitRecordCommand(
+          this.runtime,
+          exportVerifier: effectiveRecordVerifier,
+        ),
+      )
       ..addCommand(cockpitExplainCommand(this.runtime))
       ..addCommand(CockpitOpCommand(this.runtime))
       ..addCommand(CockpitSessionCommand(this.runtime))
@@ -211,3 +229,83 @@ int _clientExitCode(String code) => switch (code) {
   'transportFailed' || 'serverIdentityMismatch' => cockpitUnavailableExitCode,
   _ => cockpitDataExitCode,
 };
+
+Future<CockpitRecordVerificationOutcome> _runRecordReplayVerification(
+  CockpitCliRuntime runtime,
+  CockpitRecordVerificationInput input, {
+  required CockpitVerifyExecutor verifyExecutor,
+}) async {
+  Directory? tempDir;
+  try {
+    String? casePath = input.casePath;
+    String? worldPath = input.worldPath;
+    if (casePath == null) {
+      tempDir = await Directory.systemTemp.createTemp('cockpit-record-verify-');
+      casePath = p.join(tempDir.path, 'recorded.case.yaml');
+      await File(casePath).writeAsString(input.caseYaml, flush: true);
+      if (input.worldYaml != null) {
+        final relWorld = input.expectedRelativeWorldPath ?? 'world.yaml';
+        worldPath = p.normalize(p.join(tempDir.path, relWorld));
+        final worldFile = File(worldPath);
+        await worldFile.parent.create(recursive: true);
+        await worldFile.writeAsString(input.worldYaml!, flush: true);
+      }
+    }
+
+    final resolved = const CockpitProjectLayoutResolver().resolve(
+      startDirectory: runtime.workingDirectory,
+    );
+    String? platform;
+    String? device;
+    try {
+      final store = await runtime.sessionHandleStore();
+      final active = await store.activeForPath(
+        checkoutIdentity: (await runtime.checkoutIdentity()).value,
+        path: await runtime.canonicalWorkingDirectory(),
+      );
+      platform = active?.platform;
+      device = active?.deviceId;
+    } on Object {
+      // Fall back to the host default platform/device when no session is bound.
+    }
+    platform ??= Platform.isMacOS
+        ? 'macos'
+        : Platform.isWindows
+        ? 'windows'
+        : 'linux';
+    device ??= platform;
+
+    final result = await verifyExecutor(
+      CockpitVerifyRequest(
+        layout: resolved.layout,
+        config: resolved.config,
+        profileName: null,
+        profile: null,
+        suitePaths: const <String>[],
+        casePaths: <String>[casePath],
+        platform: platform,
+        device: device,
+        world: worldPath,
+        tags: const <String>[],
+        excludeTags: const <String>[],
+        shard: null,
+        waitDevice: false,
+        isolated: false,
+        outputDirectory: null,
+        githubSummary: false,
+        preflight: false,
+        redactor: CockpitWorkerLogRedactor(),
+        timeout: runtime.remainingTimeout,
+        registeredSecretEnvNames: const <String>[],
+      ),
+    );
+    return CockpitRecordVerificationOutcome(
+      passed: result.exitCode == cockpitVerifyPassedExitCode,
+      message: result.summary,
+    );
+  } finally {
+    if (tempDir != null && await tempDir.exists()) {
+      await tempDir.delete(recursive: true);
+    }
+  }
+}

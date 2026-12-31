@@ -5,18 +5,28 @@ import 'package:args/command_runner.dart';
 import 'package:cockpit/src/cli/cockpit_cli_runtime.dart';
 import 'package:cockpit/src/cli/cockpit_command_runner.dart';
 import 'package:cockpit/src/cli/commands/verify_command.dart';
+import 'package:cockpit/src/foundation/cockpit_crash_evidence_collector.dart';
 import 'package:cockpit/src/foundation/cockpit_host_coordinator.dart';
+import 'package:cockpit/src/foundation/cockpit_world_document.dart';
 import 'package:cockpit/src/supervisor/cockpit_daemon_discovery.dart';
+import 'package:cockpit/src/test/cockpit_test_safety_policy.dart';
+import 'package:cockpit/src/worker/cockpit_case_run_adapter.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:lon/lon.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/cockpit_case_runner_test_support.dart';
+
 void main() {
   late Directory tempDir;
 
   setUp(() {
-    tempDir = Directory.systemTemp.createTempSync('cockpit_verify_test_');
+    tempDir = Directory(
+      Directory.systemTemp
+          .createTempSync('cockpit_verify_test_')
+          .resolveSymbolicLinksSync(),
+    );
   });
 
   tearDown(() {
@@ -54,6 +64,8 @@ steps:
     required StringBuffer stderr,
     CockpitVerifyExecutor? executor,
     CockpitHostCoordinator? coordinator,
+    CockpitVerifySessionLauncher? sessionLauncher,
+    CockpitCrashEvidenceCollector? crashEvidenceCollector,
     Map<String, String>? environment,
   }) async {
     final runtime = CockpitCliRuntime(
@@ -61,13 +73,18 @@ steps:
       stdoutSink: stdout,
       stderrSink: stderr,
     );
-    if (environment != null || coordinator != null) {
+    if (environment != null ||
+        coordinator != null ||
+        sessionLauncher != null ||
+        crashEvidenceCollector != null) {
       final runner = CommandRunner<int>('cockpit', 'test')
         ..addCommand(
           cockpitVerifyCommand(
             runtime,
             executor: executor,
             coordinator: coordinator,
+            sessionLauncher: sessionLauncher,
+            crashEvidenceCollector: crashEvidenceCollector,
             environment: environment,
           ),
         );
@@ -100,6 +117,7 @@ steps:
     final exitCode = await runVerify(
       <String>[
         'verify',
+        '--preflight',
         '--shard',
         '2/2',
         '--output-dir',
@@ -134,6 +152,7 @@ steps:
     final exitCode = await runVerify(
       const <String>[
         'verify',
+        '--preflight',
         '--tag',
         'smoke',
         '--exclude-tag',
@@ -163,7 +182,7 @@ steps:
 
       expect(
         await runVerify(
-          const <String>['verify', '--shard', '5/2'],
+          const <String>['verify', '--preflight', '--shard', '5/2'],
           stdout: stdout,
           stderr: stderr,
         ),
@@ -172,7 +191,7 @@ steps:
 
       expect(
         await runVerify(
-          const <String>['verify'],
+          const <String>['verify', '--preflight'],
           stdout: stdout,
           stderr: stderr,
         ),
@@ -228,7 +247,14 @@ steps:
     writeCase('sec.case.yaml', 'secCase');
 
     final exitCode = await runVerify(
-      const <String>['verify', '--format', 'json', '--view', 'full'],
+      const <String>[
+        'verify',
+        '--isolated',
+        '--format',
+        'json',
+        '--view',
+        'full',
+      ],
       stdout: stdout,
       stderr: stderr,
       environment: env,
@@ -248,7 +274,11 @@ steps:
         );
       },
     );
-    expect(exitCode, cockpitVerifyFailedExitCode);
+    expect(
+      exitCode,
+      cockpitVerifyFailedExitCode,
+      reason: 'stdout=${stdout.toString()} stderr=${stderr.toString()}',
+    );
     final rendered = stdout.toString();
     expect(rendered, isNot(contains(canarySecret)));
     expect(rendered, isNot(contains('tok-abcdef123456')));
@@ -312,6 +342,7 @@ cases:
         final code = await runVerify(
           <String>[
             'verify',
+            '--preflight',
             '--shard',
             shard,
             '--format',
@@ -345,6 +376,7 @@ cases:
       final emptyCode = await runVerify(
         <String>[
           'verify',
+          '--preflight',
           '--shard',
           '5/5',
           '--output-dir',
@@ -393,14 +425,22 @@ cases:
       );
 
       final held = await ownerCoordinator.acquire(
-        resourceKey: 'device:sim-1',
+        resourceKey: 'device:ios:sim-1',
         workspacePath: otherWorkspace.path,
         sessionLabel: 'other-run',
       );
       try {
         final busyStderr = StringBuffer();
         final busyCode = await runVerify(
-          const <String>['verify', '--device', 'sim-1', '--format', 'json'],
+          const <String>[
+            'verify',
+            '--platform',
+            'ios',
+            '--device',
+            'sim-1',
+            '--format',
+            'json',
+          ],
           stdout: StringBuffer(),
           stderr: busyStderr,
           coordinator: verifyCoordinator,
@@ -419,6 +459,8 @@ cases:
         final isolatedCode = await runVerify(
           const <String>[
             'verify',
+            '--platform',
+            'ios',
             '--device',
             'sim-1',
             '--isolated',
@@ -442,13 +484,21 @@ cases:
 
       // Lease must be acquired around execution and released even when throwing.
       final thrownCode = await runVerify(
-        const <String>['verify', '--device', 'sim-1', '--format', 'json'],
+        const <String>[
+          'verify',
+          '--platform',
+          'ios',
+          '--device',
+          'sim-1',
+          '--format',
+          'json',
+        ],
         stdout: StringBuffer(),
         stderr: StringBuffer(),
         coordinator: verifyCoordinator,
         executor: (_) async {
           final active = await verifyCoordinator.inspectResource(
-            'device:sim-1',
+            'device:ios:sim-1',
           );
           expect(active, isNotNull);
           expect(active!.ownerPid, pid);
@@ -456,7 +506,36 @@ cases:
         },
       );
       expect(thrownCode, cockpitVerifyInfrastructureExitCode);
-      expect(await verifyCoordinator.inspectResource('device:sim-1'), isNull);
+      expect(
+        await verifyCoordinator.inspectResource('device:ios:sim-1'),
+        isNull,
+      );
+
+      // Default desktop platform/device also acquires a lease when --device is omitted.
+      final defaultPlatform = Platform.isMacOS
+          ? 'macos'
+          : Platform.isLinux
+          ? 'linux'
+          : 'windows';
+      final defaultKey = 'device:$defaultPlatform:$defaultPlatform';
+      final defaultCode = await runVerify(
+        const <String>['verify', '--format', 'json'],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+        coordinator: verifyCoordinator,
+        executor: (request) async {
+          final active = await verifyCoordinator.inspectResource(defaultKey);
+          expect(active, isNotNull);
+          return CockpitVerifyResult(
+            exitCode: cockpitVerifyPassedExitCode,
+            outcome: 'passed',
+            summary: 'desktop default leased',
+            layout: request.layout,
+          );
+        },
+      );
+      expect(defaultCode, cockpitVerifyPassedExitCode);
+      expect(await verifyCoordinator.inspectResource(defaultKey), isNull);
     },
   );
 
@@ -571,7 +650,11 @@ cases:
           report: report,
         ),
       );
-      expect(exitCode, cockpitVerifyFailedExitCode);
+      expect(
+        exitCode,
+        cockpitVerifyFailedExitCode,
+        reason: 'stdout=${stdout.toString()} stderr=${stderr.toString()}',
+      );
       final lonFile = File(p.join(outDir, 'handoff.lon'));
       final jsonFile = File(p.join(outDir, 'handoff.json'));
       expect(lonFile.existsSync(), isTrue);
@@ -593,6 +676,466 @@ cases:
       final reportPaths = payload['reportPaths']! as Map<String, Object?>;
       expect(reportPaths['handoffLon'], lonFile.path);
       expect(reportPaths['handoffJson'], jsonFile.path);
+    },
+  );
+
+  test(
+    'rejects unexpected positional arguments with usage error referencing --case/--suite',
+    () async {
+      final stderr = StringBuffer();
+      final exitCode = await runVerify(
+        const <String>['verify', 'foo.yaml'],
+        stdout: StringBuffer(),
+        stderr: stderr,
+      );
+      expect(exitCode, cockpitUsageExitCode);
+      expect(stderr.toString(), contains('foo.yaml'));
+      expect(stderr.toString(), contains('--case'));
+      expect(stderr.toString(), contains('--suite'));
+    },
+  );
+
+  test(
+    'real stateless verify runs DAG suite, loads profile world, writes canonical v2 bundle, and closes app',
+    () async {
+      writeCase('first.case.yaml', 'firstCase', tags: const <String>['smoke']);
+      writeCase(
+        'second.case.yaml',
+        'secondCase',
+        tags: const <String>['smoke'],
+      );
+      writeCase(
+        'excluded.case.yaml',
+        'excludedCase',
+        tags: const <String>['slow'],
+      );
+      File(
+          p.join(tempDir.path, 'cockpit', 'e2e', 'worlds', 'seeded.world.yaml'),
+        )
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('''
+schemaVersion: cockpit.world/v1
+world: seeded
+http: []
+''');
+      File(p.join(tempDir.path, 'cockpit', 'e2e', 'suites', 'real.suite.yaml'))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('''
+schemaVersion: cockpit.test/v2
+kind: suite
+id: realSuite
+execution:
+  isolation: sharedSession
+cases:
+  - id: first
+    tags: [smoke]
+    source:
+      kind: file
+      relativePath: cockpit/e2e/cases/first.case.yaml
+      caseId: firstCase
+  - id: second
+    dependsOn: [first]
+    tags: [smoke]
+    source:
+      kind: file
+      relativePath: cockpit/e2e/cases/second.case.yaml
+      caseId: secondCase
+  - id: excluded
+    tags: [slow]
+    source:
+      kind: file
+      relativePath: cockpit/e2e/cases/excluded.case.yaml
+      caseId: excludedCase
+''');
+      File(p.join(tempDir.path, 'cockpit.yaml')).writeAsStringSync('''
+schemaVersion: cockpit.config/v1
+project:
+  name: real_demo
+profiles:
+  ci:
+    platform: macos
+    device: macos-ci
+    world: seeded
+    suites: [cockpit/e2e/suites/real.suite.yaml]
+    excludeTags: [slow]
+    reports: [json, junit, html, summary]
+''');
+
+      var launchedCount = 0;
+      var closedCount = 0;
+      CockpitDecodedWorldDocument? seenWorld;
+      final outDir = p.join(tempDir.path, 'real_out');
+      final stdout = StringBuffer();
+      final stderr = StringBuffer();
+      final exitCode = await runVerify(
+        <String>[
+          'verify',
+          '--profile',
+          'ci',
+          '--isolated',
+          '--output-dir',
+          outDir,
+          '--format',
+          'json',
+          '--view',
+          'full',
+        ],
+        stdout: stdout,
+        stderr: stderr,
+        sessionLauncher:
+            ({
+              required request,
+              required platform,
+              required deviceId,
+              required world,
+              required timeout,
+            }) async {
+              launchedCount += 1;
+              seenWorld = world;
+              return CockpitVerifyLaunchedSession(
+                appId: 'dev.example.real',
+                session: CockpitWorkerHealthySession(
+                  sessionId: 's_real',
+                  targetId: '${platform}_$deviceId',
+                  deviceResourceId: 'device:$platform:$deviceId',
+                  resourceId: 'session:real',
+                  environment: CockpitTestTargetEnvironment.test,
+                  automationAdapter: RecordingAutomationAdapter(),
+                  healthCheck: () async => true,
+                ),
+                close: () async => closedCount += 1,
+              );
+            },
+      );
+
+      expect(exitCode, cockpitVerifyPassedExitCode, reason: stderr.toString());
+      expect(launchedCount, 1);
+      expect(closedCount, 1);
+      expect(seenWorld?.world.world, 'seeded');
+      final payload = jsonDecode(stdout.toString()) as Map<String, Object?>;
+      expect(payload['mode'], 'statelessExecution');
+      final bundle = CockpitTestReportBundle.fromJson(
+        jsonDecode(File(p.join(outDir, 'report.json')).readAsStringSync()),
+      );
+      expect(bundle.schemaVersion, 'cockpit.report.bundle/v2');
+      final outcomes = <String, CockpitRunOutcome>{
+        for (final testCase in bundle.report.cases)
+          testCase.entryId: testCase.outcome,
+      };
+      expect(outcomes, const <String, CockpitRunOutcome>{
+        'first': CockpitRunOutcome.passed,
+        'second': CockpitRunOutcome.passed,
+        'excluded': CockpitRunOutcome.skipped,
+      });
+      expect(File(p.join(outDir, 'index.html')).existsSync(), isTrue);
+      expect(File(p.join(outDir, 'junit.xml')).existsSync(), isTrue);
+      expect(File(p.join(outDir, 'summary.md')).existsSync(), isTrue);
+      expect(File(p.join(outDir, 'manifest.json')).existsSync(), isTrue);
+    },
+  );
+
+  test(
+    'real stateless verify handles assertion failure, --github-annotations, crash exit 3, budget exit 1, 0-case shard, web exit 2, and symlink rejection',
+    () async {
+      writeCase('assert_fail.case.yaml', 'assertFailCase');
+      File(
+        p.join(
+          tempDir.path,
+          'cockpit',
+          'e2e',
+          'cases',
+          'assert_fail.case.yaml',
+        ),
+      ).writeAsStringSync('''
+schemaVersion: cockpit.test/v2
+kind: case
+id: assertFailCase
+target:
+  platform: flutter
+  targetKind: flutterApp
+  plane: semantic
+steps:
+  - stepId: checkMissing
+    action:
+      type: assertVisible
+      locator:
+        text: Missing Widget
+''');
+      final failOut = p.join(tempDir.path, 'fail_out');
+      final failStdout = StringBuffer();
+      final failStderr = StringBuffer();
+      final failCode = await runVerify(
+        <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/assert_fail.case.yaml',
+          '--platform',
+          'macos',
+          '--isolated',
+          '--github-annotations',
+          '--output-dir',
+          failOut,
+          '--format',
+          'json',
+        ],
+        stdout: failStdout,
+        stderr: failStderr,
+        sessionLauncher:
+            ({
+              required request,
+              required platform,
+              required deviceId,
+              required world,
+              required timeout,
+            }) async {
+              return CockpitVerifyLaunchedSession(
+                appId: 'dev.example.fail',
+                session: CockpitWorkerHealthySession(
+                  sessionId: 's_fail',
+                  targetId: '${platform}_$deviceId',
+                  deviceResourceId: 'device:$platform:$deviceId',
+                  resourceId: 'session:fail',
+                  environment: CockpitTestTargetEnvironment.test,
+                  automationAdapter: RecordingAutomationAdapter(
+                    outcomes: const <bool>[false],
+                  ),
+                  healthCheck: () async => true,
+                ),
+                close: () async {},
+              );
+            },
+      );
+      expect(
+        failCode,
+        cockpitVerifyFailedExitCode,
+        reason:
+            'stdout=${failStdout.toString()} stderr=${failStderr.toString()}',
+      );
+      expect(jsonDecode(failStdout.toString()), isA<Map<String, Object?>>());
+      expect(failStderr.toString(), contains('::error '));
+      expect(File(p.join(failOut, 'handoff.lon')).existsSync(), isTrue);
+      expect(File(p.join(failOut, 'handoff.json')).existsSync(), isTrue);
+
+      // Abnormal app exit collects crash evidence and returns exit code 3.
+      final crashOut = p.join(tempDir.path, 'crash_out');
+      final crashCode = await runVerify(
+        <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/assert_fail.case.yaml',
+          '--platform',
+          'macos',
+          '--isolated',
+          '--output-dir',
+          crashOut,
+          '--format',
+          'json',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+        crashEvidenceCollector: CockpitCrashEvidenceCollector(
+          runCommand: (_, _) async => ProcessResult(0, 0, '', ''),
+        ),
+        sessionLauncher:
+            ({
+              required request,
+              required platform,
+              required deviceId,
+              required world,
+              required timeout,
+            }) async {
+              return CockpitVerifyLaunchedSession(
+                appId: 'dev.example.crash',
+                processName: 'demo_app',
+                appExitCode: () => -6,
+                stderrOutput: () => 'fatal native abort',
+                session: CockpitWorkerHealthySession(
+                  sessionId: 's_crash',
+                  targetId: '${platform}_$deviceId',
+                  deviceResourceId: 'device:$platform:$deviceId',
+                  resourceId: 'session:crash',
+                  environment: CockpitTestTargetEnvironment.test,
+                  automationAdapter: RecordingAutomationAdapter(),
+                  healthCheck: () async => false,
+                ),
+                close: () async {},
+              );
+            },
+      );
+      expect(crashCode, cockpitVerifyInfrastructureExitCode);
+      final crashHandoff = File(
+        p.join(crashOut, 'handoff.json'),
+      ).readAsStringSync();
+      expect(crashHandoff, contains('SIGABRT'));
+      expect(crashHandoff, contains('fatal native abort'));
+
+      // Performance budget violation returns exit code 1.
+      writeCase('perf_ok.case.yaml', 'perfOkCase');
+      File(p.join(tempDir.path, 'perf.yaml')).writeAsStringSync('''
+schemaVersion: cockpit.config/v1
+profiles:
+  perf:
+    platform: macos
+    device: macos
+    cases: [cockpit/e2e/cases/perf_ok.case.yaml]
+    performanceBudget:
+      maxColdStartFirstFrameMs: 300
+''');
+      final perfOut = p.join(tempDir.path, 'perf_out');
+      final perfCode = await runVerify(
+        <String>[
+          'verify',
+          '--config',
+          'perf.yaml',
+          '--profile',
+          'perf',
+          '--isolated',
+          '--output-dir',
+          perfOut,
+          '--format',
+          'json',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+        sessionLauncher:
+            ({
+              required request,
+              required platform,
+              required deviceId,
+              required world,
+              required timeout,
+            }) async {
+              return CockpitVerifyLaunchedSession(
+                performanceReports: <Map<String, Object?>>[
+                  <String, Object?>{
+                    'schema': 'cockpit.performance/v2',
+                    'startup': const <String, Object?>{
+                      'appMs': 10,
+                      'firstMs': 450,
+                      'readyMs': 500,
+                    },
+                    'summary': const <String, Object?>{
+                      'frames': 10,
+                      'jank': 0,
+                      'total': <String, Object?>{
+                        'n': 10,
+                        'p90': 8000,
+                        'p99': 10000,
+                      },
+                    },
+                  },
+                ],
+                session: CockpitWorkerHealthySession(
+                  sessionId: 's_perf',
+                  targetId: '${platform}_$deviceId',
+                  deviceResourceId: 'device:$platform:$deviceId',
+                  resourceId: 'session:perf',
+                  environment: CockpitTestTargetEnvironment.test,
+                  automationAdapter: RecordingAutomationAdapter(),
+                  healthCheck: () async => true,
+                ),
+                close: () async {},
+              );
+            },
+      );
+      expect(perfCode, cockpitVerifyFailedExitCode);
+      expect(
+        File(p.join(perfOut, 'handoff.json')).readAsStringSync(),
+        contains('performanceBudgetExceeded'),
+      );
+
+      // Valid 0-case shard writes canonical v2 bundle without launching an app.
+      var emptyLaunched = false;
+      final emptyOut = p.join(tempDir.path, 'empty_real_out');
+      final emptyCode = await runVerify(
+        <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/perf_ok.case.yaml',
+          '--shard',
+          '2/2',
+          '--isolated',
+          '--output-dir',
+          emptyOut,
+          '--format',
+          'json',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+        sessionLauncher:
+            ({
+              required request,
+              required platform,
+              required deviceId,
+              required world,
+              required timeout,
+            }) async {
+              emptyLaunched = true;
+              throw StateError('Should not launch for 0-case shard');
+            },
+      );
+      expect(emptyCode, cockpitVerifyPassedExitCode);
+      expect(emptyLaunched, isFalse);
+      final emptyBundle = CockpitTestReportBundle.fromJson(
+        jsonDecode(File(p.join(emptyOut, 'report.json')).readAsStringSync()),
+      );
+      expect(emptyBundle.schemaVersion, 'cockpit.report.bundle/v2');
+      expect(emptyBundle.report.cases, isEmpty);
+
+      // Web automation platform returns exit code 2.
+      final webCode = await runVerify(
+        const <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/perf_ok.case.yaml',
+          '--platform',
+          'web',
+          '--isolated',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+      );
+      expect(webCode, cockpitVerifyBlockedExitCode);
+
+      // Symlinked case file is rejected with exit code 2.
+      final linkTarget = File(p.join(tempDir.path, 'outside.case.yaml'))
+        ..writeAsStringSync(
+          File(
+            p.join(
+              tempDir.path,
+              'cockpit',
+              'e2e',
+              'cases',
+              'perf_ok.case.yaml',
+            ),
+          ).readAsStringSync(),
+        );
+      final symlinkPath = p.join(
+        tempDir.path,
+        'cockpit',
+        'e2e',
+        'cases',
+        'linked.case.yaml',
+      );
+      Link(symlinkPath).createSync(linkTarget.path);
+      final symlinkStderr = StringBuffer();
+      final symlinkStdout = StringBuffer();
+      final symlinkCode = await runVerify(
+        <String>[
+          'verify',
+          '--preflight',
+          '--case',
+          'cockpit/e2e/cases/linked.case.yaml',
+          '--format',
+          'json',
+          '--view',
+          'full',
+        ],
+        stdout: symlinkStdout,
+        stderr: symlinkStderr,
+      );
+      expect(symlinkCode, cockpitVerifyBlockedExitCode);
+      expect(symlinkStdout.toString(), contains('symlinkRejected'));
     },
   );
 }

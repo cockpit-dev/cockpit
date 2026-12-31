@@ -1,6 +1,19 @@
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+
 import '../application/cockpit_interaction_recording_service.dart';
 import 'cockpit_cli_runtime.dart';
+import 'cockpit_cli_session_handles.dart';
 import 'cockpit_dev_runtime.dart';
+
+typedef CockpitRecordArtifactReader =
+    Future<List<int>> Function(
+      CockpitCliSessionHandle session, {
+      required String artifactId,
+      required String name,
+      required String mediaType,
+    });
 
 /// Resolves the interaction recorder service behind the `record` command
 /// group.
@@ -12,10 +25,15 @@ import 'cockpit_dev_runtime.dart';
 /// bridge address never leaves the worker. `--endpoint` bypasses the
 /// supervisor for apps launched outside a development session.
 final class CockpitRecordRuntime {
-  CockpitRecordRuntime(this.runtime, this.dev);
+  CockpitRecordRuntime(
+    this.runtime,
+    this.dev, {
+    CockpitRecordArtifactReader? artifactReader,
+  }) : _artifactReader = artifactReader;
 
   final CockpitCliRuntime runtime;
   final CockpitDevRuntime dev;
+  final CockpitRecordArtifactReader? _artifactReader;
 
   /// Resolves the recording service for one recorder operation.
   ///
@@ -25,11 +43,16 @@ final class CockpitRecordRuntime {
     required String action,
     String? session,
     String? endpoint,
+    String? token,
   }) async {
+    if (token != null && endpoint == null) {
+      throw const FormatException('--token can only be used with --endpoint.');
+    }
     if (endpoint != null) {
       return (
         CockpitInteractionRecordingService.forBaseUri(
           _endpointUri(endpoint),
+          authToken: token ?? '',
           requestTimeout: runtime.operationTimeout,
         ),
         cockpitSuccessExitCode,
@@ -66,9 +89,47 @@ final class CockpitRecordRuntime {
       CockpitInteractionRecordingService.forOperations(
         execute: (kind, input) => dev.invoke(resolved, kind, input),
         sessionId: resolved.sessionId,
+        artifactReader:
+            ({
+              required String artifactId,
+              required String name,
+              required String mediaType,
+            }) => (_artifactReader ?? _readArtifactBytes)(
+              resolved,
+              artifactId: artifactId,
+              name: name,
+              mediaType: mediaType,
+            ),
       ),
       cockpitSuccessExitCode,
     );
+  }
+
+  Future<List<int>> _readArtifactBytes(
+    CockpitCliSessionHandle session, {
+    required String artifactId,
+    required String name,
+    required String mediaType,
+  }) async {
+    final tempDir = await Directory.systemTemp.createTemp(
+      'cockpit-record-artifact-',
+    );
+    try {
+      final destination = File(p.join(tempDir.path, p.basename(name)));
+      final receipt = await (await runtime.client())
+          .downloadDevelopmentArtifactToFile(
+            workspaceId: session.workspaceId,
+            sessionId: session.sessionId,
+            artifactId: artifactId,
+            mediaType: mediaType,
+            destination: destination,
+          );
+      return await receipt.file.readAsBytes();
+    } finally {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
   }
 }
 

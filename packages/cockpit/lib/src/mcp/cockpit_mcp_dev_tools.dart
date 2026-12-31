@@ -1,5 +1,10 @@
-import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'dart:convert';
+import 'dart:io';
 
+import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:path/path.dart' as p;
+
+import '../application/cockpit_world_capture_service.dart';
 import '../foundation/cockpit_ids.dart';
 import 'cockpit_mcp_api_resources.dart';
 import 'cockpit_mcp_api_tool.dart';
@@ -110,23 +115,30 @@ List<CockpitMcpTool> cockpitMcpDevTools(
         'actions from one session.',
     annotations: _devReadOnly,
     categories: _devReadCategories,
-    properties: const <String, Object?>{},
-    inputKeys: const <String>{},
+    properties: <String, Object?>{'namespaces': _stringList()},
+    inputKeys: const <String>{'namespaces'},
     defaultTimeoutMs: _defaultDevTimeoutMs,
     kind: 'command.run',
     idempotencyKey: (_) => CockpitIdempotencyKey(
       CockpitSecureTokenGenerator().nextResourceId('d'),
     ),
-    buildInput: (sessionId, _, timeoutMs) => <String, Object?>{
-      'sessionId': sessionId,
-      'command': CockpitCommand(
-        commandId: CockpitSecureTokenGenerator().nextResourceId('d'),
-        commandType: CockpitCommandType.describeApp,
-        snapshotOptions: const CockpitSnapshotOptions(maxTargets: 0),
-        capturePolicy: CockpitCapturePolicy.onFailure,
-        timeoutMs: timeoutMs,
-      ).toJson(),
-      'timeoutMs': timeoutMs,
+    buildInput: (sessionId, arguments, timeoutMs) {
+      final namespaces = _optionalStrings(arguments, 'namespaces');
+      return <String, Object?>{
+        'sessionId': sessionId,
+        'command': CockpitCommand(
+          commandId: CockpitSecureTokenGenerator().nextResourceId('d'),
+          commandType: CockpitCommandType.describeApp,
+          parameters: <String, Object?>{
+            if (namespaces != null && namespaces.isNotEmpty)
+              'namespaces': namespaces,
+          },
+          snapshotOptions: const CockpitSnapshotOptions(maxTargets: 0),
+          capturePolicy: CockpitCapturePolicy.onFailure,
+          timeoutMs: timeoutMs,
+        ).toJson(),
+        'timeoutMs': timeoutMs,
+      };
     },
   ),
   _devSessionTool(
@@ -208,6 +220,112 @@ List<CockpitMcpTool> cockpitMcpDevTools(
   ),
   _devSessionTool(
     client: client,
+    name: 'dev_routes',
+    description: 'List app-registered routes and current route state.',
+    annotations: _devReadOnly,
+    categories: _devReadCategories,
+    properties: const <String, Object?>{},
+    inputKeys: const <String>{},
+    defaultTimeoutMs: _defaultDevTimeoutMs,
+    kind: 'command.run',
+    idempotencyKey: (_) => CockpitIdempotencyKey(
+      CockpitSecureTokenGenerator().nextResourceId('d'),
+    ),
+    buildInput: (sessionId, _, timeoutMs) => <String, Object?>{
+      'sessionId': sessionId,
+      'command': CockpitCommand(
+        commandId: CockpitSecureTokenGenerator().nextResourceId('d'),
+        commandType: CockpitCommandType.describeRoutes,
+        snapshotOptions: const CockpitSnapshotOptions(maxTargets: 0),
+        capturePolicy: CockpitCapturePolicy.onFailure,
+        timeoutMs: timeoutMs,
+      ).toJson(),
+      'timeoutMs': timeoutMs,
+    },
+  ),
+  _devSessionTool(
+    client: client,
+    name: 'dev_goto',
+    description: 'Navigate a live session to an app-registered route path.',
+    annotations: _devCommandWrite,
+    categories: _devCommandCategories,
+    properties: <String, Object?>{
+      'path': _string(),
+      'query': <String, Object?>{
+        'type': 'object',
+        'additionalProperties': const <String, Object?>{'type': 'string'},
+      },
+      'params': _object(),
+      'mode': _enum(const <String>['push', 'replace', 'reset']),
+      'idempotencyKey': _string(),
+    },
+    required: const <String>['path'],
+    inputKeys: const <String>{
+      'path',
+      'query',
+      'params',
+      'mode',
+      'idempotencyKey',
+    },
+    defaultTimeoutMs: _defaultDevTimeoutMs,
+    kind: 'command.run',
+    idempotencyKey: (arguments) => CockpitIdempotencyKey(
+      _optionalString(arguments, 'idempotencyKey') ??
+          CockpitSecureTokenGenerator().nextResourceId('d'),
+    ),
+    buildInput: (sessionId, arguments, timeoutMs) {
+      final path = _requiredString(arguments, 'path');
+      final query = _optionalStringMap(arguments, 'query');
+      final params = _optionalObject(arguments, 'params');
+      final mode = _optionalString(arguments, 'mode');
+      return <String, Object?>{
+        'sessionId': sessionId,
+        'command': CockpitCommand(
+          commandId: CockpitSecureTokenGenerator().nextResourceId('d'),
+          commandType: CockpitCommandType.navigate,
+          parameters: <String, Object?>{
+            'path': path,
+            'query': ?query,
+            'params': ?params,
+            'mode': ?mode,
+          },
+          snapshotOptions: const CockpitSnapshotOptions(maxTargets: 0),
+          capturePolicy: CockpitCapturePolicy.onFailure,
+          timeoutMs: timeoutMs,
+        ).toJson(),
+        'timeoutMs': timeoutMs,
+      };
+    },
+  ),
+  _devSessionTool(
+    client: client,
+    name: 'dev_actions',
+    description: 'List app-registered control actions and their schemas.',
+    annotations: _devReadOnly,
+    categories: _devReadCategories,
+    properties: const <String, Object?>{},
+    inputKeys: const <String>{},
+    defaultTimeoutMs: _defaultDevTimeoutMs,
+    kind: 'command.run',
+    idempotencyKey: (_) => CockpitIdempotencyKey(
+      CockpitSecureTokenGenerator().nextResourceId('d'),
+    ),
+    buildInput: (sessionId, _, timeoutMs) => <String, Object?>{
+      'sessionId': sessionId,
+      'command': CockpitCommand(
+        commandId: CockpitSecureTokenGenerator().nextResourceId('d'),
+        commandType: CockpitCommandType.describeActions,
+        snapshotOptions: const CockpitSnapshotOptions(maxTargets: 0),
+        capturePolicy: CockpitCapturePolicy.onFailure,
+        timeoutMs: timeoutMs,
+      ).toJson(),
+      'timeoutMs': timeoutMs,
+    },
+  ),
+  _devWorldTool(client),
+  _devDiagnoseTool(client),
+  _devSessionTool(
+    client: client,
     name: 'dev_command',
     description:
         'Execute one interactive Cockpit command against a live session.',
@@ -245,6 +363,394 @@ List<CockpitMcpTool> cockpitMcpDevTools(
     },
   ),
 ];
+
+CockpitMcpApiTool _devWorldTool(
+  CockpitMcpClientProvider client,
+) => CockpitMcpApiTool(
+  client: client,
+  name: 'dev_world',
+  description:
+      'Inspect, apply, clear, or capture a deterministic cockpit.world/v1 '
+      'world for one live development session.',
+  toolAnnotations: _devCommandWrite,
+  featureCategories: _devReadCategories,
+  inputSchema: _schema(
+    properties: <String, Object?>{
+      'workspaceId': _string(),
+      'sessionId': _string(),
+      'action': _enum(const <String>['status', 'apply', 'clear', 'capture']),
+      'world': _object(),
+      'persist': _boolean(),
+      'name': _string(),
+      'excludedHosts': _stringList(),
+      'excludedPorts': <String, Object?>{
+        'type': 'array',
+        'maxItems': 64,
+        'items': _integer(minimum: 1, maximum: 65535),
+      },
+      'includeBinary': _boolean(),
+      'includeAssets': _boolean(),
+      'idempotencyKey': _string(),
+      'timeoutMs': _integer(minimum: 1, maximum: _maximumDevTimeoutMs),
+    },
+    required: const <String>['workspaceId', 'sessionId', 'action'],
+  ),
+  action: (api, arguments) async {
+    _only(arguments, const <String>{
+      'workspaceId',
+      'sessionId',
+      'action',
+      'world',
+      'persist',
+      'name',
+      'excludedHosts',
+      'excludedPorts',
+      'includeBinary',
+      'includeAssets',
+      'idempotencyKey',
+      'timeoutMs',
+    });
+    final workspaceId = _requiredString(arguments, 'workspaceId');
+    final sessionId = _requiredString(arguments, 'sessionId');
+    final action = _requiredString(arguments, 'action');
+    final timeoutMs =
+        _optionalInt(arguments, 'timeoutMs') ?? _defaultDevTimeoutMs;
+    if (timeoutMs < 1 || timeoutMs > _maximumDevTimeoutMs) {
+      throw const FormatException('timeoutMs must be between 1 and 300000.');
+    }
+    final deadline = DateTime.now().toUtc().add(
+      Duration(milliseconds: timeoutMs),
+    );
+    final world = _optionalObject(arguments, 'world');
+    final persist = _optionalBool(arguments, 'persist');
+    final name = _optionalString(arguments, 'name');
+    final excludedHosts = _optionalStrings(arguments, 'excludedHosts');
+    final excludedPorts = _optionalPorts(arguments, 'excludedPorts');
+    final includeBinary = _optionalBool(arguments, 'includeBinary');
+    final includeAssets = _optionalBool(arguments, 'includeAssets');
+    final hasCaptureOptions =
+        name != null ||
+        excludedHosts != null ||
+        excludedPorts != null ||
+        includeBinary != null ||
+        includeAssets != null;
+
+    if (action != 'apply' && world != null) {
+      throw const FormatException('world is only allowed for action apply.');
+    }
+    if (action != 'apply' && action != 'clear' && persist != null) {
+      throw const FormatException(
+        'persist is only allowed for action apply or clear.',
+      );
+    }
+    if (action != 'capture' && hasCaptureOptions) {
+      throw const FormatException(
+        'Capture options are only allowed for action capture.',
+      );
+    }
+
+    CockpitIdempotencyKey key() => CockpitIdempotencyKey(
+      _optionalString(arguments, 'idempotencyKey') ??
+          CockpitSecureTokenGenerator().nextResourceId('w'),
+    );
+
+    switch (action) {
+      case 'status':
+        return (await api.executeOperation(
+          CockpitOperationInvocation(
+            kind: 'world.status',
+            workspaceId: workspaceId,
+            input: <String, Object?>{'sessionId': sessionId},
+            deadline: deadline,
+          ),
+        )).toJson();
+      case 'apply':
+        if (world == null) {
+          throw const FormatException('world is required for action apply.');
+        }
+        return (await api.executeOperation(
+          CockpitOperationInvocation(
+            kind: 'world.apply',
+            workspaceId: workspaceId,
+            idempotencyKey: key(),
+            input: <String, Object?>{
+              'sessionId': sessionId,
+              ...world,
+              'persist': ?persist,
+            },
+            deadline: deadline,
+          ),
+        )).toJson();
+      case 'clear':
+        return (await api.executeOperation(
+          CockpitOperationInvocation(
+            kind: 'world.clear',
+            workspaceId: workspaceId,
+            idempotencyKey: key(),
+            input: <String, Object?>{
+              'sessionId': sessionId,
+              'persist': ?persist,
+            },
+            deadline: deadline,
+          ),
+        )).toJson();
+      case 'capture':
+        final network = await api.executeOperation(
+          CockpitOperationInvocation(
+            kind: 'network.read',
+            workspaceId: workspaceId,
+            input: <String, Object?>{
+              'sessionId': sessionId,
+              'includeEntries': true,
+              'maxEntries': 100,
+            },
+            deadline: deadline,
+          ),
+        );
+        if (network.lifecycle != CockpitOperationLifecycle.completed ||
+            network.outcome != CockpitOperationOutcome.succeeded) {
+          return network.toJson();
+        }
+        final rawEntries = network.output?['entries'];
+        final exchanges = <CockpitCapturedHttpExchange>[];
+        final bodyFetchErrors = <Map<String, Object?>>[];
+        if (rawEntries is List<Object?>) {
+          for (final raw in rawEntries) {
+            if (raw is! Map<Object?, Object?>) continue;
+            final entry = CockpitNetworkEntry.fromJson(
+              Map<String, Object?>.from(raw),
+            );
+            if (entry.protocol != CockpitNetworkProtocol.http) continue;
+            final uri = Uri.tryParse(entry.uri);
+            if (uri == null) continue;
+            var responseBody = entry.responseBodyPreview;
+            List<int>? responseBodyBytes;
+            var truncated = entry.responseBodyTruncated;
+            var isBinary = false;
+            final status = entry.statusCode;
+            if (entry.world == null &&
+                status != null &&
+                status >= 200 &&
+                status <= 599 &&
+                status != 204 &&
+                status != 304 &&
+                (uri.isScheme('http') || uri.isScheme('https'))) {
+              try {
+                final bodyOp = await api.executeOperation(
+                  CockpitOperationInvocation(
+                    kind: 'network.body',
+                    workspaceId: workspaceId,
+                    input: <String, Object?>{
+                      'sessionId': sessionId,
+                      'requestId': entry.requestId,
+                      'body': 'response',
+                    },
+                    deadline: deadline,
+                  ),
+                );
+                if (bodyOp.lifecycle == CockpitOperationLifecycle.completed &&
+                    bodyOp.outcome == CockpitOperationOutcome.succeeded) {
+                  final ref =
+                      ((bodyOp.output?['response']
+                                  as Map<Object?, Object?>?)?['artifact']
+                              as Map<Object?, Object?>?)?['artifactRef']
+                          as Map<Object?, Object?>?;
+                  final artifactId = ref?['artifactId'];
+                  final artifactName = ref?['name'];
+                  final mediaType = ref?['mediaType'];
+                  if (artifactId is String &&
+                      artifactName is String &&
+                      mediaType is String) {
+                    final tempDir = await Directory.systemTemp.createTemp(
+                      'cockpit-mcp-world-capture-',
+                    );
+                    try {
+                      final destination = File(
+                        p.join(tempDir.path, p.basename(artifactName)),
+                      );
+                      final receipt = await api
+                          .downloadDevelopmentArtifactToFile(
+                            workspaceId: workspaceId,
+                            sessionId: sessionId,
+                            artifactId: artifactId,
+                            mediaType: mediaType,
+                            destination: destination,
+                          );
+                      final bytes = await receipt.file.readAsBytes();
+                      try {
+                        final decoded = utf8.decode(
+                          bytes,
+                          allowMalformed: false,
+                        );
+                        isBinary = decoded.contains('\u0000');
+                        responseBody = decoded;
+                        responseBodyBytes = isBinary ? bytes : null;
+                      } on FormatException {
+                        responseBody = null;
+                        responseBodyBytes = bytes;
+                        isBinary = true;
+                      }
+                      truncated = false;
+                    } finally {
+                      if (await tempDir.exists()) {
+                        await tempDir.delete(recursive: true);
+                      }
+                    }
+                  }
+                }
+              } on Object catch (error) {
+                bodyFetchErrors.add(<String, Object?>{
+                  'requestId': entry.requestId,
+                  'uri': entry.uri,
+                  'error': '$error',
+                });
+              }
+            }
+            exchanges.add(
+              CockpitCapturedHttpExchange(
+                requestId: entry.requestId,
+                method: entry.method,
+                uri: uri,
+                statusCode: entry.statusCode,
+                responseHeaders: entry.responseHeaders,
+                responseBody: responseBody,
+                responseBodyBytes: responseBodyBytes,
+                responseBodyTruncated: truncated,
+                isBinary: isBinary,
+                worldAnswered: entry.world != null,
+              ),
+            );
+          }
+        }
+        final captured = cockpitBuildCapturedWorld(
+          worldName: name ?? 'captured-$sessionId',
+          exchanges: exchanges,
+          excludedHosts: excludedHosts?.toSet() ?? const <String>{},
+          excludedPorts: excludedPorts?.toSet() ?? const <int>{},
+          includeBinary: includeBinary ?? false,
+          includeAssets: includeAssets ?? false,
+        );
+        return <String, Object?>{
+          'world': captured.world.world,
+          'ruleCount': captured.world.http.length,
+          'includedExchangeCount': captured.includedExchangeCount,
+          'skippedCount': captured.skipped.length,
+          if (captured.skipped.isNotEmpty)
+            'skipped': captured.skipped
+                .map((item) => item.toJson())
+                .toList(growable: false),
+          if (captured.assets.isNotEmpty)
+            'assets': <Object?>[
+              for (final asset in captured.assets)
+                <String, Object?>{
+                  'relativePath': asset.relativePath,
+                  'contentType': asset.contentType,
+                  'sizeBytes': asset.bytes.length,
+                },
+            ],
+          if (bodyFetchErrors.isNotEmpty) 'bodyFetchErrors': bodyFetchErrors,
+          'yaml': captured.yaml,
+        };
+      default:
+        throw FormatException('Unsupported dev_world action "$action".');
+    }
+  },
+);
+
+CockpitMcpApiTool _devDiagnoseTool(CockpitMcpClientProvider client) =>
+    CockpitMcpApiTool(
+      client: client,
+      name: 'dev_diagnose',
+      description:
+          'Collect bounded Flutter session status, UI, error, log, and '
+          'network diagnostics in one call.',
+      toolAnnotations: _devReadOnly,
+      featureCategories: _devReadCategories,
+      inputSchema: _schema(
+        properties: <String, Object?>{
+          'workspaceId': _string(),
+          'sessionId': _string(),
+          'maxErrors': _integer(minimum: 1, maximum: 1000),
+          'maxLines': _integer(minimum: 1, maximum: 5000),
+          'maxNetworkEntries': _integer(minimum: 1, maximum: 1000),
+          'timeoutMs': _integer(minimum: 1, maximum: _maximumDevTimeoutMs),
+        },
+        required: const <String>['workspaceId', 'sessionId'],
+      ),
+      action: (api, arguments) async {
+        _only(arguments, const <String>{
+          'workspaceId',
+          'sessionId',
+          'maxErrors',
+          'maxLines',
+          'maxNetworkEntries',
+          'timeoutMs',
+        });
+        final workspaceId = _requiredString(arguments, 'workspaceId');
+        final sessionId = _requiredString(arguments, 'sessionId');
+        final maxErrors = _optionalInt(arguments, 'maxErrors') ?? 20;
+        final maxLines = _optionalInt(arguments, 'maxLines') ?? 50;
+        final maxNetworkEntries =
+            _optionalInt(arguments, 'maxNetworkEntries') ?? 20;
+        final timeoutMs =
+            _optionalInt(arguments, 'timeoutMs') ?? _defaultDevTimeoutMs;
+        if (timeoutMs < 1 || timeoutMs > _maximumDevTimeoutMs) {
+          throw const FormatException(
+            'timeoutMs must be between 1 and 300000.',
+          );
+        }
+        final deadline = DateTime.now().toUtc().add(
+          Duration(milliseconds: timeoutMs),
+        );
+
+        Future<Map<String, Object?>> probe(
+          String kind,
+          Map<String, Object?> extra,
+        ) async {
+          try {
+            final result = await api.executeOperation(
+              CockpitOperationInvocation(
+                kind: kind,
+                workspaceId: workspaceId,
+                input: <String, Object?>{'sessionId': sessionId, ...extra},
+                deadline: deadline,
+              ),
+            );
+            if (result.lifecycle == CockpitOperationLifecycle.completed &&
+                result.outcome == CockpitOperationOutcome.succeeded) {
+              return result.output ?? const <String, Object?>{};
+            }
+            return <String, Object?>{
+              'available': false,
+              'outcome': result.outcome?.name ?? result.lifecycle.name,
+              if (result.failure != null) 'error': result.failure!.toJson(),
+            };
+          } on Object catch (error) {
+            return <String, Object?>{'available': false, 'error': '$error'};
+          }
+        }
+
+        final results = await Future.wait<Map<String, Object?>>(
+          <Future<Map<String, Object?>>>[
+            probe('session.development.get', const <String, Object?>{}),
+            probe('ui.inspect', const <String, Object?>{'profile': 'standard'}),
+            probe('errors.read', <String, Object?>{'maxErrors': maxErrors}),
+            probe('logs.read', <String, Object?>{'maxLines': maxLines}),
+            probe('network.read', <String, Object?>{
+              'includeEntries': false,
+              'maxEntries': maxNetworkEntries,
+            }),
+          ],
+        );
+        return <String, Object?>{
+          'status': results[0],
+          'ui': results[1],
+          'errors': results[2],
+          'logs': results[3],
+          'network': results[4],
+        };
+      },
+    );
 
 CockpitMcpApiTool _devSessionTool({
   required CockpitMcpClientProvider client,
@@ -325,6 +831,12 @@ Map<String, Object?> _boolean() => const <String, Object?>{'type': 'boolean'};
 
 Map<String, Object?> _object() => const <String, Object?>{'type': 'object'};
 
+Map<String, Object?> _stringList({int maximum = 128}) => <String, Object?>{
+  'type': 'array',
+  'maxItems': maximum,
+  'items': _string(),
+};
+
 Map<String, Object?> _enum(List<String> values) => <String, Object?>{
   'type': 'string',
   'enum': values,
@@ -386,4 +898,41 @@ Map<String, Object?>? _optionalObject(
 ) {
   if (arguments[key] == null) return null;
   return _requiredObject(arguments, key);
+}
+
+List<String>? _optionalStrings(Map<String, Object?> arguments, String key) {
+  final value = arguments[key];
+  if (value == null) return null;
+  if (value is! List<Object?> ||
+      value.any((item) => item is! String || item.trim().isEmpty)) {
+    throw FormatException('$key must be a list of non-empty strings.');
+  }
+  return value.cast<String>().toList(growable: false);
+}
+
+List<int>? _optionalPorts(Map<String, Object?> arguments, String key) {
+  final value = arguments[key];
+  if (value == null) return null;
+  if (value is! List<Object?> ||
+      value.any((item) => item is! int || item < 1 || item > 65535)) {
+    throw FormatException('$key must be a list of valid TCP port integers.');
+  }
+  return value.cast<int>().toList(growable: false);
+}
+
+Map<String, String>? _optionalStringMap(
+  Map<String, Object?> arguments,
+  String key,
+) {
+  final raw = _optionalObject(arguments, key);
+  if (raw == null) return null;
+  final map = <String, String>{};
+  for (final entry in raw.entries) {
+    final value = entry.value;
+    if (value is! String) {
+      throw FormatException('$key.${entry.key} must be a string.');
+    }
+    map[entry.key] = value;
+  }
+  return map;
 }

@@ -1265,10 +1265,13 @@ final class CockpitSystemTestAutomationAdapter
       command.parameters['ignoreRegions'],
       resolveSelector: (selectorJson) async {
         ui ??= await _readSnapshot(_deadline(command));
-        final locator = CockpitTestLocator.fromJson(
-          selectorJson,
-          path: r'$.ignoreRegions',
-        );
+        final selectorText = cockpitExtractIgnoreRegionSelector(selectorJson);
+        final locator = selectorText != null
+            ? _testLocatorFromSelector(CockpitSelector.parse(selectorText))
+            : CockpitTestLocator.fromJson(
+                selectorJson,
+                path: r'$.ignoreRegions',
+              );
         final resolution = _resolve(ui!, locator);
         final resolutionError = _resolutionError(resolution);
         if (resolutionError != null) {
@@ -1309,7 +1312,7 @@ final class CockpitSystemTestAutomationAdapter
     if (captured.error != null) {
       return _failure(command, stopwatch, captured.error!);
     }
-    final comparison = await _visualMatcher.compareScreenshot(
+    final comparison = await _visualMatcher.compareScreenshotAsync(
       screenshotPath: captured.sourcePath!,
       baselineReference: baseline,
       pixelTolerance: pixelTolerance,
@@ -1364,14 +1367,30 @@ final class CockpitSystemTestAutomationAdapter
       },
       'dimensionMismatch': comparison.dimensionMismatch,
     };
+    final visualSignals = cockpitVisualComparisonSignals(comparison);
+    final baseResolution = cropResolution == null
+        ? null
+        : _locatorResolution(cropResolution);
+    final locatorResolution = baseResolution == null
+        ? CockpitLocatorResolution(
+            matchedKind: CockpitLocatorKind.visual,
+            matchedValue: baseline,
+            matchedSignals: visualSignals,
+          )
+        : CockpitLocatorResolution(
+            matchedKind: baseResolution.matchedKind,
+            matchedValue: baseResolution.matchedValue,
+            matchedSignals: <String, String>{
+              ...baseResolution.matchedSignals,
+              ...visualSignals,
+            },
+          );
     return CockpitCommandExecution(
       result: CockpitCommandResult(
         success: comparison.matched,
         commandId: command.commandId,
         commandType: command.commandType,
-        locatorResolution: cropResolution == null
-            ? null
-            : _locatorResolution(cropResolution),
+        locatorResolution: locatorResolution,
         durationMs: stopwatch.elapsedMilliseconds,
         artifacts: artifacts,
         snapshot: snapshot,
@@ -2415,6 +2434,35 @@ void _addArtifact(
     artifacts.add(artifact);
     sourcePaths[artifact.relativePath] = sourcePath;
   }
+}
+
+CockpitTestLocator _testLocatorFromSelector(CockpitLocator locator) {
+  if (locator.ref != null ||
+      locator.cockpitId != null ||
+      locator.semanticId != null ||
+      locator.route != null ||
+      locator.registrationId != null) {
+    throw const FormatException(
+      'ignoreRegions native selector supports key, text, tip, type, path, '
+      'index, and ancestor constraints only.',
+    );
+  }
+  return CockpitTestLocator(
+    text: locator.text,
+    label: locator.tooltip,
+    matchMode: locator.matchMode,
+    testId: locator.key,
+    type: locator.type,
+    path: locator.path,
+    index: locator.index,
+    ancestor: locator.ancestor == null
+        ? null
+        : _testLocatorFromSelector(locator.ancestor!),
+    fallbacks: <CockpitTestLocator>[
+      for (final fallback in locator.fallbacks)
+        _testLocatorFromSelector(fallback),
+    ],
+  );
 }
 
 CockpitCommandError? _resolutionError(CockpitNativeUiResolution resolution) {

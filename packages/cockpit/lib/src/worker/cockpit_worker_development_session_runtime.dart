@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:path/path.dart' as p;
 
 import '../application/cockpit_app_temp_store.dart';
 import '../application/cockpit_app_handle.dart';
@@ -19,7 +21,10 @@ import '../development/cockpit_development_session_supervisor.dart';
 import '../development/cockpit_flutter_run_machine_client.dart';
 import '../development/cockpit_vm_network_profiler.dart';
 import '../platform/android/cockpit_android_device_readiness.dart';
+import '../foundation/cockpit_home.dart';
+import '../foundation/cockpit_host_coordinator.dart';
 import '../foundation/cockpit_ids.dart';
+import '../infrastructure/cockpit_process_manager.dart';
 import '../infrastructure/cockpit_sdk_environment.dart';
 import '../remote/cockpit_android_port_forwarder.dart';
 import '../remote/cockpit_ios_port_forwarder.dart';
@@ -67,6 +72,12 @@ final class CockpitWorkerDevelopmentSessionRuntime {
       Map<String, String>? environment,
     )?
     machineClientAttacher,
+    CockpitHostCoordinator? hostCoordinator,
+    Future<String> Function(
+      List<String> flutterCommand, {
+      String? workingDirectory,
+    })?
+    flutterRootExecutableResolver,
     DateTime Function()? utcNow,
   }) : _appTempStore = appTempStore,
        _defineFile = CockpitRemoteControlDefineFile(appTempStore),
@@ -92,6 +103,8 @@ final class CockpitWorkerDevelopmentSessionRuntime {
        _appReachabilityProbe =
            appReachabilityProbe ?? const CockpitPlatformAppReachability().probe,
        _machineClientAttacher = machineClientAttacher,
+       _hostCoordinator = hostCoordinator,
+       _flutterRootExecutableResolver = flutterRootExecutableResolver,
        _utcNow = utcNow ?? (() => DateTime.now().toUtc());
 
   final CockpitAppTempStore _appTempStore;
@@ -115,16 +128,26 @@ final class CockpitWorkerDevelopmentSessionRuntime {
     Map<String, String>? environment,
   )?
   _machineClientAttacher;
+  final CockpitHostCoordinator? _hostCoordinator;
+  final Future<String> Function(
+    List<String> flutterCommand, {
+    String? workingDirectory,
+  })?
+  _flutterRootExecutableResolver;
   final DateTime Function() _utcNow;
   final Map<String, CockpitDevelopmentSessionSupervisor> _sessions =
       <String, CockpitDevelopmentSessionSupervisor>{};
+  final Map<String, CockpitCoordinatorLeaseHandle> _deviceLeases =
+      <String, CockpitCoordinatorLeaseHandle>{};
   final Map<String, Future<CockpitDevelopmentSessionSupervisor>> _recoveries =
       <String, Future<CockpitDevelopmentSessionSupervisor>>{};
   final Set<String> _reloadsNeedingRelaunch = <String>{};
 
   Future<CockpitLaunchDevelopmentSessionResult> launch(
-    CockpitLaunchDevelopmentSessionRequest request,
-  ) async {
+    CockpitLaunchDevelopmentSessionRequest request, {
+    bool waitDevice = false,
+    bool isolated = false,
+  }) async {
     if (request.authenticationEnabled && request.authToken.isEmpty) {
       throw const FormatException(
         'authenticationEnabled requires a non-empty authToken.',
@@ -147,9 +170,39 @@ final class CockpitWorkerDevelopmentSessionRuntime {
     }
     final supervisorLogPath = _sessionLogStore?.pathFor(developmentSessionId);
     CockpitDevelopmentSessionSupervisor? startupSupervisor;
+    CockpitCoordinatorLeaseHandle? deviceLease;
     var hostPort = request.sessionPort;
     var iosPortForwarded = false;
     try {
+      final leaseKey = _deviceLeaseKey(request.platform, request.deviceId);
+      if (leaseKey != null && !isolated) {
+        final coordinator = _hostCoordinator ?? _defaultHostCoordinator();
+        try {
+          deviceLease = await coordinator.acquire(
+            resourceKey: leaseKey,
+            workspacePath: projectDir,
+            sessionLabel: developmentSessionId,
+            wait: waitDevice,
+            waitTimeout: request.launchTimeout,
+            isolated: isolated,
+          );
+        } on CockpitHostResourceBusyException catch (error) {
+          throw CockpitApplicationServiceException(
+            code: 'deviceBusy',
+            message: error.toString(),
+            details: <String, Object?>{
+              'resourceKey': error.resourceKey,
+              'ownerWorkspacePath': error.ownerWorkspacePath,
+              'ownerPid': error.ownerPid,
+              'sessionLabel': error.sessionLabel,
+              'expiresAtUtc': error.expiresAtUtc.toUtc().toIso8601String(),
+              if (error.leaseId != null) 'leaseId': error.leaseId,
+              if (error.waited != null)
+                'waitedMs': error.waited!.inMilliseconds,
+            },
+          );
+        }
+      }
       await _createSessionLog(developmentSessionId);
       await _logSession(
         developmentSessionId,
@@ -221,7 +274,10 @@ final class CockpitWorkerDevelopmentSessionRuntime {
             deviceId: request.deviceId,
             preferredHostPort: hostPort,
             devicePort: request.sessionPort,
-            flutterExecutable: flutterCommand.last,
+            flutterExecutable: await _resolveIosPortForwardFlutterExecutable(
+              flutterCommand,
+              workingDirectory: projectDir,
+            ),
           );
           iosPortForwarded = true;
         } on Object catch (error) {
@@ -371,6 +427,10 @@ final class CockpitWorkerDevelopmentSessionRuntime {
       final snapshot = await _snapshot(supervisor);
       await _enableNetworkProfiling(snapshot.handle);
       _sessions[developmentSessionId] = supervisor;
+      if (deviceLease != null) {
+        _deviceLeases[developmentSessionId] = deviceLease;
+        deviceLease = null;
+      }
       _reloadsNeedingRelaunch.remove(developmentSessionId);
       return CockpitLaunchDevelopmentSessionResult(
         sessionHandle: snapshot.handle,
@@ -401,6 +461,9 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         }
       }
       await _releaseAppTemp(developmentSessionId);
+      if (deviceLease != null) {
+        await _releaseDeviceLeaseHandle(deviceLease);
+      }
       if (iosPortForwarded) {
         await _releasePortForward(
           platform: request.platform,
@@ -474,6 +537,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
       _reloadsNeedingRelaunch.remove(handle.developmentSessionId);
       await _releaseAppTemp(handle.developmentSessionId);
       await _releasePortForwardForHandle(handle);
+      await _releaseDeviceLease(handle.developmentSessionId);
       await _flushSessionLog(handle.developmentSessionId);
     }
     return _snapshot(supervisor);
@@ -489,6 +553,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
       _reloadsNeedingRelaunch.remove(handle.developmentSessionId);
       await _releaseAppTemp(handle.developmentSessionId);
       await _releasePortForwardForHandle(handle);
+      await _releaseDeviceLease(handle.developmentSessionId);
       await _flushSessionLog(handle.developmentSessionId);
     }
   }
@@ -508,7 +573,9 @@ final class CockpitWorkerDevelopmentSessionRuntime {
 
   Future<void> dispose() async {
     final supervisors = _sessions.values.toList(growable: false);
+    final leases = _deviceLeases.values.toList(growable: false);
     _sessions.clear();
+    _deviceLeases.clear();
     _recoveries.clear();
     _reloadsNeedingRelaunch.clear();
     await Future.wait<void>(
@@ -520,6 +587,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         }
       }),
     );
+    await Future.wait<void>(leases.map(_releaseDeviceLeaseHandle));
     await _iosPortForwarder.close();
     await _flushAllSessionLogs();
   }
@@ -869,6 +937,88 @@ final class CockpitWorkerDevelopmentSessionRuntime {
     } on Object catch (error) {
       await _logCleanupFailure('iOS port forwarding cleanup failed: $error');
     }
+  }
+
+  Future<void> _releaseDeviceLease(String developmentSessionId) async {
+    final lease = _deviceLeases.remove(developmentSessionId);
+    if (lease != null) {
+      await _releaseDeviceLeaseHandle(lease);
+    }
+  }
+
+  Future<void> _releaseDeviceLeaseHandle(
+    CockpitCoordinatorLeaseHandle lease,
+  ) async {
+    try {
+      await lease.release();
+    } on Object catch (error) {
+      await _logCleanupFailure('Device lease release failed: $error');
+    }
+  }
+
+  Future<String> _resolveIosPortForwardFlutterExecutable(
+    List<String> flutterCommand, {
+    required String workingDirectory,
+  }) async {
+    if (flutterCommand.isEmpty) {
+      return _sdkEnvironment.flutterExecutable;
+    }
+    if (flutterCommand.length == 1) {
+      return flutterCommand.first;
+    }
+    final resolver = _flutterRootExecutableResolver;
+    if (resolver != null) {
+      return resolver(flutterCommand, workingDirectory: workingDirectory);
+    }
+    final result = await cockpitRunIsolatedProcess(
+      flutterCommand.first,
+      <String>[...flutterCommand.skip(1), '--version', '--machine'],
+      workingDirectory: Directory(workingDirectory).existsSync()
+          ? workingDirectory
+          : null,
+    );
+    if (result.exitCode != 0) {
+      throw StateError(
+        'Unable to resolve Flutter SDK root from ${flutterCommand.join(' ')}: '
+        '${result.stderr ?? result.stdout}',
+      );
+    }
+    final decoded = jsonDecode('${result.stdout}');
+    if (decoded is! Map<Object?, Object?>) {
+      throw StateError(
+        'Flutter machine output was not an object for '
+        '${flutterCommand.join(' ')}.',
+      );
+    }
+    final root = decoded['flutterRoot'];
+    if (root is! String || root.trim().isEmpty) {
+      throw StateError(
+        'Flutter machine output did not include flutterRoot for '
+        '${flutterCommand.join(' ')}.',
+      );
+    }
+    return p.join(
+      root.trim(),
+      'bin',
+      Platform.isWindows ? 'flutter.bat' : 'flutter',
+    );
+  }
+
+  CockpitHostCoordinator _defaultHostCoordinator() =>
+      CockpitHostCoordinator.forHome(
+        CockpitHomePaths(CockpitHomeResolver.system().resolve()),
+      );
+
+  static String? _deviceLeaseKey(String platform, String deviceId) {
+    final normalizedPlatform = platform.trim().toLowerCase();
+    final normalizedDevice = deviceId.trim();
+    if (normalizedDevice.isEmpty ||
+        normalizedPlatform == 'web' ||
+        normalizedPlatform == 'virtual' ||
+        normalizedDevice.startsWith('remote:')) {
+      return null;
+    }
+    return 'device:$normalizedPlatform:$normalizedDevice';
   }
 
   Future<void> _logCleanupFailure(String message) async {

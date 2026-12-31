@@ -90,6 +90,67 @@ void main() {
     },
   );
 
+  testWidgets(
+    'inspectStyle scoped to an offset child reports global viewport bounds',
+    (tester) async {
+      const targetKey = ValueKey<String>('offset-card');
+      await tester.pumpWidget(
+        CockpitSurface(
+          routeName: '/style-offset',
+          child: MaterialApp(
+            home: Scaffold(
+              body: Padding(
+                padding: const EdgeInsets.only(left: 72, top: 96),
+                child: Container(
+                  key: targetKey,
+                  width: 120,
+                  height: 48,
+                  color: const Color(0xFF334455),
+                  child: const Text('Offset'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final surface = tester.state<CockpitSurfaceState>(
+        find.byType(CockpitSurface),
+      );
+      final executor = InAppCockpitCommandExecutor(
+        registry: surface.registry,
+        rootContextProvider: () => surface.context,
+        postActionSettler: tester.pump,
+        waitTickHandler: tester.pump,
+      );
+      final renderBox = tester.renderObject<RenderBox>(find.byKey(targetKey));
+      final surfaceBox = tester.renderObject<RenderBox>(
+        find.byType(CockpitSurface),
+      );
+      final expectedOffset = renderBox.localToGlobal(
+        Offset.zero,
+        ancestor: surfaceBox,
+      );
+
+      final result = await executor.execute(
+        CockpitCommand(
+          commandId: 'inspect-offset',
+          commandType: CockpitCommandType.inspectStyle,
+          locator: const CockpitLocator(key: 'offset-card'),
+        ),
+      );
+      expect(result.success, isTrue, reason: result.error?.message);
+      final snapshot = CockpitStyleSnapshot.fromJson(result.snapshot);
+      expect(snapshot.nodes, isNotEmpty);
+      final rootNode = snapshot.nodes.first;
+      expect(rootNode.rect.x, expectedOffset.dx);
+      expect(rootNode.rect.y, expectedOffset.dy);
+      expect(rootNode.rect.x, greaterThan(0));
+      expect(rootNode.rect.y, greaterThan(0));
+    },
+  );
+
   testWidgets('assertStyle passes on match and returns structured mismatches', (
     tester,
   ) async {

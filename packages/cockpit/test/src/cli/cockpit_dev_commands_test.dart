@@ -1,14 +1,19 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:args/command_runner.dart';
+import 'package:cockpit/src/cli/cockpit_cli_output.dart';
 import 'package:cockpit/src/cli/cockpit_cli_runtime.dart';
+import 'package:cockpit/src/cli/cockpit_cli_session_handles.dart';
 import 'package:cockpit/src/cli/cockpit_command_runner.dart';
+import 'package:cockpit/src/cli/cockpit_dev_runtime.dart';
 import 'package:cockpit/src/cli/cockpit_update_service.dart';
 import 'package:cockpit/src/application/cockpit_ui_locator_advisor.dart';
 import 'package:cockpit/src/cli/commands/dev_app_commands.dart';
 import 'package:cockpit/src/cli/commands/dev_interaction_commands.dart';
 import 'package:cockpit/src/cli/commands/skill_command.dart';
 import 'package:cockpit/src/foundation/cockpit_locked_json_store.dart';
+import 'package:cockpit/src/foundation/cockpit_permissions.dart';
 import 'package:cockpit/src/foundation/cockpit_version.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:path/path.dart' as p;
@@ -1849,6 +1854,250 @@ void main() {
       );
     },
   );
+
+  test(
+    'dev start, describe-app, world capture, and goto expose Wave 2 flags and preserve string query values',
+    () async {
+      final stdout = StringBuffer();
+      final runner = CockpitCommandRunner(
+        runtime: CockpitCliRuntime(
+          stdoutSink: stdout,
+          stderrSink: StringBuffer(),
+        ),
+      );
+      final dev = runner.commands['dev']!;
+      expect(
+        dev.subcommands['start']!.argParser.options.keys,
+        containsAll(const <String>['world', 'wait-device', 'isolated']),
+      );
+      expect(
+        dev.subcommands['describe-app']!.argParser.options.keys,
+        contains('namespace'),
+      );
+      expect(
+        dev.subcommands['world']!.argParser.options.keys,
+        containsAll(const <String>[
+          'exclude-host',
+          'include-binary',
+          'include-assets',
+        ]),
+      );
+
+      // Verify dev goto --query preserves string "42" and describe-app forwards --namespace.
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit-dev-wave2-',
+      );
+      addTearDown(() => tempDir.delete(recursive: true));
+      final store = CockpitCliSessionHandleStore.file(
+        path: p.join(tempDir.path, 'sessions.json'),
+        permissionHardener: const _NoopPermissionHardener(),
+        directorySyncer: const _NoopDirectorySyncer(),
+      );
+      await store.bindDevelopment(
+        checkoutIdentity: 'a' * 64,
+        checkoutPath: tempDir.path,
+        projectPath: tempDir.path,
+        workspaceId: 'ws-1',
+        sessionId: 'sess-1',
+        targetId: 'target-1',
+        appId: 'app-1',
+        entrypoint: 'cockpit/main.dart',
+        platform: 'macos',
+        deviceId: 'macos',
+      );
+      final runtime = CockpitCliRuntime(
+        workingDirectory: tempDir.path,
+        stdoutSink: stdout,
+        stderrSink: StringBuffer(),
+        sessionHandleStoreProvider: () async => store,
+      );
+      final recordedCommands = <CockpitCommand>[];
+      final now = DateTime.utc(2026);
+      final devRuntime = CockpitDevRuntime(
+        runtime,
+        operationInvoker: (handle, kind, input) async {
+          if (kind == 'command.run') {
+            recordedCommands.add(
+              CockpitCommand.fromJson(
+                Map<String, Object?>.from(
+                  input['command']! as Map<Object?, Object?>,
+                ),
+              ),
+            );
+          }
+          return CockpitOperationResult(
+            operationId: 'op-1',
+            workspaceId: handle.workspaceId,
+            kind: kind,
+            lifecycle: CockpitOperationLifecycle.completed,
+            outcome: CockpitOperationOutcome.succeeded,
+            submittedAt: now,
+            startedAt: now,
+            finishedAt: now,
+            output: kind == 'session.development.get'
+                ? <String, Object?>{
+                    'sessionId': handle.sessionId,
+                    'targetId': handle.targetId,
+                    'appId': handle.appId,
+                    'status': const <String, Object?>{
+                      'state': 'ready',
+                      'appReachable': true,
+                      'remoteSessionReachable': true,
+                    },
+                  }
+                : const <String, Object?>{'ok': true},
+          );
+        },
+      );
+      final cmdRunner = CommandRunner<int>('cockpit', 'test')
+        ..addCommand(cockpitDevGotoCommand(runtime, devRuntime))
+        ..addCommand(cockpitDevDescribeAppCommand(runtime, devRuntime));
+      expect(
+        await cmdRunner.run(const <String>[
+          'goto',
+          '/orders',
+          '--session',
+          '1',
+          '--query',
+          'id=42',
+          '--query',
+          'flag=true',
+          '--mode',
+          'push',
+        ]),
+        cockpitSuccessExitCode,
+      );
+      expect(recordedCommands.last.commandType, CockpitCommandType.navigate);
+      expect(recordedCommands.last.parameters['query'], <String, Object?>{
+        'id': '42',
+        'flag': 'true',
+      });
+
+      expect(
+        await cmdRunner.run(const <String>[
+          'describe-app',
+          '--session',
+          '1',
+          '--namespace',
+          'auth',
+          '--namespace',
+          'cart',
+        ]),
+        cockpitSuccessExitCode,
+      );
+      expect(recordedCommands.last.commandType, CockpitCommandType.describeApp);
+      expect(recordedCommands.last.parameters['namespaces'], const <String>[
+        'auth',
+        'cart',
+      ]);
+
+      // Verify compact projectors for inspect-style, routes, goto, and actions.
+      const renderer = CockpitCliOutputRenderer();
+      Map<String, Object?> compact(String action, Map<String, Object?> state) =>
+          jsonDecode(
+                renderer.renderJson(
+                  command: 'dev.$action',
+                  data: <String, Object?>{
+                    'ok': true,
+                    'action': action,
+                    'state': state,
+                    'session': '1',
+                  },
+                  view: CockpitCliOutputView.brief,
+                ),
+              )
+              as Map<String, Object?>;
+
+      expect(
+        compact('inspect-style', const <String, Object?>{
+          'snapshot': <String, Object?>{
+            'viewportWidth': 390,
+            'viewportHeight': 844,
+            'devicePixelRatio': 3,
+            'nodes': <Object?>[
+              <String, Object?>{
+                'widgetType': 'Text',
+                'text': 'Title',
+                'extra': 'drop-me',
+              },
+            ],
+          },
+        }),
+        allOf(
+          containsPair('viewportWidth', 390),
+          containsPair('nodes', <Object?>[
+            <String, Object?>{'widgetType': 'Text', 'text': 'Title'},
+          ]),
+        ),
+      );
+      expect(
+        compact('routes', const <String, Object?>{
+          'actionResult': <String, Object?>{
+            'adapter': 'custom',
+            'routes': <Object?>['/home', '/orders'],
+          },
+        }),
+        allOf(containsPair('adapter', 'custom'), containsPair('count', 2)),
+      );
+      expect(
+        compact('goto', const <String, Object?>{
+          'actionResult': <String, Object?>{
+            'navigated': true,
+            'path': '/orders',
+            'currentRoute': '/orders',
+            'query': <String, String>{'id': '42'},
+          },
+        }),
+        allOf(
+          containsPair('navigated', true),
+          containsPair('currentRoute', '/orders'),
+          isNot(contains('query')),
+        ),
+      );
+      expect(
+        compact('actions', const <String, Object?>{
+          'actionResult': <String, Object?>{
+            'actions': <Object?>[
+              <String, Object?>{
+                'name': 'setLocale',
+                'description': 'Switch locale',
+                'schema': <String, Object?>{'type': 'object'},
+              },
+            ],
+          },
+        }),
+        allOf(
+          containsPair('count', 1),
+          containsPair('actions', <Object?>[
+            <String, Object?>{
+              'name': 'setLocale',
+              'description': 'Switch locale',
+            },
+          ]),
+        ),
+      );
+    },
+  );
+}
+
+final class _NoopPermissionHardener implements CockpitPermissionHardener {
+  const _NoopPermissionHardener();
+
+  @override
+  CockpitPermissionPolicy get policy => CockpitPermissionPolicy.posixOwnerOnly;
+
+  @override
+  Future<void> hardenDirectory(Directory directory) async {}
+
+  @override
+  Future<void> hardenFile(File file) async {}
+}
+
+final class _NoopDirectorySyncer implements CockpitDirectorySyncer {
+  const _NoopDirectorySyncer();
+
+  @override
+  Future<void> sync(String directoryPath) async {}
 }
 
 File _cockpitPubspecFile() {

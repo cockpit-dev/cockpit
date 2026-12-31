@@ -1,10 +1,15 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
+import 'package:cockpit/cockpit.dart';
+import 'package:cockpit_console/src/providers/core_providers.dart';
 import 'package:cockpit_console/src/providers/interaction_recorder_provider.dart';
 import 'package:cockpit_console/src/providers/session_monitor_models.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
   test('connect resolves the client and reports the idle status', () async {
@@ -787,6 +792,244 @@ void main() {
       expect(client.statusCalls, 2); // Command poll, no double read.
     });
   });
+
+  test(
+    'SupervisorInteractionRecorderClient wires artifactReader to download full bodies',
+    () => HttpOverrides.runWithHttpOverrides(() async {
+      final created = await Directory.systemTemp.createTemp(
+        'cockpit-console-recorder-artifact-',
+      );
+      final home = Directory(p.normalize(await created.resolveSymbolicLinks()));
+      final artifactRequests = <String>[];
+      const fullBody = '{"ok":true,"payload":"full-body-from-artifact"}';
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async {
+        await server.close(force: true);
+        if (await home.exists()) await home.delete(recursive: true);
+      });
+      server.listen((request) async {
+        final response = request.response;
+        final path = request.uri.path;
+        final text = await utf8.decoder.bind(request).join();
+        final body = text.isEmpty
+            ? null
+            : jsonDecode(text) as Map<Object?, Object?>;
+        if (request.method == 'GET' &&
+            (path == '/_cockpit/health' || path == '/api/v2/server')) {
+          response.statusCode = HttpStatus.ok;
+          response.headers.contentType = ContentType.json;
+          response.write(
+            jsonEncode(
+              CockpitServerInfo(
+                instanceId: 'console-recorder-test',
+                apiVersion: CockpitApiVersion(major: 2, minor: 0),
+                engineVersion: '4.10.0',
+                startedAt: DateTime.now().toUtc(),
+              ).toJson(),
+            ),
+          );
+          await response.close();
+          return;
+        }
+        if (request.method == 'GET' &&
+            path ==
+                '/api/v2/workspaces/ws-1/sessions/session-1/artifacts/art-1') {
+          artifactRequests.add(path);
+          final bodyBytes = utf8.encode(fullBody);
+          response.statusCode = HttpStatus.ok;
+          response.headers
+            ..contentType = ContentType.parse('application/json')
+            ..contentLength = bodyBytes.length
+            ..set(
+              'Digest',
+              'sha-256=3976dd6404ad3f3695aff7ad5f7c050d5105d6b8151a0ee12b373833f68d7dfa',
+            );
+          response.add(bodyBytes);
+          await response.close();
+          return;
+        }
+        if (request.method == 'GET' &&
+            path == '/api/v2/workspaces/ws-1/operations') {
+          final descriptors = <Map<String, Object?>>[
+            _workspaceOperationDescriptor('network.read'),
+            _workspaceOperationDescriptor('network.body'),
+            _workspaceOperationDescriptor('recorder.export'),
+          ];
+          response.statusCode = HttpStatus.ok;
+          response.headers.contentType = ContentType.json;
+          response.write(
+            jsonEncode(<String, Object?>{
+              'items': descriptors,
+              'totalCount': descriptors.length,
+            }),
+          );
+          await response.close();
+          return;
+        }
+        if (request.method == 'POST' &&
+            path == '/api/v2/workspaces/ws-1/operations') {
+          final kind = body?['kind'] as String? ?? '';
+          final now = DateTime.now().toUtc();
+          final output = switch (kind) {
+            'network.read' => <String, Object?>{
+              'entries': <Map<String, Object?>>[
+                <String, Object?>{
+                  'requestId': 'req-1',
+                  'protocol': 'http',
+                  'method': 'GET',
+                  'uri': 'https://api.example.test/profile',
+                  'startedAt': now.toIso8601String(),
+                  'statusCode': 200,
+                  'state': 'complete',
+                  'responseHeaders': <String, Object?>{
+                    'content-type': 'application/json',
+                  },
+                  'responseBodyPreview': '{"ok":true,"pay',
+                  'responseBodyTruncated': true,
+                },
+              ],
+            },
+            'network.body' => <String, Object?>{
+              'response': <String, Object?>{
+                'artifact': <String, Object?>{
+                  'artifactRef': <String, Object?>{
+                    'artifactId': 'art-1',
+                    'name': 'response-body.json',
+                    'mediaType': 'application/json',
+                  },
+                },
+              },
+            },
+            'recorder.export' => CockpitRecordedFlowBundle(
+              session: CockpitInteractionRecordingSession(
+                sessionId: 'r-1',
+                phase: CockpitRecorderPhase.stopped,
+                startedAt: now,
+                endedAt: now,
+                stepCount: 1,
+                unresolvedCount: 0,
+              ),
+              steps: <CockpitInteractionStep>[_step('s1')],
+              caseDocument: CockpitTestCase(
+                id: 'recorded-r1',
+                target: CockpitTestTargetRequirements(
+                  platform: 'flutter',
+                  targetKind: 'flutterApp',
+                  plane: CockpitTestPlane.semantic,
+                ),
+                steps: <CockpitTestStepTemplate>[
+                  CockpitTestStepTemplate(
+                    stepId: 'st1',
+                    operation: CockpitTestActionOperationTemplate(
+                      CockpitTestActionTemplate(
+                        kind: CockpitTestActionKind.tap,
+                        locator: CockpitTestLocatorTemplate(
+                          testId: CockpitTestTemplateValue.literal(
+                            's1',
+                            expectedType: CockpitTestValueType.string,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ).toJson(),
+              caseYaml: _caseYaml,
+            ).toJson(),
+            _ => <String, Object?>{'phase': 'idle'},
+          };
+          response.statusCode = HttpStatus.ok;
+          response.headers.contentType = ContentType.json;
+          response.write(
+            jsonEncode(
+              CockpitOperationResult(
+                operationId: 'op-$kind',
+                kind: kind,
+                lifecycle: CockpitOperationLifecycle.completed,
+                outcome: CockpitOperationOutcome.succeeded,
+                submittedAt: now,
+                startedAt: now,
+                finishedAt: now,
+                workspaceId: 'ws-1',
+                output: output,
+              ).toJson(),
+            ),
+          );
+          await response.close();
+          return;
+        }
+        response.statusCode = HttpStatus.notFound;
+        await response.close();
+      });
+
+      final paths = CockpitHomePaths(home.path);
+      final identity = await const CockpitSystemProcessIdentityProbe()
+          .readStartIdentity(pid);
+      await CockpitDaemonDiscoveryStore(
+        paths: paths,
+        permissionHardener: const CockpitPosixPermissionHardener(),
+        directorySyncer: const _NoopDirectorySyncer(),
+      ).write(
+        CockpitDaemonDiscovery(
+          instanceId: 'console-recorder-test',
+          processId: pid,
+          processStartIdentity: identity!,
+          endpoint: Uri.parse('http://127.0.0.1:${server.port}'),
+          bearerToken: 'console-recorder-token-0123456789abcdef',
+          apiMajor: 2,
+          apiMinor: 0,
+          engineVersion: '4.10.0',
+          startedAt: DateTime.now().toUtc(),
+          authorizationMode: CockpitAuthorizationMode.yolo,
+        ),
+      );
+      final api = CockpitSupervisorApiClient(
+        lifecycle: CockpitDaemonLifecycleClient(
+          paths: paths,
+          executable: 'dart',
+          daemonArguments: const <String>[],
+          restartArguments: const <String>[],
+          permissionHardener: const CockpitPosixPermissionHardener(),
+          directorySyncer: const _NoopDirectorySyncer(),
+          requiredEngineVersion: '4.10.0',
+        ),
+      );
+      final recorder = SupervisorInteractionRecorderClient(
+        ConsoleSupervisorClient.fromApi(api),
+        _key,
+      );
+      final exported = await recorder.exportFlow(captureWorld: true);
+
+      expect(artifactRequests, <String>[
+        '/api/v2/workspaces/ws-1/sessions/session-1/artifacts/art-1',
+      ]);
+      expect(exported.worldYaml, contains('full-body-from-artifact'));
+    }, _RealHttpOverrides()),
+  );
+}
+
+final class _RealHttpOverrides extends HttpOverrides {}
+
+Map<String, Object?> _workspaceOperationDescriptor(String kind) =>
+    CockpitOperationDescriptor(
+      kind: kind,
+      title: kind,
+      description: kind,
+      scope: CockpitOperationScope.workspace,
+      mutationClass: CockpitMutationClass.readOnly,
+      idempotency: CockpitIdempotencyBehavior.optional,
+      executionMode: CockpitOperationExecutionMode.synchronous,
+      defaultTimeoutMs: 5000,
+      maximumTimeoutMs: 30000,
+      requestSchemaRef: r'#/$defs/request',
+      responseSchemaRef: r'#/$defs/response',
+    ).toJson();
+
+final class _NoopDirectorySyncer implements CockpitDirectorySyncer {
+  const _NoopDirectorySyncer();
+
+  @override
+  Future<void> sync(String path) async {}
 }
 
 const _key = SessionMonitorKey(workspaceId: 'ws-1', sessionId: 'session-1');

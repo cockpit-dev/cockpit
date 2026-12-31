@@ -39,6 +39,46 @@ final class CockpitWorldAssetStore {
   int _lruBytes = 0;
   int _totalBytes = 0;
   int _tempCounter = 0;
+  Future<void>? _opChain;
+
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final previous = _opChain;
+    final completer = Completer<void>();
+    final nextChain = completer.future;
+    _opChain = nextChain;
+
+    Future<T> run() {
+      late final Future<T> result;
+      try {
+        result = action();
+      } on Object {
+        if (identical(_opChain, nextChain)) {
+          _opChain = null;
+        }
+        completer.complete();
+        rethrow;
+      }
+      return result.whenComplete(() {
+        if (identical(_opChain, nextChain)) {
+          _opChain = null;
+        }
+        completer.complete();
+      });
+    }
+
+    if (previous == null) {
+      return run();
+    }
+    return previous.then((_) => run());
+  }
+
+  void _recomputeTotalBytes() {
+    var total = 0;
+    for (final size in _sizes.values) {
+      total += size;
+    }
+    _totalBytes = total;
+  }
 
   /// Total bytes currently stored across all retained assets.
   int get totalBytes => _totalBytes;
@@ -107,8 +147,21 @@ final class CockpitWorldAssetStore {
     String expectedSha256,
     Stream<List<int>> stream, {
     int? contentLength,
+  }) => _serialized(
+    () => _putStreamUnlocked(
+      expectedSha256,
+      stream,
+      contentLength: contentLength,
+    ),
+  );
+
+  Future<int> _putStreamUnlocked(
+    String expectedSha256,
+    Stream<List<int>> stream, {
+    int? contentLength,
   }) async {
     final digest = validateSha256(expectedSha256);
+    _recomputeTotalBytes();
     final existingSize = _sizes[digest] ?? 0;
     final baseTotal = _totalBytes - existingSize;
 
@@ -209,7 +262,7 @@ final class CockpitWorldAssetStore {
         await tempFile.rename(target.path);
         tempFile = null;
         _sizes[digest] = written;
-        _totalBytes = baseTotal + written;
+        _recomputeTotalBytes();
         if (!cacheOverflow && memoryBuilder != null) {
           _putLru(digest, memoryBuilder.takeBytes());
         } else {
@@ -219,7 +272,7 @@ final class CockpitWorldAssetStore {
         final bytes = memoryBuilder!.takeBytes();
         _memoryOnly[digest] = bytes;
         _sizes[digest] = bytes.length;
-        _totalBytes = baseTotal + bytes.length;
+        _recomputeTotalBytes();
       }
       return written;
     } on Object {
@@ -278,7 +331,7 @@ final class CockpitWorldAssetStore {
 
   /// Removes every asset not referenced in [activeSha256s] from memory and disk
   /// (including stray temporary upload files).
-  void retainOnly(Set<String> activeSha256s) {
+  Future<void> retainOnly(Set<String> activeSha256s) => _serialized(() async {
     final toRemove = <String>[
       for (final key in _sizes.keys)
         if (!activeSha256s.contains(key)) key,
@@ -286,8 +339,9 @@ final class CockpitWorldAssetStore {
     for (final digest in toRemove) {
       _memoryOnly.remove(digest);
       _evictLruEntry(digest);
-      _removeTrackedSize(digest);
+      _sizes.remove(digest);
     }
+    _recomputeTotalBytes();
     final diskDir = _directory;
     if (diskDir == null || !diskDir.existsSync()) {
       return;
@@ -309,10 +363,10 @@ final class CockpitWorldAssetStore {
     } on FileSystemException {
       // Best-effort asset garbage collection.
     }
-  }
+  });
 
   /// Removes all stored assets from memory and disk.
-  void clear() => retainOnly(const <String>{});
+  Future<void> clear() => retainOnly(const <String>{});
 
   void _indexExistingDiskAssets() {
     final diskDir = _directory;
@@ -335,8 +389,8 @@ final class CockpitWorldAssetStore {
         }
         final length = entity.lengthSync();
         _sizes[name] = length;
-        _totalBytes += length;
       }
+      _recomputeTotalBytes();
     } on FileSystemException {
       // Unreadable directory leaves the index empty until an upload succeeds.
     }
@@ -355,7 +409,7 @@ final class CockpitWorldAssetStore {
     tempFile.writeAsBytesSync(bytes);
     tempFile.renameSync(target.path);
     _sizes[digest] = bytes.length;
-    _totalBytes = nextTotal;
+    _recomputeTotalBytes();
     _putLru(digest, bytes);
   }
 
@@ -381,12 +435,8 @@ final class CockpitWorldAssetStore {
   }
 
   void _removeTrackedSize(String digest) {
-    final removed = _sizes.remove(digest);
-    if (removed != null) {
-      _totalBytes -= removed;
-      if (_totalBytes < 0) {
-        _totalBytes = 0;
-      }
+    if (_sizes.remove(digest) != null) {
+      _recomputeTotalBytes();
     }
   }
 

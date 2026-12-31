@@ -319,6 +319,54 @@ void main() {
       expect(found.jsonBody?['responseBody'], '{"status":"done"}');
     },
   );
+
+  test(
+    'PUT /world/assets/<sha256> enforces idle bodyReadTimeout with 408 and Connection: close',
+    () async {
+      final controller = CockpitWorldController(
+        transports: <CockpitWorldTransport>[CockpitHttpWorldTransport()],
+      );
+      final server = CockpitRemoteSessionServer(
+        configuration: const CockpitRemoteSessionConfiguration(
+          enabled: true,
+          host: '127.0.0.1',
+          port: 0,
+        ),
+        bodyReadTimeout: const Duration(milliseconds: 120),
+        statusProvider: () async => throw StateError('unused'),
+        snapshotProvider: ({required options}) async =>
+            throw StateError('unused'),
+        commandExecutor: (_) async => throw StateError('unused'),
+        startRecording: (_) async => throw StateError('unused'),
+        stopRecording: () async => throw StateError('unused'),
+        worldControllerProvider: () => controller,
+      );
+      await server.start();
+      addTearDown(server.close);
+
+      final uri = server.baseUri!;
+      const digest =
+          'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+      final socket = await Socket.connect(uri.host, uri.port);
+      addTearDown(socket.destroy);
+      socket.write(
+        'PUT /world/assets/$digest HTTP/1.1\r\n'
+        'Host: ${uri.host}:${uri.port}\r\n'
+        'Content-Type: application/octet-stream\r\n'
+        'Content-Length: 100\r\n'
+        '\r\n',
+      );
+      await socket.flush();
+
+      final raw = await utf8.decoder
+          .bind(socket)
+          .join()
+          .timeout(const Duration(seconds: 2));
+      expect(raw, contains('HTTP/1.1 408 Request Timeout'));
+      expect(raw.toLowerCase(), contains('connection: close'));
+      expect(controller.assets.contains(digest), isFalse);
+    },
+  );
 }
 
 CockpitRemoteSessionEndpointHandler _handler([

@@ -33,8 +33,10 @@ Cockpit 让 AI 操作正在运行的应用，而不是对截图猜测。Flutter 
   MCP 以 `--capture-world`、`--generate-assertions` 和 `--verify` 导出双 YAML
   `cockpit.test/v2` 用例与脱敏世界文件。
 - **无状态 CI 与性能门禁。** 支持 `cockpit init`、`cockpit doctor`、无需守护进程
-  的 `cockpit verify`（DAG `--shard`、`--wait-device` / `--isolated` 多项目协调）、
-  `cockpit report merge`，以及 `cockpit perf compare|merge` 性能回归门禁。
+  的 `cockpit verify`（进程内执行并输出 `cockpit.report.bundle/v2` 与失败时的
+  `handoff.lon`，支持 `--preflight`、`--github-annotations`、DAG `--shard` 与
+  `--wait-device` / `--isolated`）、`cockpit report merge`，以及
+  `cockpit perf compare|merge` 性能回归门禁。
 - **覆盖真实边界。** 支持系统弹窗、原生页面、platform view、WebView、deep link、日志、
   运行时错误和 network evidence，覆盖 Android、iOS、macOS、Linux、Windows 与 Web。
 - **为 AI 节省上下文。** 默认输出简洁 LON；需要解析时再用 JSON 或 YAML。大树和证据只
@@ -47,7 +49,7 @@ Cockpit 让 AI 操作正在运行的应用，而不是对截图猜测。Flutter 
 在完成纯 Dart bridge 入口或可选独立开发 module 接入的 Flutter 项目中执行：
 
 ```bash
-cockpit dev start
+cockpit dev start --world cockpit/worlds/offline.yaml
 cockpit dev inspect "Save"
 cockpit dev tap "Save"
 cockpit dev type "hello" --into "Message"
@@ -160,12 +162,16 @@ cockpit suite run --file suites/regression.yaml --idempotency-key regression-loc
 
 对于不需要常驻 Supervisor 的无状态 CI 流水线，可使用 `cockpit init` 脚手架、
 `cockpit doctor` 体检、`cockpit verify --profile smoke --shard 1/3 --output-dir reports`
-（支持 `--wait-device` 与 `--isolated` 多项目宿主机协调）、`cockpit report merge`
+进程内执行分片验证（支持 `--preflight` 仅编译与分片预检而不启动应用、
+`--github-annotations`，以及 `--wait-device` / `--isolated` 宿主机协调；输出规范
+`cockpit.report.bundle/v2` 并在失败时生成 `handoff.lon`）、`cockpit report merge`
 合并分片，以及 `cockpit perf compare` / `cockpit perf merge` 性能门禁。
+`cockpit case run` 与 `cockpit suite run` 同样支持 `--wait-device` 和 `--isolated`。
 
-使用 `cockpit serve-mcp`（或 `cockpit_mcp`）启动 MCP，包含 `dev_*` 类型化工具
-（`dev_inspect`、`dev_inspect_style`、`dev_describe_app`、`dev_network_read`、
-`dev_errors_read`、`dev_logs_read`、`dev_command`）。REST 客户端先从
+使用 `cockpit serve-mcp`（或 `cockpit_mcp`）启动 MCP，包含 12 个 `dev_*` 类型化工具
+（`dev_inspect`、`dev_inspect_style`、`dev_describe_app`（支持可选 `namespaces`）、
+`dev_network_read`、`dev_errors_read`、`dev_logs_read`、`dev_world`、`dev_routes`、
+`dev_goto`、`dev_actions`、`dev_diagnose`、`dev_command`）。REST 客户端先从
 `/api/v2/operations/schema` 读取 operation descriptor，再执行对应命令；认证 SSE 提供
 可恢复的 run event。Cockpit Console 使用同一套公开资源，可同时监听多个 development
 session，展示 World/扩展徽章、`unmatchedHints` 与四模式视觉差异检视器（并排、

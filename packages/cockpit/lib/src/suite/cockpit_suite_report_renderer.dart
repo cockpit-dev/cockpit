@@ -999,7 +999,9 @@ List<_VisualDiffSet> _extractVisualDiffSets(
       _ => current,
     };
   }
-  final details = step?.error?.details;
+  final details =
+      step?.error?.details ??
+      _visualDetailsFromSignals(step?.locatorResolution?.matchedSignals);
   final actualSize = details?['actualSize'];
   final actualWidth = actualSize is Map<Object?, Object?>
       ? _asPositiveInt(actualSize['width'])
@@ -1063,6 +1065,51 @@ List<_VisualDiffSet> _extractVisualDiffSets(
     );
   }
   return null;
+}
+
+Map<String, Object?>? _visualDetailsFromSignals(Map<String, String>? signals) {
+  if (signals == null || signals.isEmpty) return null;
+  final mode = signals['comparisonMode'];
+  final rawRatio = signals['differingPixelRatio'];
+  final rawSize = signals['actualSize'];
+  final rawRegions = signals['diffRegions'];
+  if (mode == null &&
+      rawRatio == null &&
+      rawSize == null &&
+      rawRegions == null) {
+    return null;
+  }
+  final details = <String, Object?>{};
+  if (mode != null && mode.isNotEmpty) {
+    details['comparisonMode'] = mode;
+  }
+  if (rawRatio != null) {
+    final parsed = double.tryParse(rawRatio);
+    if (parsed != null && parsed.isFinite) {
+      details['differingPixelRatio'] = parsed;
+    }
+  }
+  if (rawSize != null) {
+    try {
+      final decoded = jsonDecode(rawSize);
+      if (decoded is Map<Object?, Object?>) {
+        details['actualSize'] = decoded;
+      }
+    } on FormatException {
+      // Ignore malformed signal metadata.
+    }
+  }
+  if (rawRegions != null) {
+    try {
+      final decoded = jsonDecode(rawRegions);
+      if (decoded is List<Object?>) {
+        details['diffRegions'] = decoded;
+      }
+    } on FormatException {
+      // Ignore malformed signal metadata.
+    }
+  }
+  return details.isEmpty ? null : details;
 }
 
 List<_VisualDiffRegionView> _readDiffRegions(Object? raw) {
@@ -1136,10 +1183,10 @@ String _renderVisualDiff(_VisualDiffSet set) {
 <div class="vdiff-head">
   <div class="vdiff-title"><strong>${_html(set.label)}</strong>${metaParts.isEmpty ? '' : '<span class="vdiff-meta">${_html(metaParts.join(' · '))}</span>'}</div>
   <div class="vdiff-controls"><div class="vdiff-tabs" role="group" aria-label="Visual comparison mode">
-    <button type="button" class="vdiff-btn" data-vdiff-mode="side-by-side" aria-pressed="true">并排对比</button>
-    <button type="button" class="vdiff-btn" data-vdiff-mode="curtain" aria-pressed="false">卷帘滑块</button>
-    <button type="button" class="vdiff-btn" data-vdiff-mode="onion" aria-pressed="false">洋葱皮叠图</button>
-    <button type="button" class="vdiff-btn" data-vdiff-mode="heatmap" aria-pressed="false">差异热力图</button>
+    <button type="button" class="vdiff-btn" data-vdiff-mode="side-by-side" aria-pressed="true">Side-by-Side</button>
+    <button type="button" class="vdiff-btn" data-vdiff-mode="curtain" aria-pressed="false">Slider</button>
+    <button type="button" class="vdiff-btn" data-vdiff-mode="onion" aria-pressed="false">Onion Skin</button>
+    <button type="button" class="vdiff-btn" data-vdiff-mode="heatmap" aria-pressed="false">Diff Heatmap</button>
   </div></div>
 </div>
 <label class="vdiff-slider-bar" data-vdiff-bar="curtain"><span>Split</span><input type="range" min="0" max="100" value="50" data-vdiff-split aria-label="Curtain split percentage"><output data-vdiff-split-out>50%</output></label>
