@@ -1,5 +1,21 @@
 # Changelog
 
+## 5.0.0
+
+- **Breaking:** Replaced legacy `dev mock` workflows with canonical
+  `cockpit.world/v1` host control (`cockpit dev world apply|clear|status|capture`),
+  world asset handling, and case/suite world steps.
+- Added `CockpitHostCoordinator`, stateless `cockpit verify` with DAG
+  sharding, `cockpit report merge`, `cockpit init`, and `cockpit doctor`.
+- Added VisualMatcher v2 with 4-mode perceptual HTML visual diff reports
+  and `assertStyle` / `assertWorldHits` runner support.
+- Unified operation contracts, expanded MCP dev tools, optimized
+  Supervisor stores, refactored runtime registry modules, and hardened
+  workspace sandboxing, app session clients, system-control security,
+  multi-monitor coordinates, and Web CDP handling.
+- Bumped `cockpitVersion` and the Android driver `versionName` to
+  `5.0.0`, and synchronized cross-package dependencies to `^5.0.0`.
+
 ## 4.14.4
 
 - Re-stamps the version surfaces 4.14.3 shipped stale: the runtime

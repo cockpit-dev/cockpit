@@ -4,7 +4,7 @@ void main() {
   final server = CockpitServerInfo(
     instanceId: 'supervisorExample',
     apiVersion: CockpitApiVersion(major: 2, minor: 0),
-    engineVersion: '2.0.0',
+    engineVersion: '5.0.0',
     startedAt: DateTime.utc(2026, 7, 20),
     features: <CockpitFeatureDescriptor>[
       CockpitFeatureDescriptor(

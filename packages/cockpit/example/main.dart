@@ -15,7 +15,14 @@ Future<void> main(List<String> args) async {
   stdout.writeln('  cockpit dev start');
   stdout.writeln('  cockpit dev status');
   stdout.writeln('  cockpit dev inspect');
+  stdout.writeln('  cockpit dev world status');
   stdout.writeln('  cockpit dev screenshot');
+  stdout.writeln('  cockpit verify --profile smoke --shard 1/3');
+  stdout.writeln(
+    '  cockpit report merge --inputs shard-1,shard-2 --out merged',
+  );
+  stdout.writeln('  cockpit init --dry-run');
+  stdout.writeln('  cockpit doctor');
   stdout.writeln('  cockpit case list');
   stdout.writeln('  cockpit_mcp');
   stdout.writeln('');

@@ -57,10 +57,28 @@ duplicate or stale registrations without changing the short handle.
 cockpit dev status
 cockpit dev tap "Documents"
 cockpit dev wait
+cockpit dev world apply --file cockpit/worlds/offline.yaml
+cockpit dev inspect-style '[key="title"]'
+cockpit dev routes
+cockpit dev goto /tasks/42
+cockpit dev actions
 cockpit dev viewport 800x600
 cockpit dev screenshot
 cockpit dev diagnose
 ```
+
+Use `cockpit dev world apply|status|clear|capture` for `cockpit.world/v1`
+deterministic worlds (L1 HTTP/SSE/WebSocket, L2 environment, L3 platform
+channels, L4 fixtures, and open `extensions`). Pass `--transient` to keep a
+change to the running launch instead of persisting across hot restarts. Use
+`cockpit dev inspect-style` for live style snapshots, and `cockpit dev
+routes|goto|actions|app-action` to drive registered `CockpitAppExtension`
+adapters. For stateless CI verification without a running daemon, use
+`cockpit init`, `cockpit doctor`, `cockpit verify` (with DAG `--shard`,
+`--wait-device`, `--isolated`), `cockpit report merge`, and
+`cockpit perf compare|merge`. When MCP is active, prefer typed `dev_*` tools
+(`dev_inspect`, `dev_inspect_style`, `dev_describe_app`, `dev_network_read`,
+`dev_errors_read`, `dev_logs_read`, `dev_command`).
 
 Use exact text by default. An ambiguous locator fails and returns bounded
 candidates. `dev wait` is UI-only by default; add `--network` only when the
@@ -180,9 +198,13 @@ Read secondary native capabilities from the `system` profile returned by
 
 Visual templates and screenshot baselines must resolve inside the registered
 workspace. Screenshot assertions produce actual, baseline, and diff files in
-the report bundle. Express before/after behavior with suite fixtures, case
-`setup`/`finally`, step `evidence`, and explicit `startRecording`/
-`stopRecording` boundaries.
+the report bundle backed by an interactive 4-mode HTML diff viewer
+(side-by-side, curtain slider, onion-skin overlay, and diff heatmap). Express
+before/after behavior with suite fixtures, case `setup`/`finally`, `world`/
+`clearWorld` steps, `assertWorldHits`, `assertStyle`, `assertNoRuntimeErrors`,
+step `evidence`, and explicit `startRecording`/`stopRecording` boundaries.
+Recorder 2.0 exports both a case YAML and a redacted `cockpit.world/v1` file
+with `cockpit record export --capture-world --generate-assertions --verify`.
 
 For a suite, download the complete report artifact set into one directory and
 preserve its relative paths. Read `summary.md` for a bounded terminal handoff,

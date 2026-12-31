@@ -1,5 +1,17 @@
 # Changelog
 
+## 5.0.0
+
+- Aligned `consoleVersion` (`lib/src/foundation/console_version.dart`),
+  package version, and Cockpit dependencies with `5.0.0`.
+- Added `SettingsScreen` with persisted preferences, `RunReportPanel`
+  and `DualImageDiffView` for run reports and 4-mode screenshot diffs,
+  session monitor world status and extension summary cards, upgraded
+  Recorder 2.0 controls/timeline/export views, and ACP MCP attach
+  options.
+- Removed the unused `kache` and `kache_hive_ce` dependencies after
+  retiring `response_cache.dart`.
+
 ## 4.14.4
 
 - Aligned the Console package version with the unified Cockpit 4.14.4

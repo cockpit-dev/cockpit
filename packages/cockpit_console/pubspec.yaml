@@ -1,7 +1,7 @@
 name: cockpit_console
 description: Desktop GUI client for Cockpit E2E automation with AI and declarative modes.
 publish_to: none
-version: 4.14.4
+version: 5.0.0
 
 environment:
   sdk: '>=3.8.0 <4.0.0'
@@ -12,8 +12,8 @@ resolution: workspace
 dependencies:
   acpd: ^1.0.0
   acpd_io: ^1.0.0
-  cockpit: ^4.14.4
-  cockpit_protocol: ^4.14.4
+  cockpit: ^5.0.0
+  cockpit_protocol: ^5.0.0
   collection: ^1.19.1
   file_picker: ^11.0.3
   flutter:
@@ -24,8 +24,6 @@ dependencies:
   flutter_riverpod: ^3.0.0
   hive_ce: ^2.19.3
   hooks_riverpod: ^3.0.0
-  kache: ^2.0.0
-  kache_hive_ce: ^2.0.0
   lucide_icons_flutter: ^3.1.15
   path: ^1.9.0
   slang: ^4.19.0
@@ -33,7 +31,7 @@ dependencies:
   yaml: ^3.1.3
 
 dev_dependencies:
-  flutter_cockpit: ^4.14.4
+  flutter_cockpit: ^5.0.0
   flutter_lints: ^6.0.0
   flutter_test:
     sdk: flutter

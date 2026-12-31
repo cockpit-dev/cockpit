@@ -12,6 +12,8 @@ lifecycle. CLI, MCP, GUI, and third-party clients use the same public contract.
 | Authenticated HTTP/SSE API | `packages/cockpit_protocol/openapi/cockpit.v2.openapi.json` |
 | Foundation DTOs | `packages/cockpit_protocol/schema/cockpit.foundation.v2.schema.json` |
 | Case, suite, and project documents | `packages/cockpit_protocol/schema/cockpit.test.v2.schema.json` |
+| Deterministic worlds (L1–L4 + extensions) | `packages/cockpit_protocol/schema/cockpit.world.v1.schema.json` |
+| Performance reports | `packages/cockpit_protocol/schema/cockpit.performance.v2.schema.json` |
 | Dart DTOs and strict codecs | `package:cockpit_protocol/cockpit_protocol.dart` |
 
 Generated schemas and Dart constants must remain byte-for-byte synchronized.
@@ -56,7 +58,12 @@ resources are resolved through Supervisor-owned indexes, never through global
   WebSocket internally, but that transport is not a client API. Captured app
   WebSocket activity is network evidence, not a control channel.
 - CLI and MCP are thin clients. They do not construct drivers or application
-  services in process.
+  services in process. MCP exposes typed `dev_*` inspection and control tools
+  (`dev_inspect`, `dev_inspect_style`, `dev_describe_app`, `dev_network_read`,
+  `dev_errors_read`, `dev_logs_read`, `dev_command`) over the same boundary.
+- Stateless CI verification (`cockpit verify`) executes `cockpit.config/v1`
+  plans directly without requiring a persistent `cockpitd`, coordinating shared
+  devices through the host coordinator (`--wait-device` / `--isolated`).
 - `cockpit_worker` is private Supervisor infrastructure and is not a public
   client transport.
 
@@ -85,12 +92,20 @@ For a launched target, `target.inspect` returns the secondary driver profile as
 `output.systemControl`.
 
 The shared actions include semantic and native gestures, text and clipboard
-editing, waits, assertions, evidence, explicit recording lifecycles, system
-control, bounded location travel, visual template location, and screenshot
-baseline comparison. Template and baseline paths are workspace-confined.
-Screenshot comparison publishes actual, baseline, and diff files rather than
-embedding binary data. Suite fixtures, case `setup`/`finally`, step evidence,
-and explicit recording boundaries compose the execution lifecycle.
+editing (`setClipboard`), waits (including runtime events), assertions
+(`assertStyle`, `assertWorldHits`, `assertNoRuntimeErrors`), deterministic
+world control (`world` / `clearWorld` via `world.apply`, `world.clear`,
+`world.status`), `CockpitAppExtension` navigation and lifecycle (`navigate`,
+`describeRoutes`, `describeActions`, `appAction`, `openDeepLink`,
+`simulateLifecycle`), live style inspection (`ui.inspectStyle` /
+`inspectStyle`), evidence, explicit recording lifecycles, system control,
+bounded location travel, visual template location, and perceptual or exact
+screenshot baseline comparison. Template and baseline paths are
+workspace-confined. Screenshot comparison publishes actual, baseline, and diff
+files rendered in an interactive 4-mode HTML diff viewer (side-by-side,
+curtain slider, onion-skin overlay, and diff heatmap) rather than embedding
+binary data. Suite fixtures, case `setup`/`finally`, step evidence, and
+explicit recording boundaries compose the execution lifecycle.
 
 ## Report Bundle
 

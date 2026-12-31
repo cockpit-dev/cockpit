@@ -13,16 +13,25 @@ not link Supervisor application services into the app process.
 - Concurrent development-session monitoring with project, entrypoint,
   platform, device, lifecycle, route, and bridge identity.
 - On-demand session views for mounted UI, startup/runtime logs, bounded network
-  activity and bodies, newest-first activity timeline, runtime errors, and
-  diagnostics. Detail reads are lazy and retained activity is bounded so long
-  sessions do not grow memory without limit.
+  activity and bodies, active `CockpitWorld` and app-extension badges,
+  `unmatchedHints` diagnostics, newest-first activity timeline, runtime errors,
+  and diagnostics. Detail reads are lazy and retained activity is bounded so
+  long sessions do not grow memory without limit.
 - LON, JSON, and YAML case/suite authoring, validation, and execution.
 - Durable run submission, resumable live events, cancellation, terminal state,
-  and report-backed results.
+  report-backed results, and an interactive 4-mode visual diff inspector
+  (side-by-side, curtain slider, onion-skin overlay, and diff heatmap).
+- Interaction recording with dual-YAML export (`captureWorld` and
+  `generateAssertions` options) producing replayable cases and redacted
+  `cockpit.world/v1` declarations.
 - Advertised operation discovery with exact schema-aware LON, JSON, or YAML
   inputs.
+- Dedicated Settings screen covering Supervisor connection state, daemon
+  authorization mode selection, theme/locale preferences, and optional
+  auto-attach for `cockpit serve-mcp`.
 - ACP assistant sessions with streaming conversation updates, tool calls,
-  permissions, attachments, and session lifecycle controls.
+  permissions, attachments, one-click `cockpit serve-mcp` attachment, and
+  session lifecycle controls.
 - Responsive desktop navigation, light/dark themes, and English or Simplified
   Chinese UI.
 

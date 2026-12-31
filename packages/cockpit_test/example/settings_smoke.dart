@@ -53,6 +53,37 @@ final saveSettingsAndVerify = CockpitTestScenario(
   },
 );
 
+/// Scenarios can also scope deterministic `cockpit.world/v1` state and inspect
+/// or assert resolved UI styles through the 5.0 parity helpers.
+final saveSettingsWithWorldAndStyle = CockpitTestScenario(
+  id: 'save-settings-world-style',
+  metadata: const <String, Object?>{'surface': 'settings'},
+  body: (tester) async {
+    final world = CockpitWorld.fromJson(const <String, Object?>{
+      'schemaVersion': 'cockpit.world/v1',
+      'world': 'settings-saved',
+      'http': <Map<String, Object?>>[
+        <String, Object?>{
+          'id': 'saveProfile',
+          'method': 'POST',
+          'path': '/api/profile',
+          'status': 200,
+          'json': <String, Object?>{'saved': true},
+        },
+      ],
+    });
+    await tester.withWorld(world, () async {
+      await tester.tap('Save');
+      await tester.assertWorldHits('saveProfile', minHits: 1, maxHits: 1);
+      final style = await tester.inspectStyle(target: 'Saved');
+      cockpitExpectEquals(style.nodes.isNotEmpty, true);
+      await tester.assertStyle('Saved', const <String, Object?>{
+        'fontSize': 14,
+      }, tolerance: 4);
+    });
+  },
+);
+
 /// Bare scenarios each become a case named after the scenario id; crossing the
 /// locale matrix happens once, not per target.
 final settingsSmokeSuite = CockpitTestSuiteProgram(
@@ -61,7 +92,7 @@ final settingsSmokeSuite = CockpitTestSuiteProgram(
     CockpitLocaleProfile('en-US'),
     CockpitLocaleProfile('zh-CN'),
   ],
-  scenarios: <CockpitTestScenario>[saveSettings],
+  scenarios: <CockpitTestScenario>[saveSettings, saveSettingsWithWorldAndStyle],
 );
 
 void main() {

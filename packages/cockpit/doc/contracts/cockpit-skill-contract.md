@@ -14,6 +14,16 @@ verification using Cockpit public client surfaces.
 - Keep visual templates and screenshot baselines inside the workspace, and mix
   semantic steps with advertised system actions for Flutter/native stacks when
   available.
+- Use `cockpit.world/v1` declarations (`cockpit dev world`, `world` /
+  `clearWorld` steps, `world.apply` / `world.clear` / `world.status`) instead
+  of ad-hoc backend patches or undeclared interceptors.
+- Use `dev inspect-style` / `assertStyle` for layout and styling claims,
+  `dev routes` / `dev goto` / `dev actions` for `CockpitAppExtension` hooks,
+  and `assertNoRuntimeErrors` / `expectPerformanceBudget` for health and
+  performance gates.
+- Prefer stateless `cockpit verify` (with DAG `--shard`, `--wait-device`, or
+  `--isolated`) and `cockpit report merge` in CI; prefer `dev_*` MCP tools
+  when operating over MCP.
 - Use `cockpit.test/v2` case/suite documents for reusable validation.
 - Observe terminal run state and structured errors before judging success.
 - Read only digest-checked artifacts referenced by the canonical report.

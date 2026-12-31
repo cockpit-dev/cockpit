@@ -10,7 +10,8 @@ normal Flutter loop.
 - [Mixed-stack boundaries](#mixed-stack-boundaries)
 - [Recovery](#recovery)
 - [Locators](#locators)
-- [Mock HTTP](#mock-http)
+- [Deterministic worlds](#deterministic-worlds)
+- [Style, extensions, CI, and perf](#style-extensions-ci-and-perf)
 - [Timeouts](#timeouts)
 - [Parallel projects](#parallel-projects)
 - [Advanced operations](#advanced-operations)
@@ -346,15 +347,28 @@ For a visible claim, take one current screenshot after the terminal state. For
 an animation-specific visual claim, capture only named checkpoints; do not emit
 or retain every frame.
 
-## Mock HTTP
+## Deterministic Worlds
 
-A mock scenario is one YAML, JSON, or LON document that makes the running app
-answer matching HTTP requests itself; every other request still reaches the
-network. Keep scenarios in `cockpit/mocks/`, next to the Cockpit entrypoint,
-which is `mocks/` when the project itself is the shell:
+A `cockpit.world/v1` document (YAML, JSON, or LON) unifies four deterministic
+layers plus an open `extensions` map inside the running app:
+
+- **L1 (`http` / `ws`)**: intercept HTTP (inline responses, scripted SSE,
+  response patches, delays, hit limits, aborts, digest-addressed binary assets)
+  and WebSocket frames.
+- **L2 (`environment`)**: override locale, brightness, text scale, platform,
+  viewport, safe area, and feature flags.
+- **L3 (`channel`)**: intercept or emit method/event platform channel traffic
+  with blocked-channel safety guards.
+- **L4 (`fixtures`)**: dispatch named seed fixtures to extension handlers.
+- **Extensions (`extensions`)**: deliver custom JSON payloads to registered
+  `CockpitWorldTransport` implementations.
+
+Keep world files in `cockpit/worlds/` next to the Cockpit entrypoint:
 
 ```yaml
-scenario: checkout-error
+schemaVersion: cockpit.world/v1
+world: checkout-error
+unmatchedPolicy: passthrough
 http:
   - id: cart-slow
     method: GET
@@ -367,31 +381,43 @@ http:
     body: {message: upstream unavailable}
 ```
 
-`id` and `path` are required. `*` matches within one path segment and `**`
-across segments; `method`, `host` with an optional port, and `query` narrow a
-rule. The first matching rule answers the request, `times` limits how many it
-answers, and `abort: true` fails the connection instead. A `body` object is
-sent as JSON and a string as `text/plain`; a scenario holds at most 64 rules.
-
 ```bash
-cockpit dev mock
-cockpit dev mock --file cockpit/mocks/checkout-error.yaml
-cockpit dev mock --input '{scenario: slow http: [{id: cart path: /api/cart delayMs: 2000}]}'
-cockpit dev mock clear
+cockpit dev world status
+cockpit dev world apply --file cockpit/worlds/checkout-error.yaml
+cockpit dev world apply --input '{schemaVersion: cockpit.world/v1 world: slow http: [{id: cart path: /api/cart delayMs: 2000}]}'
+cockpit dev world capture --name checkout-live --out cockpit/worlds/checkout-live.yaml
+cockpit dev world clear
 ```
 
-`--file` is relative to the working directory. Without a scenario, `dev mock`
-reports whether the session can mock, the scenario in effect with a hit count
-per rule, and the project's scenario files. Mocked requests appear in
-`dev network` with a `mock` marker and keep their status, so a mocked 500 is
-still a failed request.
+`--file` is relative to the working directory. `dev world status` reports
+active state, supported `worldTransports`, per-rule `hits`, `unmatchedHints`,
+and available world files. World-answered requests appear in `dev network` with
+a `world` marker and keep their status, so a 500 remains a failed request.
 
-A change is what `dev restart` and the next `dev start` start from. Cockpit
-keeps it with the project and device in its own state, never in the
-repository. Add `--transient` to keep a change to the current run of the app.
-`declaredMock` names the scenario the next launch would start from whenever
-it differs from the one in effect. Clear the scenario once the real network
-is needed again.
+Changes persist across `dev restart` and future launches in isolated
+per-launch storage (with optional bootstrap gating). Add `--transient` to keep
+`apply` or `clear` scoped to the current launch only. Clear the world once the
+real environment is needed again.
+
+## Style, Extensions, CI, And Perf
+
+```bash
+cockpit dev inspect-style '[key="title"]' --max-nodes 50
+cockpit dev routes
+cockpit dev goto /tasks/42 --query tab=history --mode push
+cockpit dev actions
+cockpit record export --out flow.case.yaml --capture-world --generate-assertions --verify
+cockpit init --dry-run
+cockpit doctor
+cockpit verify --profile smoke --shard 1/3 --output-dir reports --wait-device
+cockpit report merge --inputs shard-1,shard-2,shard-3 --out merged-report
+cockpit perf compare --baseline base.json --current cur.json --budget budget.yaml --out reports/perf
+cockpit perf merge --inputs shard-1/perf.json,shard-2/perf.json --out reports/perf/merged.json
+cockpit daemon logs --follow
+```
+
+Use `--isolated` instead of `--wait-device` inside isolated CI containers
+where global host-coordinator waiting is unnecessary.
 
 ## Timeouts
 

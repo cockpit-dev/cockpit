@@ -244,7 +244,12 @@ flutter run --target main.dart
 - 截图和录屏请求
 - 交互录制、replay 验证与用例导出
 - 远程会话状态与命令端点
-- HTTP mock 场景，可从宿主下发并跨重启保留
+- 确定性 `CockpitWorld`（`cockpit.world/v1`）运行时，统一覆盖 L1 HTTP/SSE/WebSocket、
+  L2 环境、L3 平台通道、L4 Fixtures 与开放 `extensions`
+- 统一 `CockpitAppExtension` 扩展宿主，用于状态贡献、控制动作、组件适配、路由导航、
+  空闲检测与命令拦截
+- 单遍 `CockpitStyleInspector` 实时样式快照采集
+- 纯 Dart 入口与 `dart:io` 隔离，兼容 Web 与 Wasm 编译
 
 ### 交互录制器
 
@@ -291,31 +296,67 @@ build/raster/vsync/总耗时、p50/p90/p99/最大值、jank、cache 峰值；集
 VM timeline 和 GC 统计请使用 `flutter_cockpit_test` 的 `cockpit.profile`；不支持的
 平台会返回 unavailable，不会用猜测值填充。
 
-### HTTP mock
+### 确定性世界（`CockpitWorld`）
 
-`dart:io` 网络观测器还能让运行中的应用直接用 mock 场景应答 HTTP，这样无需改动
-服务端、也无需应用代码，就能进入后端报错、空数据或慢响应的状态。远程会话状态通过
-`httpMock` 声明这一能力：web 没有 `HttpOverrides`，自定义网络观测器不经过
-Cockpit，这两种情况下为 false。`cockpit` CLI、`mock.apply` 与 `mock.clear` 操作、
-以及用例里的 `mock` 步骤，都通过 `POST /mock/apply` 和 `POST /mock/clear`
-下发场景。命中的请求不会离开应用，但会像其它请求一样进入网络索引，并带上应答它的
-场景与规则。
+`CockpitWorld`（`cockpit.world/v1`）用一份声明式文档统一控制运行中应用的四个
+确定性层级以及开放的 `extensions` 扩展槽：
 
-场景随启动通过 `FLUTTER_COCKPIT_MOCK_SCENARIO` dart define 进入应用，并在
-`runApp` 之前装好，因此第一个请求就已经被应答。之后的每次变更都写进应用临时目录里的
-一条记录，记录名取自 `FLUTTER_COCKPIT_REMOTE_LAUNCH_ID` define，由下一个 isolate
-读回：热重启会保留变更后的场景，清除也同样生效，不会退回到启动时那个已经过期的
-define。对于不是由 Cockpit 启动的运行，`mockRestart.launchScenario`
-以场景 JSON 提供启动场景：
+- **L1（`http` / `ws`）**：`dart:io` 网络观测器拦截匹配的 HTTP 请求（内联响应、
+  脚本化 SSE 流、响应 patch、延迟、命中上限、连接中止，以及通过
+  `PUT /world/assets/<sha256>` 上传的摘要寻址二进制资源）和 WebSocket 流。命中的
+  请求不会离开应用，并会在网络索引中附带 `CockpitWorldMarker`。
+- **L2（`environment`）**：通过运行时绑定覆写语言、明暗模式、字号缩放、平台、
+  视口、安全区与 feature flags。
+- **L3（`channel`）**：支持双绑定的平台通道拦截与合成事件派发，并内置高危通道
+  安全阻断。
+- **L4（`fixtures`）**：将具名种子 fixture 分发给扩展注册的处理器。
+- **扩展（`extensions`）**：将自定义 JSON payload 分发给已注册的
+  `CockpitWorldTransport` 实现。
+
+远程会话状态通过 `world` 与 `worldTransports` 报告当前生效的世界与可用层级
+（Web 缺少 `HttpOverrides`，自定义网络观测器不经过 Cockpit 时也不支持 HTTP
+拦截）。`cockpit dev world apply|status|clear|capture` CLI、`world.apply` /
+`world.clear` / `world.status` 操作、用例里的 `world` / `clearWorld` 步骤，以及
+测试端的 `applyWorld` / `clearWorld` / `withWorld` 辅助方法均通过
+`POST /world/apply`、`POST /world/clear` 与 `GET /world/status` 驱动。
+
+冷启动支持 bootstrap 闸门：启用 `FLUTTER_COCKPIT_AWAIT_BOOTSTRAP`（或通过
+`worldRestart.awaitBootstrap` 覆写）时，`FlutterCockpit.ensureInitialized` 会
+最多等待 `worldRestart.bootstrapTimeout`，直到收到 `POST /bootstrap/release`
+后再继续启动业务代码。后续变更保存在独立的
+`cockpit-world/<launchId>/state.json` 目录（及 `assets/`）中，按
+`FLUTTER_COCKPIT_REMOTE_LAUNCH_ID` 或 `worldRestart.directory` 隔离，使热重启
+保留生效的世界与清除状态，且不会受限于 CLI dart-define 长度上限。对于不是由
+Cockpit 启动的运行，通过 `worldRestart.launchWorld` 提供初始世界 JSON：
 
 ```dart
 const FlutterCockpitConfiguration(
-  mockRestart: FlutterCockpitMockRestartConfiguration(
-    launchScenario:
-        '{"scenario":"offline","http":[{"id":"feed","path":"/feed","status":503}]}',
+  worldRestart: FlutterCockpitWorldRestartConfiguration(
+    launchWorld:
+        '{"schemaVersion":"cockpit.world/v1","world":"offline","http":[{"id":"feed","path":"/feed","status":503}]}',
   ),
 )
 ```
+
+### 应用扩展与样式检查
+
+在 `FlutterCockpitConfig.extensions`（或 `FlutterCockpitConfiguration.extensions`）
+中注册统一的 `CockpitAppExtension`，即可在 `cockpit/` 内挂载
+`CockpitStateContributor`、`CockpitControlAction`、`CockpitWidgetAdapter`、
+`CockpitNavigationAdapter`、`CockpitIdleContributor` 与
+`CockpitCommandInterceptor`，无需修改生产 `lib/` 代码。导航适配器支持
+`describeRoutes`、`navigate`（`cockpit dev routes` / `cockpit dev goto`）与
+`openDeepLink`；控制动作支持带输入 schema 和安全副作用声明的
+`describeActions` / `appAction`（`cockpit dev actions` /
+`cockpit dev app-action`）。
+
+`CockpitStyleInspector` 对实时 Element 树执行单遍 `O(n)` 遍历（提前裁剪离屏、
+offstage、零尺寸与完全透明子树），为 `inspectStyle`（`cockpit dev inspect-style`）
+与 `assertStyle` 生成有界的 `CockpitStyleSnapshot`。
+
+在 Web 与 Wasm 目标上，`package:flutter_cockpit/flutter_cockpit.dart` 保持不含
+`dart:io` 导入；`dart:io` 的 HTTP 与 World 实现通过条件导出和 Flutter 入口
+（`package:flutter_cockpit/flutter_cockpit_flutter.dart`）隔离。
 
 ### 开发期性能插件
 

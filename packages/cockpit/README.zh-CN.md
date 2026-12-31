@@ -101,6 +101,12 @@ cockpit dev tap 'FilledButton["Save"]'
 cockpit dev type "hello" --into '@message'
 cockpit dev scroll "Activity"
 cockpit dev open "myapp://tasks/42"
+cockpit dev world apply --file cockpit/worlds/offline.yaml
+cockpit dev world status
+cockpit dev inspect-style '[key="title"]'
+cockpit dev routes
+cockpit dev goto /tasks/42
+cockpit dev actions
 cockpit dev describe-app
 cockpit dev app-action setThemeMode mode=dark
 cockpit dev wait
@@ -140,6 +146,18 @@ iOS universal link 或 HTTP(S) URL；之后用 `dev wait` 和 `dev inspect` 验�
 触边后自动反向，并按 inner → outer 显示嵌套滚动祖先。默认 `nearest` 会验证真实
 hit-test，并可滚动避开固定 Flutter 叠层。成功执行 `dev reload` 会开始新的 runtime
 diagnostic generation：旧错误不再让当前证据失败，reload 后的新错误仍会正常报告。
+
+使用 `dev world apply|status|clear|capture` 管理 `cockpit.world/v1` 声明（L1
+HTTP/SSE/WebSocket、L2 环境、L3 平台通道、L4 Fixtures 与开放 `extensions`）；
+加 `--transient` 时变更仅作用于当前运行，不跨热重启保留；`capture` 可将实时
+流量抓取为脱敏 YAML 世界文件。使用 `dev inspect-style` 获取单遍实时样式快照，
+使用 `dev routes`、`dev goto` 和 `dev actions` 发现并调用 `CockpitAppExtension`
+注册的路由适配器与控制动作。
+
+交互录制 2.0 可在 `cockpit record export` 上传入 `--capture-world`、
+`--generate-assertions` 和 `--verify`（可选 `--world-out`），同时生成可回放用例
+与脱敏 `cockpit.world/v1` 声明。调试时可使用 `cockpit daemon logs --follow` 实时
+跟踪追加的 daemon 日志。
 
 ## 显式资源 Workspace
 
@@ -365,11 +383,28 @@ profile 选择；尺寸不一致代表 profile 错误或布局回归，不会自
 suite fixture、case `setup`/`finally`、step `evidence` 和显式录屏操作在实际拥有该
 生命周期的作用域组合表达。
 
-## Foreground CI
+## Foreground 与无状态 CI
 
-CI 与交互模式共用同一 HTTP API 和 worker boundary。foreground 模式管理 daemon
-生命周期，注册传入 checkout，提交 `CockpitRunSubmission` JSON，等待 terminal run
-truth，并按 outcome 返回进程状态。
+无状态 CI 无需常驻 Supervisor 即可直接执行：
+
+```bash
+cockpit init --dry-run
+cockpit doctor
+cockpit verify --profile smoke --shard 1/3 --output-dir reports --github-summary
+cockpit report merge --inputs shard-1,shard-2,shard-3 --out merged-report
+cockpit perf compare --baseline base.json --current cur.json --budget budget.yaml --out reports/perf
+cockpit perf merge --inputs shard-1/perf.json,shard-2/perf.json --out reports/perf/merged.json
+```
+
+`cockpit verify` 读取 `cockpit.yaml`（`cockpit.config/v1`），按 DAG 执行分片并输出
+`report.json`、`junit.xml` 与 `summary.md`，通过宿主机协调器协调多项目共享设备
+（`--wait-device` 等待忙碌设备，`--isolated` 在隔离容器内跳过全局宿主机等待）。
+`cockpit perf compare` 生成 `perf-diff.json`、`perf-diff.lon` 和 `perf-trend.html`
+并校验性能预算。
+
+由 Supervisor 托管的 foreground 模式与交互模式共用同一 HTTP API 和 worker
+boundary。foreground 模式管理 daemon 生命周期，注册传入 checkout，提交
+`CockpitRunSubmission` JSON，等待 terminal run truth，并按 outcome 返回进程状态。
 
 ```bash
 cockpitd \
@@ -436,6 +471,8 @@ cockpit serve-mcp --profile dart
 
 MCP 提供 server、capabilities、roots、workspaces、operations、targets、documents、
 cases、suites、workspace runs 和 artifacts 的 bounded resources；tools 覆盖 target 生命周期、
+直接开发检查与控制（`dev_inspect`、`dev_inspect_style`、`dev_describe_app`、
+`dev_network_read`、`dev_errors_read`、`dev_logs_read`、`dev_command`）、
 case/suite 验证执行、run list/get/cancel/events、artifact list 和校验式 artifact 文件下载。`run_events`
 带有有限读取超时并返回 `afterSequence`，活动中的事件流可以继续恢复而不会无限占用 MCP 请求。所有调用都经过认证
 Supervisor HTTP boundary，MCP 进程不直接构造 application services。
@@ -459,7 +496,8 @@ Supervisor application services。
 `index.html`
 内嵌 CSS、JavaScript 和规范报告数据，媒体使用 bundle 相对路径；`report.json` 是稳定的
 单文件渲染输入，根 `manifest.json` 以归属、大小、媒体类型和 SHA-256 覆盖全部导出文件。
-客户端必须保持目录结构并校验 manifest，`cockpitd` 无需提供 HTML route。Summary、
+基线截图对比内置可交互的离线四模式视觉差异检视器（并排、卷帘、洋葱皮、差异热力图），
+支持感知或精确像素比对。客户端必须保持目录结构并校验 manifest，`cockpitd` 无需提供 HTML route。Summary、
 Coverage、Executions、Evidence、Diagnostics 和 Environment/files 是同一事实图的
 任务视图，不是按人员角色复制出的报告。
 

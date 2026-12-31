@@ -1,5 +1,21 @@
 # Changelog
 
+## 5.0.0
+
+- **Breaking:** Replaced the unpublished HTTP mock protocol (`src/mock/*`)
+  with the canonical `cockpit.world/v1` deterministic world contracts
+  covering L1 HTTP/SSE/WS rules, L2 environment overrides, L3 platform
+  channel rules, L4 fixture declarations, world state/hit accounting,
+  limits, validation, and `cockpitWorldV1SchemaJson`.
+- Added `CockpitStyleSnapshot` and the `inspectStyle` / `assertStyle`
+  control commands, plus `assertWorldHits` and `assertStyle` action specs
+  in `cockpit.test/v2`.
+- Attached `CockpitWorldMarker` and `CockpitWorldUnmatchedHint` metadata
+  to `CockpitNetworkEntry` and `CockpitWorldState` to network/status
+  snapshots.
+- Added shared strict JSON reader helpers (`cockpit_json_read.dart`) and
+  aligned protocol error/action contracts for Cockpit 5.0.0.
+
 ## 4.14.4
 
 - Synchronized the protocol package with the Cockpit 4.14.4 release.

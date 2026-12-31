@@ -97,8 +97,11 @@ The portable action contract includes clipboard-backed `copyText` and
 `assertScreenshot`. Visual templates and screenshot baselines are file
 references, not encoded bytes. Hosts confine them to the workspace and publish
 actual, baseline, and diff images as digest-addressed bundle artifacts. A
-`mock` step answers HTTP from a scenario inside the target, from a
-workspace-confined file or inline rules, and `clearMock` ends that. Lifecycle
+`world` step applies a deterministic `cockpit.world/v1` declaration inside the
+target, from a workspace-confined file or inline document, and `clearWorld` ends
+it. Additional runtime actions include `inspectStyle`, `assertStyle`,
+`assertNoRuntimeErrors`, `navigate`, `openDeepLink`, `simulateLifecycle`,
+`setClipboard`, `assertWorldHits`, and `waitFor` on runtime events. Lifecycle
 work composes from suite fixtures, case `setup`/`finally`, per-step `evidence`,
 and explicit recording operations; control flow remains available inside each
 scope.
@@ -118,27 +121,48 @@ projection, plugin statistic, and explicit drop count. Missing metrics stay
 absent instead of becoming zero, retention boundaries are explicit, and the
 Dart models round-trip the same JSON they emit.
 
-## Mock scenario contract
+## Deterministic world contract
 
-A mock scenario is the same document for every entry point: the `mock.apply`
-operation input, a file under `cockpit/mocks/`, and the `mock` step of a case.
-`CockpitMockScenario` holds a name and rules grouped by transport. `http` is
-the only group, so a document that names another one is rejected instead of
-installing mocks silently.
+`cockpit.world/v1` is the canonical document shared by every entry point: the
+`world.apply` operation input, files under `cockpit/worlds/`, `cockpit dev
+world`, the `world` step of a case, and programmatic `applyWorld` / `withWorld`
+helpers. The published JSON Schema is
+[`schema/cockpit.world.v1.schema.json`](schema/cockpit.world.v1.schema.json).
 
-- `CockpitMockHttpRule` matches on `method`, `host`, `path`, and `query`. The
-  first matching rule answers the request with `status`, `headers`, and
-  `body`, after `delayMs`, for its first `times` matches, or fails the
-  connection when `abort` is set.
-- `CockpitMockState` is the scenario in effect inside the app with the hit
-  count of every rule; `CockpitMockResult` adds whether a change was made.
-- `CockpitMockMarker` on a network entry names the scenario and the rule that
-  answered it, and `CockpitRemoteSessionStatus.httpMock` says whether a
-  session can mock at all.
+`CockpitWorld` unifies four deterministic layers plus an open `extensions`
+map for app-registered world transports:
 
-Decoding enforces unique rule ids, statuses from 200 to 599, a body only
-where the status allows one, and bounded size: 64 rules, 128 KiB per body,
-and 512 KiB per encoded scenario.
+- **L1 (`http` / `ws`)**: `CockpitWorldHttpRule` matches `method`, `host`,
+  `path`, `query`, and body matchers to return JSON/text/binary-asset responses,
+  stream scripted SSE events (`CockpitWorldSseEvent`), rewrite/patch upstream
+  responses (`CockpitWorldHttpPatch`), or abort connections within `delayMs`
+  and `times` limits. `CockpitWorldWsRule` scripts inbound/outbound WebSocket
+  frames (`CockpitWorldWsFrame`) and connection policies.
+- **L2 (`environment`)**: `CockpitWorldEnvironment` overrides locale,
+  brightness, text scale, platform, viewport (`CockpitWorldViewport`), safe
+  area (`CockpitWorldSafeArea`), and feature flags.
+- **L3 (`channel`)**: `CockpitWorldChannelRule` intercepts or emits events on
+  method/event platform channels with codec validation and blocked-channel
+  safety guards.
+- **L4 (`fixtures`)**: `CockpitWorldFixture` declares deterministic seed
+  fixtures dispatched to app-registered fixture handlers.
+
+`unmatchedPolicy` accepts `passthrough`, `abort`, or `fail`. Runtime feedback
+returns through `CockpitWorldState` (active world, per-rule `hits` via
+`CockpitWorldRuleState`, and diagnostic `CockpitWorldUnmatchedHint` entries),
+`CockpitWorldResult` (whether state changed), `CockpitWorldMarker` on captured
+network entries, and `CockpitRemoteSessionStatus.world` / `worldTransports`.
+
+Decoding enforces unique rule ids, HTTP statuses from 200 to 599, a body only
+where the status allows one, and bounded limits: 64-character world names, 128
+rules per transport layer, 64 fixtures, 256 scripted SSE/WS/channel events per
+rule, 60 s maximum delay, 128 KiB per inline body, 512 KiB per encoded world
+document, 8 MiB per external binary asset, and 32 MiB combined assets.
+
+Style inspection uses `CockpitStyleSnapshot` (`inspectStyle` / `assertStyle`)
+for bounded single-pass visual property snapshots (geometry, colors, typography,
+borders, shadows, and overflow metadata) shared across CLI, cases, MCP, and
+programmatic tests.
 
 ## Supervisor foundation contract
 

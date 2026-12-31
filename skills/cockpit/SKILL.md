@@ -424,28 +424,46 @@ cockpit suite report --run-id RUN --output-dir /absolute/report
 Use `flutter_cockpit_test` for source-owned Flutter integration tests and
 `case`/`suite` for black-box or cross-technology journeys.
 
-### Mock HTTP With A Scenario
+### Deterministic Worlds (`cockpit.world/v1`)
 
-Keep scenario files in `cockpit/mocks/`, next to the Cockpit entrypoint, and
-let the running app answer HTTP from one instead of the real network:
+Keep world files in `cockpit/worlds/`, next to the Cockpit entrypoint, to
+declare L1 HTTP/SSE/WebSocket rules, L2 environment overrides, L3 platform
+channel rules, L4 fixtures, and custom `extensions` in one YAML/JSON/LON
+document:
 
 ```bash
-cockpit dev mock
-cockpit dev mock --file cockpit/mocks/checkout-error.yaml
-cockpit dev mock --input '{scenario: slow http: [{id: cart path: /api/cart* delayMs: 2000}]}'
+cockpit dev world status
+cockpit dev world apply --file cockpit/worlds/checkout-error.yaml
+cockpit dev world apply --input '{schemaVersion: cockpit.world/v1 world: slow http: [{id: cart path: /api/cart* delayMs: 2000}]}'
 cockpit dev network --uri /api/cart
-cockpit dev mock clear
+cockpit dev world capture --name captured-flow --out cockpit/worlds/captured.yaml
+cockpit dev world clear
 ```
 
-`dev mock` with no arguments reports whether the session can mock, the
-scenario in effect with the hit count of every rule, and the files `--file`
-accepts. `--file` is relative to the working directory. A scenario is YAML,
-JSON, or LON; the first rule whose method, host, path pattern, and query
-constraints match answers the request, and every other request reaches the
-network. Mocked entries carry `mock: {scenario rule}` in the network index and
-still fail the claim when their status says so. A change survives `dev restart`
-and is what the next launch starts with; `--transient` keeps it to the current
-run of the app. Apply only what the claim needs, assert on it, then clear it.
+`dev world status` reports active state, supported `worldTransports`, per-rule
+`hits`, and `unmatchedHints`. `--file` is relative to the working directory.
+World-answered entries carry a `world` marker in the network index and still
+fail the claim when their status says so. Changes persist across `dev restart`
+in isolated per-launch storage (with optional cold-start bootstrap gating);
+`--transient` keeps the change to the current run of the app. Apply only what
+the claim needs, assert on it, then clear it.
+
+For `CockpitAppExtension` hooks, style checks, Recorder 2.0, stateless CI, and
+perf gates:
+
+```bash
+cockpit dev inspect-style '[key="title"]' --max-nodes 50
+cockpit dev routes
+cockpit dev goto /tasks/42 --query tab=history --mode push
+cockpit dev actions
+cockpit record export --out flow.case.yaml --capture-world --generate-assertions --verify
+cockpit init --dry-run
+cockpit doctor
+cockpit verify --profile smoke --shard 1/3 --output-dir reports
+cockpit report merge --inputs shard-1,shard-2,shard-3 --out merged-report
+cockpit perf compare --baseline base.json --current cur.json --budget budget.yaml --out reports/perf
+cockpit daemon logs --follow
+```
 
 ### Batch Known Actions And Keep Output Small
 
@@ -955,9 +973,9 @@ reads show their current state and body artifact until the response ends. WebSoc
 connections and frame activity are indexed. Text frames may be previewed; binary and
 unsafe payloads stay metadata or files. Raw socket interception is unsupported.
 
-Requests answered by a mock scenario are indexed like any other and carry a
-`mock` marker that names the scenario and the rule. No socket exists behind
-them, so `--body` reports `networkBodyUnavailable` instead of a payload.
+Requests answered by a `cockpit.world/v1` rule are indexed like any other and
+carry a `world` marker that names the active world and rule. No socket exists
+behind them, so `--body` reports `networkBodyUnavailable` instead of a payload.
 
 ```bash
 cockpit dev network
@@ -1161,26 +1179,31 @@ published as `performance/<name>.json`. Failure, cancellation, and timeout
 attempt residual performance cleanup. A target without the advertised
 performance capability is blocked before execution.
 
-Black-box cases can answer HTTP from a mock scenario, which keeps a claim
-about an error, empty, or slow state reachable without changing the backend:
+Cases can apply a deterministic `cockpit.world/v1` world (L1 HTTP/SSE/WS, L2
+environment, L3 platform channels, L4 fixtures, and `extensions`) instead of
+changing the backend:
 
 ```yaml
-- stepId: mockRelay
-  mock: {file: cockpit/mocks/sync-health-degraded.yaml}
+- stepId: applyRelayWorld
+  world: {file: cockpit/worlds/sync-health-degraded.yaml}
 - stepId: openSettings
   action: {type: tap, locator: {text: Settings}}
 - stepId: expectDegraded
   action: {type: assertVisible, locator: {text: Relay degraded}}
-- stepId: realRelay
-  clearMock: {}
+- stepId: verifyHit
+  action: {type: assertWorldHits, ruleId: health, minHits: 1}
+- stepId: clearRelayWorld
+  clearWorld: {}
 ```
 
-`mock` takes a workspace-relative `file` or an inline `scenario` with `http`
-rules, and reaches the app before the next step runs. Mock steps are
-transient: a run that used one settles the session back to the scenario it
-declared, or clears it, and records that as `mock.restore` in `finally`. A
-target that cannot mock HTTP, such as a web build, blocks the case before it
-runs; tag such cases and exclude the tag for that target.
+`world` takes a workspace-relative `file` or an inline `cockpit.world/v1`
+document, and reaches the app before the next step runs. World steps are
+transient: a run that used one restores the prior declared world, or clears it,
+and records that as `world.restore` in `finally`. Targets without a required
+world transport (such as HTTP interception on web) block the case before it
+runs; tag such cases and exclude the tag for that target. Cases also support
+`assertStyle`, `assertNoRuntimeErrors`, `navigate`, `openDeepLink`,
+`simulateLifecycle`, `setClipboard`, and `waitFor` on runtime events.
 
 For Flutter performance work, use `cockpit.profile` around the smallest
 meaningful interaction. It records the engine's original `FrameTiming` values,
@@ -1393,6 +1416,10 @@ descriptor's default timeout; add `--timeout` only to override it within the adv
 maximum.
 
 ## Public Client Control
+
+When MCP is active, typed `dev_*` tools (`dev_inspect`, `dev_inspect_style`,
+`dev_describe_app`, `dev_network_read`, `dev_errors_read`, `dev_logs_read`,
+`dev_command`) operate over the same authenticated Supervisor boundary.
 
 REST is the complete external command and resource control plane. A client reads
 the live catalogs and operation schema, then executes the same advertised

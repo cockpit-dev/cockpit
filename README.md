@@ -26,9 +26,23 @@ targets.
 - **A short development session.** Start once, reuse a short lowercase base-36 handle,
   then inspect, tap, type, scroll, open links, reload, diagnose, and
   capture evidence in the same loop.
-- **Recorded interaction.** The in-app interaction recorder captures real user
-  interaction and exports replayable `cockpit.test/v2` cases from the CLI,
+- **Deterministic worlds (`cockpit.world/v1`).** Declare L1 HTTP/SSE/WebSocket,
+  L2 environment, L3 platform channels, L4 fixtures, and custom `extensions`
+  in one YAML/JSON/LON document with `cockpit dev world` and cold-start
+  bootstrap control.
+- **App extensions & visual/style checks.** Register `CockpitAppExtension`
+  hooks (`dev routes`, `dev goto`, `dev actions`, `navigate`, `openDeepLink`,
+  `simulateLifecycle`, `setClipboard`), run live style inspections
+  (`dev inspect-style`, `assertStyle`), and inspect 4-mode perceptual visual
+  diffs in offline HTML reports and Cockpit Console.
+- **Recorded interaction 2.0.** The in-app interaction recorder captures real
+  user interaction and exports dual-YAML `cockpit.test/v2` cases with
+  `--capture-world`, `--generate-assertions`, and `--verify` from the CLI,
   Console, or MCP.
+- **Stateless CI & performance gates.** Run `cockpit init`, `cockpit doctor`,
+  and daemonless `cockpit verify` with DAG `--shard`, `cockpit report merge`,
+  `--wait-device` / `--isolated` host coordination, and `cockpit perf
+  compare|merge` regression gates.
 - **Real boundary coverage.** Cross system dialogs, native screens, platform
   views, WebViews, deep links, logs, runtime errors, and network evidence on
   Android, iOS, macOS, Linux, Windows, and Web black-box targets.
@@ -49,6 +63,11 @@ cockpit dev inspect "Save"
 cockpit dev tap "Save"
 cockpit dev type "hello" --into "Message"
 cockpit dev scroll "Activity"
+cockpit dev world apply --file cockpit/worlds/offline.yaml
+cockpit dev inspect-style '[key="title"]'
+cockpit dev routes
+cockpit dev goto /tasks/42
+cockpit dev actions
 cockpit dev reload
 cockpit dev diagnose
 cockpit dev screenshot
@@ -90,8 +109,12 @@ void main() {
 ```
 
 The facade supports structural and multi-condition selectors, hit-tested
-gestures, lazy and nested scrolling, assertions, snapshots, native screenshots,
-recording, viewport control, system actions, and per-call timeouts. To reuse
+gestures, lazy and nested scrolling, assertions, `withWorld` / `applyWorld` /
+`clearWorld` / `assertWorldHits`, `inspectStyle` / `assertStyle`,
+`assertNoRuntimeErrors`, `navigate`, `openDeepLink`, `simulateLifecycle`,
+`setClipboard`, `waitForEvent`, `expectPerformanceBudget`, snapshots, native
+screenshots, recording, viewport control, system actions, and per-call
+timeouts. To reuse
 the same scenario on release builds and native black-box targets, author it
 against the platform-neutral [`cockpit_test`](packages/cockpit_test) contract.
 
@@ -145,6 +168,7 @@ Use the same journey for durable validation. The public Supervisor resources are
 
 ```bash
 cockpit daemon start
+cockpit daemon logs --follow
 cockpit root add --path /work/projects --label projects
 cockpit workspace register --root-id ROOT --path /work/projects/app
 cockpit target register --workspace-id WORKSPACE --platform android \
@@ -153,10 +177,21 @@ cockpit case run --file cases/login.yaml --idempotency-key login-local
 cockpit suite run --file suites/regression.yaml --idempotency-key regression-local
 ```
 
-Run `cockpit serve-mcp` (or `cockpit_mcp`) for MCP. REST clients should read
-operation descriptors from `/api/v2/operations/schema` before invoking a
-command; authenticated SSE provides resumable run events. `cockpit_console`
-uses the same public resources and can monitor multiple development sessions.
+For stateless CI pipelines that do not run a long-lived Supervisor, scaffold
+with `cockpit init`, check host readiness with `cockpit doctor`, run DAG-sharded
+checks with `cockpit verify --profile smoke --shard 1/3 --output-dir reports`
+(supporting `--wait-device` and `--isolated` for multi-project host
+coordination), merge shards with `cockpit report merge`, and gate frame/memory
+regressions with `cockpit perf compare` and `cockpit perf merge`.
+
+Run `cockpit serve-mcp` (or `cockpit_mcp`) for MCP, including typed `dev_*`
+tools (`dev_inspect`, `dev_inspect_style`, `dev_describe_app`,
+`dev_network_read`, `dev_errors_read`, `dev_logs_read`, `dev_command`). REST
+clients should read operation descriptors from `/api/v2/operations/schema`
+before invoking a command; authenticated SSE provides resumable run events.
+`cockpit_console` uses the same public resources and can monitor multiple
+development sessions with World/extension badges, `unmatchedHints`, and the
+4-mode visual diff viewer (side-by-side, curtain, onion-skin, heatmap).
 
 ## Deterministic Flutter controls
 

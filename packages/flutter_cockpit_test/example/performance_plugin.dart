@@ -21,6 +21,11 @@ void main() {
         () async {
           CheckoutHooks.emit('checkout.open', const {'items': 3});
           await cockpit.tap('Checkout');
+          final style = await cockpit.inspectStyle(target: 'Confirmed');
+          assert(style.nodes.isNotEmpty);
+          await cockpit.assertStyle('Confirmed', const <String, Object?>{
+            'fontSize': 14,
+          }, tolerance: 4);
           CheckoutHooks.emit('checkout.confirmed');
         },
         name: 'checkout',

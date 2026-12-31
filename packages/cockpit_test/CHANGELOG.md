@@ -1,5 +1,17 @@
 # Changelog
 
+## 5.0.0
+
+- Re-exported `CockpitStyleSnapshot`, `CockpitWorld`, and
+  `CockpitWorldResult` from `cockpit_protocol`.
+- Added `CockpitWorldTestSurface` and the `CockpitTesterV5Parity`
+  extension exposing `applyWorld`, `clearWorld`, `withWorld`,
+  `assertWorldHits`, `assertNoRuntimeErrors`, `inspectStyle`,
+  `assertStyle`, and `expectScreenshot` without breaking existing
+  `CockpitTester` implementations.
+- Updated `CockpitRunner` and `CockpitSuiteProgram` parity and
+  synchronized dependency constraints to `^5.0.0`.
+
 ## 4.14.4
 
 - Synchronized the shared tester package with the Cockpit 4.14.4 release.

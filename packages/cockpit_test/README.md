@@ -69,7 +69,32 @@ final result = await tester.appAction(
   arguments: <String, Object?>{'mode': 'dark'},
 );
 cockpitExpectEquals(result?['themeMode'], 'dark');
+// Deterministic world control (cockpit.world/v1).
+await tester.withWorld(offlineWorld, () async {
+  await tester.tap('#refresh');
+  await tester.assertWorldHits('feed-503', minHits: 1, maxHits: 2);
+});
+// Or manage lifecycle manually:
+await tester.applyWorld(offlineWorld);
+await tester.clearWorld();
+
+// Live style inspection, assertions, and runtime error gate.
+final style = await tester.inspectStyle(target: '#title', maxNodes: 50);
+await tester.assertStyle('#title', {'fontSize': 20}, tolerance: 0.5);
+await tester.assertNoRuntimeErrors(ignoreErrorPatterns: ['deprecated']);
+
+// Extension navigation, deep links, lifecycle, clipboard, and runtime events.
+await tester.navigate('/tasks/42', query: {'tab': 'history'});
+await tester.openDeepLink('myapp://tasks/42');
+await tester.simulateLifecycle('paused');
+await tester.setClipboard('copied-value');
+await tester.waitForEvent('checkout.completed', where: {'ok': true});
 ```
+
+`CockpitWorldTestSurface` exposes `applyWorld`, `clearWorld`, `withWorld`,
+and `assertWorldHits` across runners that implement deterministic world
+control. `withWorld` restores the previous world (or clears it) in a `finally`
+block even when the body throws.
 
 The full helper set is `cockpitExpectEquals` (deep equality over numbers,
 strings, booleans, lists, sets, and maps), `cockpitExpectTrue`,

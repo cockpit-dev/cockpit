@@ -1,5 +1,16 @@
 # Changelog
 
+## 5.0.0
+
+- Implemented `CockpitWorldTestSurface` on `CockpitTester` with
+  `applyWorld`, `clearWorld`, `withWorld`, and `assertWorldHits`.
+- Added `inspectStyle`, `assertStyle`, `assertNoRuntimeErrors`,
+  `navigate`, and `expectPerformanceBudget` helpers to the Flutter test
+  facade.
+- Re-exported `CockpitWorldTestSurface` and updated `CockpitTestOptions`
+  and debug tool bindings for Cockpit 5.0.0.
+- Synchronized cross-package dependency constraints to `^5.0.0`.
+
 ## 4.14.4
 
 - Synchronized the Flutter test facade with the Cockpit 4.14.4 release.

@@ -108,6 +108,12 @@ cockpit dev tap 'FilledButton["Save"]'
 cockpit dev type "hello" --into '@message'
 cockpit dev scroll "Activity"
 cockpit dev open "myapp://tasks/42"
+cockpit dev world apply --file cockpit/worlds/offline.yaml
+cockpit dev world status
+cockpit dev inspect-style '[key="title"]'
+cockpit dev routes
+cockpit dev goto /tasks/42
+cockpit dev actions
 cockpit dev describe-app
 cockpit dev app-action setThemeMode mode=dark
 cockpit dev wait
@@ -164,6 +170,21 @@ ancestors from inner to outer. Default `nearest` placement verifies the hit test
 and can scroll a target away from a fixed Flutter overlay. A successful
 `dev reload` starts a new runtime-diagnostic generation, so previous errors no
 longer fail current evidence while new errors remain reportable.
+
+Use `dev world apply|status|clear|capture` to drive `cockpit.world/v1`
+declarations (L1 HTTP/SSE/WebSocket, L2 environment, L3 platform channels, L4
+fixtures, and open `extensions`). Pass `--transient` to limit `apply`/`clear`
+to the running launch instead of persisting across hot restarts; use `capture`
+to turn live traffic into a redacted YAML world file. Use `dev inspect-style`
+to read bounded single-pass style properties, and `dev routes`, `dev goto`,
+and `dev actions` to discover and invoke registered `CockpitAppExtension`
+navigation adapters and control actions.
+
+For Recorder 2.0, pass `--capture-world`, `--generate-assertions`, and
+`--verify` to `cockpit record export` (with optional `--world-out`) to emit
+both a replayable `cockpit.test/v2` case and a redacted `cockpit.world/v1`
+declaration. Use `cockpit daemon logs --follow` to stream appended daemon log
+lines while debugging.
 
 ## Explicit Resource Workspaces
 
@@ -420,12 +441,31 @@ Use suite
 fixtures, case `setup`/`finally`, step `evidence`, and explicit recording
 operations to express pre/post capture at the scope that owns it.
 
-## Foreground CI
+## Foreground And Stateless CI
 
-CI uses the same HTTP API and worker boundary as interactive mode. Foreground
-mode owns the daemon lifetime, registers the supplied checkout, submits the
-provided `CockpitRunSubmission` JSON, waits for terminal run truth, and exits
-with a process status derived from the run outcome.
+Stateless CI runs directly without a long-lived Supervisor daemon:
+
+```bash
+cockpit init --dry-run
+cockpit doctor
+cockpit verify --profile smoke --shard 1/3 --output-dir reports --github-summary
+cockpit report merge --inputs shard-1,shard-2,shard-3 --out merged-report
+cockpit perf compare --baseline base.json --current cur.json --budget budget.yaml --out reports/perf
+cockpit perf merge --inputs shard-1/perf.json,shard-2/perf.json --out reports/perf/merged.json
+```
+
+`cockpit verify` reads `cockpit.yaml` (`cockpit.config/v1`), schedules DAG
+shards, writes `report.json`, `junit.xml`, and `summary.md`, and coordinates
+shared devices across concurrent projects via the host coordinator
+(`--wait-device` waits for a busy device; `--isolated` skips global host
+waiting in isolated containers). `cockpit perf compare` emits `perf-diff.json`,
+`perf-diff.lon`, and `perf-trend.html` and enforces declared budgets.
+
+Supervisor-managed foreground CI uses the same HTTP API and worker boundary as
+interactive mode. Foreground mode owns the daemon lifetime, registers the
+supplied checkout, submits the provided `CockpitRunSubmission` JSON, waits for
+terminal run truth, and exits with a process status derived from the run
+outcome.
 
 ```bash
 cockpitd \
@@ -496,6 +536,9 @@ cockpit serve-mcp --profile dart
 MCP exposes bounded resources for server, capabilities, roots, workspaces,
 operations, targets, documents, cases, suites, workspace runs, and artifacts. Its tools
 cover root/workspace lifecycle, advertised operations, target lifecycle,
+direct dev inspection and control (`dev_inspect`, `dev_inspect_style`,
+`dev_describe_app`, `dev_network_read`, `dev_errors_read`, `dev_logs_read`,
+`dev_command`),
 case/suite validation and execution, run list/get/cancel/events, artifact listing,
 and verified artifact downloads to explicit files. `run_events` is bounded by a
 short read timeout and returns `afterSequence` so an active stream can be
@@ -524,7 +567,10 @@ the directory only after it is complete. The destination may be absent or an
 existing real empty directory. `index.html` embeds its CSS, JavaScript, and
 canonical report data while media uses bundle-relative paths. `report.json` is the stable
 single-file rendering input, and root `manifest.json` covers every exported
-file with ownership, size, media type, and SHA-256. Clients must preserve the
+file with ownership, size, media type, and SHA-256. Baseline screenshot diffs
+include an interactive offline 4-mode visual diff viewer (side-by-side, curtain
+slider, onion-skin overlay, and diff heatmap) backed by perceptual or exact
+matching. Clients must preserve the
 directory structure and verify the manifest; no HTML route in `cockpitd` is
 required. Summary, Coverage, Executions, Evidence, Diagnostics, and
 Environment/files are task views over one fact graph, not persona-specific

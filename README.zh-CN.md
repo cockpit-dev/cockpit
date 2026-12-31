@@ -22,8 +22,19 @@ Cockpit 让 AI 操作正在运行的应用，而不是对截图猜测。Flutter 
   选择器，操作自定义组件并展开懒加载内容，不要求业务页面添加 `Semantics` 标签。
 - **一条短开发链路。** 启动一次并复用短小写 base-36 handle，持续检查、点击、输入、
   滚动、打开链接、reload、诊断和截图。
-- **录制真实交互。** 应用内交互录制器记录真实用户操作，并通过 CLI、Console
-  或 MCP 导出可回放的 `cockpit.test/v2` 用例。
+- **确定性世界（`cockpit.world/v1`）。** 用一份 YAML/JSON/LON 文档统一声明 L1
+  HTTP/SSE/WebSocket、L2 环境、L3 平台通道、L4 Fixtures 与自定义 `extensions`，
+  配合 `cockpit dev world` 与冷启动 bootstrap 闸门稳定复现任意状态。
+- **应用扩展与样式/视觉检查。** 注册 `CockpitAppExtension` 钩子（`dev routes`、
+  `dev goto`、`dev actions`、`navigate`、`openDeepLink`、`simulateLifecycle`、
+  `setClipboard`），执行实时样式检查（`dev inspect-style`、`assertStyle`），并在
+  离线 HTML 报告和 Cockpit Console 中查看四模式感知视觉差异。
+- **交互录制 2.0。** 应用内交互录制器捕获真实用户操作，并通过 CLI、Console 或
+  MCP 以 `--capture-world`、`--generate-assertions` 和 `--verify` 导出双 YAML
+  `cockpit.test/v2` 用例与脱敏世界文件。
+- **无状态 CI 与性能门禁。** 支持 `cockpit init`、`cockpit doctor`、无需守护进程
+  的 `cockpit verify`（DAG `--shard`、`--wait-device` / `--isolated` 多项目协调）、
+  `cockpit report merge`，以及 `cockpit perf compare|merge` 性能回归门禁。
 - **覆盖真实边界。** 支持系统弹窗、原生页面、platform view、WebView、deep link、日志、
   运行时错误和 network evidence，覆盖 Android、iOS、macOS、Linux、Windows 与 Web。
 - **为 AI 节省上下文。** 默认输出简洁 LON；需要解析时再用 JSON 或 YAML。大树和证据只
@@ -41,6 +52,11 @@ cockpit dev inspect "Save"
 cockpit dev tap "Save"
 cockpit dev type "hello" --into "Message"
 cockpit dev scroll "Activity"
+cockpit dev world apply --file cockpit/worlds/offline.yaml
+cockpit dev inspect-style '[key="title"]'
+cockpit dev routes
+cockpit dev goto /tasks/42
+cockpit dev actions
 cockpit dev reload
 cockpit dev diagnose
 cockpit dev screenshot
@@ -79,9 +95,13 @@ void main() {
 }
 ```
 
-支持结构与多条件选择器、真实 hit-test 手势、懒加载和嵌套滚动、断言、快照、原生截图、
-录屏、viewport、系统操作，以及每次调用独立的 timeout。如需把同一条场景复用到
-release 产物和原生黑盒目标，请使用平台中立的 [`cockpit_test`](packages/cockpit_test) 契约。
+支持结构与多条件选择器、真实 hit-test 手势、懒加载和嵌套滚动、断言、
+`withWorld` / `applyWorld` / `clearWorld` / `assertWorldHits`、`inspectStyle` /
+`assertStyle`、`assertNoRuntimeErrors`、`navigate`、`openDeepLink`、
+`simulateLifecycle`、`setClipboard`、`waitForEvent`、`expectPerformanceBudget`、
+快照、原生截图、录屏、viewport、系统操作，以及每次调用独立的 timeout。如需把
+同一条场景复用到 release 产物和原生黑盒目标，请使用平台中立的
+[`cockpit_test`](packages/cockpit_test) 契约。
 
 ## 选择合适的包
 
@@ -129,6 +149,7 @@ Skill；只有明确需要 typed tools 时才选择 MCP。每个任务只启用�
 
 ```bash
 cockpit daemon start
+cockpit daemon logs --follow
 cockpit root add --path /work/projects --label projects
 cockpit workspace register --root-id ROOT --path /work/projects/app
 cockpit target register --workspace-id WORKSPACE --platform android \
@@ -137,10 +158,18 @@ cockpit case run --file cases/login.yaml --idempotency-key login-local
 cockpit suite run --file suites/regression.yaml --idempotency-key regression-local
 ```
 
-使用 `cockpit serve-mcp`（或 `cockpit_mcp`）启动 MCP。REST 客户端先从
+对于不需要常驻 Supervisor 的无状态 CI 流水线，可使用 `cockpit init` 脚手架、
+`cockpit doctor` 体检、`cockpit verify --profile smoke --shard 1/3 --output-dir reports`
+（支持 `--wait-device` 与 `--isolated` 多项目宿主机协调）、`cockpit report merge`
+合并分片，以及 `cockpit perf compare` / `cockpit perf merge` 性能门禁。
+
+使用 `cockpit serve-mcp`（或 `cockpit_mcp`）启动 MCP，包含 `dev_*` 类型化工具
+（`dev_inspect`、`dev_inspect_style`、`dev_describe_app`、`dev_network_read`、
+`dev_errors_read`、`dev_logs_read`、`dev_command`）。REST 客户端先从
 `/api/v2/operations/schema` 读取 operation descriptor，再执行对应命令；认证 SSE 提供
 可恢复的 run event。Cockpit Console 使用同一套公开资源，可同时监听多个 development
-session。
+session，展示 World/扩展徽章、`unmatchedHints` 与四模式视觉差异检视器（并排、
+卷帘、洋葱皮、热力图）。
 
 ## 可预测的 Flutter 定位
 

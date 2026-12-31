@@ -14,6 +14,7 @@ class CockpitExampleApp extends StatefulWidget {
 
 class _CockpitExampleAppState extends State<CockpitExampleApp> {
   var _routeName = '/';
+  late final _routeExtension = _RouteStateExtension(() => _routeName);
 
   @override
   void initState() {
@@ -32,6 +33,7 @@ class _CockpitExampleAppState extends State<CockpitExampleApp> {
             port: 47331,
           ),
         ),
+        extensions: <CockpitAppExtension>[_routeExtension],
       ),
       child: MaterialApp(
         navigatorObservers: <NavigatorObserver>[
@@ -61,4 +63,34 @@ class _CockpitExampleAppState extends State<CockpitExampleApp> {
       ),
     );
   }
+}
+
+final class _RouteStateExtension extends CockpitAppExtension {
+  const _RouteStateExtension(this._readRoute);
+
+  final String Function() _readRoute;
+
+  @override
+  String get id => 'example.route';
+
+  @override
+  List<CockpitStateContributor> get stateContributors =>
+      <CockpitStateContributor>[_RouteStateContributor(_readRoute)];
+}
+
+final class _RouteStateContributor extends CockpitStateContributor {
+  const _RouteStateContributor(this._readRoute);
+
+  final String Function() _readRoute;
+
+  @override
+  String get namespace => 'route';
+
+  @override
+  String get description => 'Current route name for the example app.';
+
+  @override
+  Map<String, Object?> read(CockpitControlContext context) => <String, Object?>{
+    'current': _readRoute(),
+  };
 }

@@ -20,6 +20,7 @@ Cockpit source checkout.
 | Available operation and input | `cockpit explain KIND` for the live descriptor and full request/response schema |
 | Live target capability | `cockpit target inspect --target-id TARGET --profile inspect` |
 | Case/suite/project syntax | [`cockpit.test.v2.schema.json`](cockpit.test.v2.schema.json) |
+| Deterministic world syntax | [`cockpit.world.v1.schema.json`](cockpit.world.v1.schema.json) |
 | Authorization | `daemon policy show` and `daemon status` |
 | Run truth | `run events`, `run get`, canonical report, verified artifacts |
 
@@ -30,6 +31,9 @@ Use live descriptors for the installed version and current target.
 | Need | Command |
 | --- | --- |
 | Supervisor | `daemon start|status|doctor|logs|restart|stop`, `server` |
+| Dev worlds & extensions | `dev world apply|status|clear|capture`, `dev inspect-style`, `dev routes|goto|actions|app-action` |
+| Project setup & CI | `init`, `doctor`, `verify`, `report merge`, `perf compare|merge` |
+| Recording | `record start|stop|status|steps|export` |
 | Authorization | `daemon policy show|validate|apply` |
 | Roots/workspaces | `root add|list|remove`, `workspace register|list|documents|rebind|unregister` |
 | Targets | `target discover|register|list|get|launch|inspect` |
@@ -111,7 +115,9 @@ unneeded byte counts in terminal output.
 
 CLI and MCP are clients of the same authenticated Supervisor API. MCP tools
 should be selected from their live schemas exactly as CLI operations are
-selected from descriptors. Start stdio MCP with:
+selected from descriptors (including typed `dev_*` tools: `dev_inspect`,
+`dev_inspect_style`, `dev_describe_app`, `dev_network_read`,
+`dev_errors_read`, `dev_logs_read`, and `dev_command`). Start stdio MCP with:
 
 ```bash
 cockpit serve-mcp

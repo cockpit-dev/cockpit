@@ -540,22 +540,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "5.2.2"
-  kache:
-    dependency: transitive
-    description:
-      name: kache
-      sha256: a8c27b249f332ddafc867fe9331fc56530ae9d21a9498fb8073a23d80f3101c9
-      url: "https://pub.dev"
-    source: hosted
-    version: "2.0.0"
-  kache_hive_ce:
-    dependency: transitive
-    description:
-      name: kache_hive_ce
-      sha256: "96497514013f032a692684d5cc726513df76cb372810ddb737798988531cd2ff"
-      url: "https://pub.dev"
-    source: hosted
-    version: "2.0.0"
   leak_tracker:
     dependency: transitive
     description:

@@ -268,7 +268,14 @@ flutter run --target main.dart
 - screenshot and recording requests
 - interaction recording with in-app verify replay and case export
 - remote session status and command endpoints
-- HTTP mock scenarios, applied from the host and kept across restarts
+- deterministic `CockpitWorld` (`cockpit.world/v1`) runtime spanning L1
+  HTTP/SSE/WebSocket, L2 environment, L3 platform channels, L4 fixtures, and
+  open `extensions`
+- unified `CockpitAppExtension` host for state contributors, control actions,
+  widget adapters, navigation adapters, idle contributors, and interceptors
+- single-pass `CockpitStyleInspector` for live visual property snapshots
+- pure-Dart entrypoint kept free of `dart:io` imports for clean web and Wasm
+  compilation
 
 ### Interaction recorder
 
@@ -324,35 +331,75 @@ For VM timeline events and GC counts, use
 `flutter_cockpit_test`'s `cockpit.profile`; unsupported platforms are reported
 as unavailable instead of receiving guessed values.
 
-### HTTP mocking
+### Deterministic worlds (`CockpitWorld`)
 
-The `dart:io` network observer can also answer HTTP from a mock scenario
-inside the running app, so an error, empty, or slow backend is reachable
-without changing the server and without app code. The remote session status
-advertises it as `httpMock`: false on web, which has no `HttpOverrides`, and
-for a custom network observer. The `cockpit` CLI, the `mock.apply` and
-`mock.clear` operations, and `mock` case steps install scenarios through
-`POST /mock/apply` and `POST /mock/clear`. Matched requests never leave the
-app but are indexed like any other, marked with the scenario and the rule that
-answered them.
+`CockpitWorld` (`cockpit.world/v1`) replaces ad-hoc backend or device setup with
+one declarative document enforced inside the running app across four layers plus
+an open `extensions` map:
 
-A scenario reaches the app with its launch through the
-`FLUTTER_COCKPIT_MOCK_SCENARIO` dart define and is installed before `runApp`,
-so the first request is already answered. Every later change is kept in a
-record in the app's temp directory, named after the
-`FLUTTER_COCKPIT_REMOTE_LAUNCH_ID` define, and read back by the next isolate:
-a hot restart keeps the changed scenario and honors a clear instead of
-falling back to the stale define. For a launch Cockpit did not start,
-`mockRestart.launchScenario` supplies the scenario JSON:
+- **L1 (`http` / `ws`)**: The `dart:io` network observer intercepts matching
+  HTTP requests (inline responses, scripted SSE streams, response patches,
+  delays, hit limits, aborts, and digest-addressed binary assets uploaded via
+  `PUT /world/assets/<sha256>`) and WebSocket streams. Matched requests never
+  leave the app and carry a `CockpitWorldMarker` in the network index.
+- **L2 (`environment`)**: Overrides locale, brightness, text scale, platform,
+  viewport, safe area, and feature flags through the runtime binding.
+- **L3 (`channel`)**: Dual-binding platform channel interception and synthetic
+  event dispatch with blocked-channel safety guards.
+- **L4 (`fixtures`)**: Dispatches named seed fixtures to extension-registered
+  handlers.
+- **Extensions (`extensions`)**: Delivers custom JSON payloads to registered
+  `CockpitWorldTransport` implementations.
+
+Remote status advertises active state and available layers through `world` and
+`worldTransports` (HTTP interception is unavailable on web, which lacks
+`HttpOverrides`, and when a custom network observer bypasses Cockpit). The
+`cockpit dev world apply|status|clear|capture` CLI, `world.apply` /
+`world.clear` / `world.status` operations, `world` / `clearWorld` case steps,
+and `applyWorld` / `clearWorld` / `withWorld` tester helpers drive
+`POST /world/apply`, `POST /world/clear`, and `GET /world/status`.
+
+Cold starts support a bootstrap gate: when `FLUTTER_COCKPIT_AWAIT_BOOTSTRAP` is
+enabled (or overridden via `worldRestart.awaitBootstrap`),
+`FlutterCockpit.ensureInitialized` waits up to `worldRestart.bootstrapTimeout`
+for `POST /bootstrap/release` before running app startup code. Subsequent
+changes persist in an isolated `cockpit-world/<launchId>/state.json` directory
+(and `assets/`), keyed by `FLUTTER_COCKPIT_REMOTE_LAUNCH_ID` or
+`worldRestart.directory`, so hot restarts preserve the active world and honor
+clears without hitting CLI dart-define size limits. For runs Cockpit did not
+start, supply `worldRestart.launchWorld`:
 
 ```dart
 const FlutterCockpitConfiguration(
-  mockRestart: FlutterCockpitMockRestartConfiguration(
-    launchScenario:
-        '{"scenario":"offline","http":[{"id":"feed","path":"/feed","status":503}]}',
+  worldRestart: FlutterCockpitWorldRestartConfiguration(
+    launchWorld:
+        '{"schemaVersion":"cockpit.world/v1","world":"offline","http":[{"id":"feed","path":"/feed","status":503}]}',
   ),
 )
 ```
+
+### App extensions and style inspection
+
+Register unified `CockpitAppExtension` implementations on
+`FlutterCockpitConfig.extensions` (or `FlutterCockpitConfiguration.extensions`)
+to contribute `CockpitStateContributor`, `CockpitControlAction`,
+`CockpitWidgetAdapter`, `CockpitNavigationAdapter`, `CockpitIdleContributor`,
+and `CockpitCommandInterceptor` hooks from `cockpit/` without modifying
+production `lib/` code. Navigation adapters unlock `describeRoutes`, `navigate`
+(`cockpit dev routes` / `cockpit dev goto`), `openDeepLink`, and typed route
+discovery; control actions unlock `describeActions` / `appAction`
+(`cockpit dev actions` / `cockpit dev app-action`) with input schemas and
+safety-effect declarations.
+
+`CockpitStyleInspector` performs a single-pass `O(n)` traversal over the live
+Element tree (pruning offscreen, offstage, zero-sized, and fully transparent
+subtrees) to emit a bounded `CockpitStyleSnapshot` for `inspectStyle`
+(`cockpit dev inspect-style`) and `assertStyle` checks.
+
+On web and Wasm targets, `package:flutter_cockpit/flutter_cockpit.dart` stays
+free of `dart:io` imports; `dart:io` HTTP/world implementations stay behind
+conditional exports and the Flutter entrypoint
+(`package:flutter_cockpit/flutter_cockpit_flutter.dart`).
 
 ### Development performance plugins
 

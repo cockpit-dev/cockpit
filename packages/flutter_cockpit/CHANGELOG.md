@@ -1,5 +1,22 @@
 # Changelog
 
+## 5.0.0
+
+- **Breaking:** Replaced the unpublished HTTP mock runtime with
+  `CockpitWorldController` and L1–L4 transports: HTTP/SSE interception,
+  conditional IO/Web WebSocket transport, environment overrides,
+  dual-binding platform channel rules, and fixture replay, with restart
+  persistence and bootstrap gating.
+- Added `CockpitAppExtension` and `CockpitExtensionRegistry` supporting
+  state contributors, control actions, world transports, widget adapters,
+  navigation adapters, idle contributors, and command interceptors.
+- Added `inspectStyle` / `assertStyle` runtime inspection, Recorder 2.0
+  enhancements, and Web Wasm `dart:io` isolation across pure Dart and
+  web exports.
+- Hardened runtime cancellation, security validation, error handling,
+  and performance across Android, iOS, macOS, Linux, Windows, and Web,
+  and bumped iOS/macOS podspec versions to `5.0.0`.
+
 ## 4.14.4
 
 - Re-stamps the iOS and macOS podspec versions that 4.14.3 shipped as

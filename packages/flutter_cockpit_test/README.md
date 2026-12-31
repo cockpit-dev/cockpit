@@ -245,6 +245,47 @@ await cockpit.travel(const [
 ]);
 ```
 
+## Worlds, style, extensions, and performance budgets
+
+`FlutterCockpitTester` implements the full `CockpitWorldTestSurface` and
+extended runtime control API directly inside `integration_test`:
+
+```dart
+await cockpit.withWorld(offlineWorld, () async {
+  await cockpit.tap('#refresh');
+  await cockpit.assertWorldHits('feed-503', minHits: 1, maxHits: 2);
+});
+// Or manage manually:
+await cockpit.applyWorld(offlineWorld);
+await cockpit.clearWorld();
+
+// Style inspection, declarative style checks, and runtime error gate.
+final style = await cockpit.inspectStyle(target: '#title', maxNodes: 50);
+await cockpit.assertStyle('#title', {'fontSize': 20}, tolerance: 0.5);
+await cockpit.assertNoRuntimeErrors(includeWarnings: false);
+
+// Extension navigation, deep links, lifecycle, clipboard, and runtime events.
+await cockpit.navigate('/tasks/42', query: {'tab': 'history'});
+await cockpit.openDeepLink('myapp://tasks/42');
+await cockpit.simulateLifecycle('paused');
+await cockpit.setClipboard('copied-value');
+await cockpit.waitForEvent('checkout.completed', where: {'ok': true});
+
+// Performance budget gate over a collected CockpitPerformanceReport.
+cockpit.expectPerformanceBudget(
+  report,
+  p95FrameMs: 16.7,
+  p99FrameMs: 33.3,
+  jankRatio: 0.05,
+  peakHeapMb: 256,
+);
+```
+
+`withWorld` restores the prior world (or clears it) in a `finally` block so
+failures never leak world state between tests. `expectPerformanceBudget`
+validates `p95FrameMs`, `p99FrameMs`, `jankRatio`, and `peakHeapMb` and fails
+clearly when a metric is missing or exceeds budget.
+
 ## VM debugger controls
 
 When the test runner exposes a Dart VM Service, `cockpit.debugger` provides the

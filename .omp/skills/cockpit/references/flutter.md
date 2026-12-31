@@ -337,8 +337,14 @@ Semantics is supplementary; direct Widget text remains discoverable even below
 
 The bridge exposes Element/RenderObject targets, optional Semantics, route and focus state, framework
 and isolate errors, app logs, HTTP activity, rebuild signals, screenshots,
-recording, idle state, and typed command results. Cockpit reads these through
-the same handle.
+recording, idle state, deterministic `CockpitWorld` (`cockpit.world/v1`)
+transports (`worldRestart` with cold-start bootstrap gating and isolated
+per-launch storage), unified `CockpitAppExtension` hooks (state contributors,
+control actions, widget/navigation adapters, idle contributors, interceptors),
+single-pass `CockpitStyleInspector` snapshots, and typed command results.
+Cockpit reads these through the same handle. On web and Wasm targets, the
+pure-Dart entrypoint avoids `dart:io`; `dart:io` HTTP and world transports
+stay isolated behind conditional exports and the Flutter entrypoint.
 
 On native Flutter targets, HTTP activity is collected at the `dart:io`
 `HttpOverrides` boundary. This covers `package:http` `IOClient`, Dio's native

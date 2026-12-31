@@ -20,6 +20,13 @@ void main() {
         () => _runStoreFlow(cockpit),
         name: 'memory-flow',
       );
+      if (memoryReport.frames.isNotEmpty) {
+        cockpit.expectPerformanceBudget(
+          memoryReport,
+          p95FrameMs: 500,
+          jankRatio: 1.0,
+        );
+      }
       final jsonPath = await cockpit.exportPerformanceJson(
         title: 'complex-memory',
       );
