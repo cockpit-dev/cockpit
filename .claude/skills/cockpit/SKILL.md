@@ -264,7 +264,8 @@ cockpit dev scroll "Operations"
 cockpit dev wheel "Operations" --dy 120
 cockpit dev watch "Loading" --for 5s
 cockpit dev open "myapp://tasks/42"
-cockpit dev wait
+cockpit dev wait --route /settings --visible 'btn["Run check"]' --network
+cockpit dev assert --route /settings --visible 'btn["Retry now"]' --text "Relay degraded" --world-hit health --no-errors
 cockpit dev viewport 800x600
 cockpit dev screenshot
 cockpit dev reload
@@ -360,15 +361,26 @@ inspect the smallest current surface and copy its `sel`:
 
 ```bash
 rg -n "Save|onPressed|CompanyButton" lib
-cockpit dev tap 'Dialog >> FilledButton["Save"]'
-cockpit dev wait
-cockpit dev inspect 'Saved'
+cockpit dev tap 'dialog >> btn["Save"]'
+cockpit dev wait --gone 'dialog' --visible 'Saved'
+cockpit dev assert --visible 'Saved' --no-errors
 ```
 
-Equal matches, missing targets, and expired `:` refs are failures to observe,
-not guesses to repeat. Strengthen the selector with a real ancestor/type/state;
-re-inspect after navigation, filtering, reorder, overlays, or keyboard changes.
-Scroll the target directly; nested lazy containers are discovered automatically:
+Use the shortest unambiguous selector that fits: `#id` or `@key` for keyed
+widgets, `:` live refs from `dev inspect` for immediate visible controls,
+lowercase role prefixes (`btn["Save"]`, `input["Search"]`, `tab["Inbox"]`,
+`check["High"]`, `switch["Compact"]`, `dialog >> btn["OK"]`) so you never
+guess between Material/Cupertino widget classes, `*"substring"` / `~"fuzzy"`
+short matchers, `"Card title" >> btn["Open"]` for text-scoped ancestors, and
+`"Open":nth(2)` only for ordered peers.
+
+Interactive `dev` commands (`tap`, `type`, `hold`, `double`, `hover`, `focus`,
+`clear`, `copy`, `paste`, `select`, `inc`, `dec`) automatically scroll mounted
+offscreen durable targets into view by default (`--scroll`); pass `--no-scroll`
+only when a strict in-viewport check is required. Equal matches, missing
+targets, and expired `:` refs return inline compact `candidates` and `hints` on
+failure so you can pick the working `sel` immediately instead of guessing.
+Scroll explicitly only when you need custom alignment or direction:
 
 ```bash
 cockpit dev scroll 'Settings >> Text["Advanced"]'

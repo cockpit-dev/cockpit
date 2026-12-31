@@ -850,9 +850,9 @@ void main() {
       expect(result['count'], 3);
       final matches = (result['matches']! as List<Object?>)
           .cast<Map<String, Object?>>();
-      expect(matches[0]['sel'], 'Documents');
+      expect(matches[0]['sel'], 'btn["Documents"]');
       expect(matches[0]['can'], 'tap');
-      expect(matches[1]['sel'], 'RichText["Documents"]');
+      expect(matches[1]['sel'], 'text["Documents"]');
       expect(matches[2]['sel'], '#documents.nav');
       expect(matches[2]['label'], 'Open documents');
       final encoded = jsonEncode(result);

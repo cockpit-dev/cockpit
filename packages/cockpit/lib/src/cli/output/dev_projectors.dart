@@ -37,7 +37,12 @@ Map<String, Object?> _compactDevEnvelope(
   if (action == 'scroll' && value['ok'] == true) result['visible'] = true;
 
   final errors = value['errors'];
-  if (value['ok'] == false) {
+  final hasAssertFailures =
+      action == 'assert' &&
+      compactState is Map<Object?, Object?> &&
+      compactState['failed'] is List<Object?> &&
+      (errors is! List<Object?> || errors.isEmpty);
+  if (value['ok'] == false && !hasAssertFailures) {
     result['error'] = _compactDevError(
       action: '$action',
       state: compactState,
@@ -58,8 +63,41 @@ Map<String, Object?> _compactDevError({
   required Object? state,
   required List<Object?> errors,
 }) {
+  final stateError =
+      state is Map<Object?, Object?> && state['error'] is Map<Object?, Object?>
+      ? state['error']! as Map<Object?, Object?>
+      : null;
   final compact = _compactDevErrors(errors);
   final primary = compact.firstOrNull;
+  final rawPrimary = errors.firstOrNull;
+  final rawPrimaryMap = rawPrimary is Map<Object?, Object?> ? rawPrimary : null;
+  final nestedPrimary = rawPrimaryMap?['primary'] is Map<Object?, Object?>
+      ? rawPrimaryMap!['primary']! as Map<Object?, Object?>
+      : null;
+  final errorCode =
+      rawPrimaryMap?['code'] as String? ??
+      nestedPrimary?['code'] as String? ??
+      stateError?['code'] as String?;
+  final errorMessage =
+      rawPrimaryMap?['message'] as String? ??
+      nestedPrimary?['message'] as String? ??
+      stateError?['message'] as String?;
+  final rawDetails =
+      rawPrimaryMap?['details'] ??
+      nestedPrimary?['redactedDetails'] ??
+      stateError?['details'];
+  if (_locatorHealingCodes.contains(errorCode) &&
+      rawDetails is Map<Object?, Object?>) {
+    final healing = cockpitCompactLocatorErrorHints(rawDetails);
+    return <String, Object?>{
+      'code': errorCode,
+      if (errorMessage != null && errorMessage.isNotEmpty)
+        'message': errorMessage,
+      if (healing.candidates.isNotEmpty) 'candidates': healing.candidates,
+      if (healing.hints.isNotEmpty) 'hints': healing.hints,
+      if (errors.length > 1) 'more': errors.length - 1,
+    };
+  }
   if (primary is Map<Object?, Object?>) {
     return <String, Object?>{
       for (final entry in primary.entries)
@@ -74,14 +112,16 @@ Map<String, Object?> _compactDevError({
     };
   }
   if (state is Map<Object?, Object?>) {
-    final stateError = state['error'];
-    if (stateError is Map<Object?, Object?>) {
+    final stateErrorValue = state['error'];
+    if (stateErrorValue is Map<Object?, Object?>) {
       return <String, Object?>{
-        for (final entry in stateError.entries)
+        for (final entry in stateErrorValue.entries)
           if (entry.key is String) entry.key! as String: entry.value,
       };
     }
-    if (stateError != null) return <String, Object?>{'message': '$stateError'};
+    if (stateErrorValue != null) {
+      return <String, Object?>{'message': '$stateErrorValue'};
+    }
     if (state['reason'] case final String reason
         when reason.trim().isNotEmpty) {
       return <String, Object?>{'code': reason};
@@ -91,6 +131,188 @@ Map<String, Object?> _compactDevError({
     'code': 'operationFailed',
     'message': '$action failed.',
   };
+}
+
+const Set<String> _locatorHealingCodes = <String>{
+  CockpitCommandError.targetNotFoundCode,
+  CockpitCommandError.ambiguousTargetCode,
+  CockpitCommandError.targetNotHittableCode,
+};
+
+({List<Map<String, Object?>> candidates, List<String> hints})
+cockpitCompactLocatorErrorHints(Map<Object?, Object?> details) {
+  final candidates = <Map<String, Object?>>[];
+  final seenSelectors = <String>{};
+
+  void addCandidates(
+    Object? raw, {
+    bool forceOffscreen = false,
+    bool forceCovered = false,
+  }) {
+    if (raw is! List<Object?> || candidates.length >= 4) return;
+    for (final item in raw) {
+      if (candidates.length >= 4) break;
+      if (item is! Map<Object?, Object?>) continue;
+      final candidate = _compactLocatorCandidate(
+        item,
+        forceOffscreen: forceOffscreen,
+        forceCovered: forceCovered,
+      );
+      if (candidate == null) continue;
+      final sel = candidate['sel']! as String;
+      if (!seenSelectors.add(sel)) continue;
+      candidates.add(candidate);
+    }
+  }
+
+  addCandidates(details['candidateHints']);
+  addCandidates(details['offscreenCandidates'], forceOffscreen: true);
+  addCandidates(details['coveredCandidates'], forceCovered: true);
+  addCandidates(details['nearestCandidates']);
+
+  final hints = <String>[];
+  final seenHints = <String>{};
+  void addHint(String? value) {
+    if (hints.length >= 3 || value == null) return;
+    final trimmed = value.trim();
+    if (trimmed.isEmpty || !seenHints.add(trimmed)) return;
+    hints.add(trimmed);
+  }
+
+  final selectorHints = details['selectorHints'];
+  if (selectorHints is List<Object?>) {
+    for (final item in selectorHints) {
+      if (hints.length >= 3) break;
+      if (item is! Map<Object?, Object?>) continue;
+      final selector = _nonEmptyHintString(item['selector']);
+      if (selector != null) addHint('Try $selector');
+    }
+  }
+  addHint(_nonEmptyHintString(details['offscreenHint']));
+  addHint(_nonEmptyHintString(details['overlayHint']));
+
+  return (candidates: candidates, hints: hints);
+}
+
+Map<String, Object?>? _compactLocatorCandidate(
+  Map<Object?, Object?> hint, {
+  required bool forceOffscreen,
+  required bool forceCovered,
+}) {
+  final cockpitId = _nonEmptyHintString(hint['cockpitId']);
+  final key = _nonEmptyHintString(hint['key']);
+  final effectiveCockpitId =
+      cockpitId != null && !_isInternalFrameworkKey(cockpitId)
+      ? cockpitId
+      : null;
+  final effectiveKey = key != null && !_isInternalFrameworkKey(key)
+      ? key
+      : null;
+  final text = _nonEmptyHintString(hint['text']);
+  final tooltip = _nonEmptyHintString(hint['tooltip']);
+  final semanticId = _nonEmptyHintString(hint['semanticId']);
+  final type = _nonEmptyHintString(hint['type']);
+  final rawCommands = hint['supportedCommands'];
+  final commands = rawCommands is List<Object?>
+      ? rawCommands
+            .whereType<String>()
+            .map(
+              (name) => CockpitCommandType.values
+                  .where((command) => command.name == name)
+                  .firstOrNull,
+            )
+            .nonNulls
+            .toSet()
+      : const <CockpitCommandType>{};
+  final rawRole = _nonEmptyHintString(hint['role']);
+  final role =
+      cockpitInferTargetRole(typeName: type, supportedCommands: commands) ??
+      (rawRole != null &&
+              cockpitRoleForSelectorPrefix(rawRole.toLowerCase()) != null
+          ? cockpitCanonicalRole(rawRole)
+          : null);
+  if (role == null &&
+      commands.isEmpty &&
+      effectiveCockpitId == null &&
+      effectiveKey == null &&
+      semanticId == null &&
+      tooltip == null &&
+      type != null &&
+      _noiseWrapperCandidateTypes.contains(
+        type.split('<').first.trim().toLowerCase(),
+      )) {
+    return null;
+  }
+  final locator = effectiveCockpitId != null
+      ? CockpitLocator(cockpitId: effectiveCockpitId)
+      : effectiveKey != null
+      ? CockpitLocator(key: effectiveKey)
+      : role != null && text != null
+      ? CockpitLocator(role: role, text: text)
+      : role != null && tooltip != null
+      ? CockpitLocator(role: role, text: tooltip)
+      : text != null
+      ? CockpitLocator(text: text)
+      : tooltip != null
+      ? CockpitLocator(tooltip: tooltip)
+      : semanticId != null
+      ? CockpitLocator(semanticId: semanticId)
+      : cockpitId != null
+      ? CockpitLocator(cockpitId: cockpitId)
+      : key != null
+      ? CockpitLocator(key: key)
+      : type != null
+      ? CockpitLocator(type: type)
+      : null;
+  if (locator == null) return null;
+  final String sel;
+  try {
+    sel = CockpitSelector.format(locator);
+  } on FormatException {
+    return null;
+  }
+  final label = text ?? tooltip ?? semanticId ?? key ?? cockpitId;
+  final offscreen = forceOffscreen || hint['offscreen'] == true;
+  final covered =
+      forceCovered ||
+      hint['covered'] == true ||
+      hint['coveredByOverlay'] == true;
+  return <String, Object?>{
+    'sel': sel,
+    if (label != null && label != sel) 'label': label,
+    if (role != null) 'role': role else 'type': ?type,
+    if (offscreen) 'offscreen': true,
+    if (covered) 'covered': true,
+  };
+}
+
+const Set<String> _noiseWrapperCandidateTypes = <String>{
+  'mouseregion',
+  'coloredbox',
+  'decoratedbox',
+  'container',
+  'padding',
+  'sizedbox',
+  'semantics',
+  'listener',
+  'metadata',
+  'focus',
+  'focusscope',
+  'mergesemantics',
+  'repaintboundary',
+  'animatedbuilder',
+  'constrainedbox',
+  'align',
+  'center',
+};
+
+bool _isInternalFrameworkKey(String value) =>
+    value.startsWith('StandardComponentType.');
+
+String? _nonEmptyHintString(Object? value) {
+  if (value is! String) return null;
+  final trimmed = value.trim();
+  return trimmed.isEmpty ? null : trimmed;
 }
 
 Object? _compactDevState(
@@ -107,7 +329,15 @@ Object? _compactDevState(
     'press' ||
     'scroll' ||
     'hold' ||
+    'hover' ||
     'double' ||
+    'focus' ||
+    'clear' ||
+    'copy' ||
+    'paste' ||
+    'select' ||
+    'inc' ||
+    'dec' ||
     'drag' ||
     'fling' ||
     'swipe' ||
@@ -117,10 +347,18 @@ Object? _compactDevState(
     'multi' => _compactDevCommand(state, more: more),
     'watch' => _compactDevWatch(state, more: more),
     'wait' => <String, Object?>{
-      ..._pick(state, const <String>['idle']),
+      ..._pick(state, const <String>[
+        'matched',
+        'idle',
+        'route',
+        'visible',
+        'gone',
+        'text',
+      ]),
       if (state['includeNetworkIdle'] == true) 'network': true,
       if (more) ..._pick(state, const <String>['durationMs']),
     },
+    'assert' => _compactDevAssert(state, more: more),
     'open' => _compactDevOpen(state, more: more),
     'recover' => <String, Object?>{
       ..._pick(state, const <String>['dialog']),
@@ -575,10 +813,14 @@ Map<String, Object?> _compactDevCommand(
       : null;
   final result = nested is Map<Object?, Object?> ? nested : operation;
   if (result is! Map<Object?, Object?>) {
-    return more ? Map<String, Object?>.from(state) : const {};
+    return <String, Object?>{
+      if (state['autoScrolled'] == true) 'autoScrolled': true,
+      if (more) ...Map<String, Object?>.from(state),
+    };
   }
   final locator = result['locatorResolution'] ?? result['locator'];
   return <String, Object?>{
+    if (state['autoScrolled'] == true) 'autoScrolled': true,
     if (result['error'] != null) 'error': result['error'],
     if (more) ...<String, Object?>{
       ..._pick(result, const <String>[
@@ -593,6 +835,14 @@ Map<String, Object?> _compactDevCommand(
     },
   };
 }
+
+Map<String, Object?> _compactDevAssert(
+  Map<Object?, Object?> state, {
+  required bool more,
+}) => <String, Object?>{
+  ..._pick(state, const <String>['passed', 'route', 'checks', 'failed']),
+  if (more) ..._pick(state, const <String>['results']),
+};
 
 Map<String, Object?> _compactDevWatch(
   Map<Object?, Object?> state, {

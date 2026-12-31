@@ -4,6 +4,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:args/args.dart';
+import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:crypto/crypto.dart';
 import 'package:lon/lon.dart';
 import 'package:path/path.dart' as p;
@@ -161,6 +162,7 @@ final class CockpitCliOutputRenderer {
     }
     final isTree = command == 'dev.tree';
     final isInspect = command == 'dev.inspect';
+    final isAssert = command == 'dev.assert';
     final isRunList = command == 'run.list';
     final maximumBytes = switch (view) {
       CockpitCliOutputView.brief =>
@@ -186,6 +188,12 @@ final class CockpitCliOutputRenderer {
                   _ProjectionLimits(40, 10, 128, 5),
                   _ProjectionLimits(24, 8, 128, 5),
                   _ProjectionLimits(12, 8, 96, 4),
+                ]
+              : isAssert
+              ? const <_ProjectionLimits>[
+                  _ProjectionLimits(16, 10, 256, 5),
+                  _ProjectionLimits(8, 10, 160, 5),
+                  _ProjectionLimits(4, 8, 128, 4),
                 ]
               : const <_ProjectionLimits>[
                   _ProjectionLimits(4, 10, 512, 5),

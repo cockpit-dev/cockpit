@@ -437,6 +437,28 @@ void main() {
       expect(extraField.result.success, isFalse);
       expect(extraField.result.error?.message, contains('unknown field'));
 
+      final roleIgnore = await adapter.execute(
+        CockpitCommand(
+          commandId: 'ignore-role-ok',
+          commandType: CockpitCommandType.assertScreenshot,
+          parameters: const <String, Object?>{
+            'baseline': 'baselines/clock.png',
+            'pixelTolerance': 0,
+            'maxDifferingPixelRatio': 0,
+            'ignoreRegions': <Object?>[
+              <String, Object?>{'role': 'button', 'text': 'Clock'},
+            ],
+          },
+        ),
+      );
+      expect(
+        roleIgnore.result.success,
+        isTrue,
+        reason: '${roleIgnore.result.error?.message}',
+      );
+      expect(lastSelector?.role, 'button');
+      expect(lastSelector?.text, 'Clock');
+
       final unsupportedNative = await adapter.execute(
         CockpitCommand(
           commandId: 'ignore-native-id',

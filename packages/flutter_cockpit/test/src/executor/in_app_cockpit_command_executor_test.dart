@@ -8398,6 +8398,211 @@ void main() {
     expect(result.success, isTrue);
     expect(result.snapshot?['diagnosticLevel'], 'investigate');
   });
+
+  group('autoReveal and overlay guards', () {
+    const fastPolicy = CockpitInteractionPolicy(
+      targetResolveTimeout: Duration(milliseconds: 50),
+      targetResolvePollInterval: Duration(milliseconds: 10),
+      uiIdleQuietWindow: Duration.zero,
+      uiIdleTimeout: Duration.zero,
+      preActionVisualDelay: Duration.zero,
+      actionCommitTimeout: Duration.zero,
+      actionVisualDelay: Duration.zero,
+      routeTransitionVisualDelay: Duration.zero,
+      recordingPreActionVisualDelay: Duration.zero,
+      recordingActionVisualDelay: Duration.zero,
+    );
+
+    test(
+      'autoReveal false skips ensureVisible and scrollUntilVisible',
+      () async {
+        final registry = CockpitTargetRegistry(routeName: '/list')
+          ..register(
+            const CockpitTarget(
+              registrationId: 'offscreen-save',
+              text: 'Save',
+              typeName: 'FilledButton',
+              routeName: '/list',
+              isVisible: false,
+              supportedCommands: <CockpitCommandType>{CockpitCommandType.tap},
+            ),
+          );
+        var ensureVisibleCalls = 0;
+        var scrollCalls = 0;
+        final executor = InAppCockpitCommandExecutor(
+          registry: registry,
+          postActionSettler: () async {},
+          interactionPolicy: fastPolicy,
+          ensureVisibleHandler:
+              ({
+                required locator,
+                required duration,
+                required alignment,
+                required padding,
+                required offset,
+              }) async {
+                ensureVisibleCalls += 1;
+                return false;
+              },
+          scrollStepHandler:
+              ({
+                required reverse,
+                required viewportFraction,
+                scrollableKey,
+                targetLocator,
+                scrollableLocator,
+                required duration,
+                required gestureProfile,
+                required continuous,
+                required postScrollEnsureVisible,
+              }) async {
+                scrollCalls += 1;
+                return const CockpitScrollStepResult(didScroll: false);
+              },
+        );
+
+        final result = await executor.execute(
+          CockpitCommand(
+            commandId: 'tap-no-reveal',
+            commandType: CockpitCommandType.tap,
+            locator: const CockpitLocator(text: 'Save'),
+            parameters: const <String, Object?>{'autoReveal': false},
+          ),
+        );
+
+        expect(result.success, isFalse);
+        expect(result.error?.code, CockpitCommandError.targetNotFoundCode);
+        expect(ensureVisibleCalls, 0);
+        expect(scrollCalls, 0);
+      },
+    );
+
+    test(
+      'coveredByOverlay skips reveal handlers and retries immediately',
+      () async {
+        final registry = CockpitTargetRegistry(routeName: '/dialog')
+          ..discoveredTargetsProvider = () => const <CockpitTarget>[
+            CockpitTarget(
+              registrationId: 'behind-modal',
+              cockpitId: 'checkout_cta',
+              text: 'Checkout',
+              typeName: 'FilledButton',
+              routeName: '/home',
+              isVisible: false,
+              coveredByOverlay: true,
+              supportedCommands: <CockpitCommandType>{CockpitCommandType.tap},
+            ),
+          ];
+        var ensureVisibleCalls = 0;
+        var scrollCalls = 0;
+        var settleCalls = 0;
+        final executor = InAppCockpitCommandExecutor(
+          registry: registry,
+          postActionSettler: () async {
+            settleCalls += 1;
+          },
+          interactionPolicy: fastPolicy,
+          ensureVisibleHandler:
+              ({
+                required locator,
+                required duration,
+                required alignment,
+                required padding,
+                required offset,
+              }) async {
+                ensureVisibleCalls += 1;
+                return true;
+              },
+          scrollStepHandler:
+              ({
+                required reverse,
+                required viewportFraction,
+                scrollableKey,
+                targetLocator,
+                scrollableLocator,
+                required duration,
+                required gestureProfile,
+                required continuous,
+                required postScrollEnsureVisible,
+              }) async {
+                scrollCalls += 1;
+                return const CockpitScrollStepResult(didScroll: true);
+              },
+        );
+
+        final result = await executor.execute(
+          CockpitCommand(
+            commandId: 'tap-covered',
+            commandType: CockpitCommandType.tap,
+            locator: const CockpitLocator(text: 'Checkout'),
+          ),
+        );
+
+        expect(result.success, isFalse);
+        expect(result.error?.code, CockpitCommandError.targetNotFoundCode);
+        expect(result.error?.details['coveredByOverlay'], isTrue);
+        expect(ensureVisibleCalls, 0);
+        expect(scrollCalls, 0);
+        expect(settleCalls, 0);
+      },
+    );
+
+    test(
+      'preserves initial nearestCandidates when auto-reveal scroll exhausts',
+      () async {
+        final registry = CockpitTargetRegistry(routeName: '/home')
+          ..register(
+            const CockpitTarget(
+              registrationId: 'run-check-btn',
+              keyValue: 'run-check',
+              text: 'Run check',
+              typeName: 'FilledButton',
+              routeName: '/home',
+              supportedCommands: <CockpitCommandType>{CockpitCommandType.tap},
+            ),
+          );
+        var scrollCalls = 0;
+        final executor = InAppCockpitCommandExecutor(
+          registry: registry,
+          postActionSettler: () async {},
+          interactionPolicy: fastPolicy,
+          scrollStepHandler:
+              ({
+                required reverse,
+                required viewportFraction,
+                scrollableKey,
+                targetLocator,
+                scrollableLocator,
+                required duration,
+                required gestureProfile,
+                required continuous,
+                required postScrollEnsureVisible,
+              }) async {
+                scrollCalls += 1;
+                return const CockpitScrollStepResult(didScroll: false);
+              },
+        );
+
+        final result = await executor.execute(
+          CockpitCommand(
+            commandId: 'tap-typo-reveal',
+            commandType: CockpitCommandType.tap,
+            locator: const CockpitLocator(role: 'button', text: 'Run chek'),
+          ),
+        );
+
+        expect(result.success, isFalse);
+        expect(scrollCalls, greaterThan(0));
+        expect(result.error?.code, CockpitCommandError.targetNotFoundCode);
+        expect(result.error?.details['autoReveal'], isTrue);
+        final nearest = (result.error?.details['nearestCandidates']! as List)
+            .cast<Map<String, Object?>>();
+        expect(nearest, isNotEmpty);
+        expect(nearest.first['text'], 'Run check');
+        expect(result.error?.details['signalMatches'], isNotEmpty);
+      },
+    );
+  });
 }
 
 final Uint8List _opaquePng = base64Decode(

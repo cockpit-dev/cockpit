@@ -5276,6 +5276,16 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       return _resolveWithRetry(command, requiredCommand: requiredCommand);
     }
 
+    final autoReveal = command.parameters['autoReveal'] != false;
+    final coveredByOverlay =
+        resolution.error?.details['coveredByOverlay'] == true;
+    if (coveredByOverlay) {
+      return _enrichResolutionFailure(command, resolution);
+    }
+    if (!autoReveal) {
+      return _resolveWithRetry(command, requiredCommand: requiredCommand);
+    }
+
     const revealDuration = Duration(milliseconds: 220);
     if (await _attemptEnsureVisible(
       locator,
@@ -5287,6 +5297,9 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       resolution = _resolve(command, requiredCommand: requiredCommand);
       if (_shouldStopResolutionRetry(resolution)) {
         return resolution;
+      }
+      if (resolution.error?.details['coveredByOverlay'] == true) {
+        return _enrichResolutionFailure(command, resolution);
       }
     }
 
@@ -5310,15 +5323,25 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
           return resolution;
         }
       } else if (reveal.result.error case final error?) {
+        final mergedDetails = <String, Object?>{
+          ...error.details,
+          'action': command.commandType.name,
+          'autoReveal': true,
+        };
+        if (resolution.error?.details case final initialDetails?) {
+          for (final key in _preservedRevealDiagnosticKeys) {
+            if (_hasDiagnosticValue(mergedDetails[key])) continue;
+            final initialValue = initialDetails[key];
+            if (_hasDiagnosticValue(initialValue)) {
+              mergedDetails[key] = initialValue;
+            }
+          }
+        }
         return CockpitTargetResolutionResult.failure(
           error: CockpitCommandError(
             code: error.code,
             message: error.message,
-            details: <String, Object?>{
-              ...error.details,
-              'action': command.commandType.name,
-              'autoReveal': true,
-            },
+            details: mergedDetails,
           ),
         );
       }
@@ -5326,6 +5349,17 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
 
     return _resolveWithRetry(command, requiredCommand: requiredCommand);
   }
+
+  static const List<String> _preservedRevealDiagnosticKeys = <String>[
+    'nearestCandidates',
+    'signalMatches',
+    'selectorHints',
+    'offscreenCandidates',
+    'coveredCandidates',
+  ];
+
+  bool _hasDiagnosticValue(Object? value) =>
+      value is List ? value.isNotEmpty : value != null;
 
   Future<CockpitTargetResolutionResult> _resolveWithRetry(
     CockpitCommand command, {

@@ -396,6 +396,19 @@ final class _DevTarget {
       _value(key) ??
       _value(type);
 
+  String? get role => cockpitInferTargetRole(
+    typeName: type,
+    supportedCommands: commands.toSet(),
+    control: control,
+  );
+
+  bool _matchesControlLabel(String exactText) => <String?>[
+    text,
+    semanticId,
+    tip,
+    ...textParts,
+  ].any((value) => _exactText(value) == exactText);
+
   List<_Signal> signalsFor(String query) => <_Signal>[
     if (!_hasSyntheticCockpitId)
       if (_value(cockpitId) case final value?) _Signal('id', value),
@@ -404,6 +417,7 @@ final class _DevTarget {
     if (_value(tip) case final value?)
       if (_exactText(value) != _exactText(text)) _Signal('tip', value),
     if (_value(semanticId) case final value?) _Signal('sem', value),
+    if (_value(role) case final value?) _Signal('role', value),
     if (_value(type) case final value?) _Signal('type', value),
     if (_value(route) case final value?) _Signal('route', value),
     if (_value(path) case final value?) _Signal('path', value),
@@ -587,22 +601,30 @@ final class _DevTarget {
 
 bool _isRedundantTextCandidate(_DevTarget target, List<_DevTarget> candidates) {
   if (!const <String>{'Text', 'RichText', 'Semantics'}.contains(target.type) ||
-      _value(target.text) == null ||
-      target.layout == null ||
       // A stable identity keeps a standalone text row, but a Semantics
       // wrapper mirrors the control beside it and stays hidden.
       (target.hasStableIdentity && target.type != 'Semantics')) {
     return false;
   }
-  return candidates.any(
-    (candidate) =>
-        !identical(candidate, target) &&
-        candidate.isControl &&
-        _exactText(candidate.text) == _exactText(target.text) &&
-        candidate.route == target.route &&
-        candidate.scrollablePath == target.scrollablePath &&
-        _sameVerticalBand(candidate.layout, target.layout),
-  );
+  final targetText =
+      _exactText(target.text) ??
+      (target.type == 'Semantics' ? _exactText(target.semanticId) : null);
+  if (targetText == null || (target.visible && target.layout == null)) {
+    return false;
+  }
+  return candidates.any((candidate) {
+    if (identical(candidate, target) ||
+        !candidate.isControl ||
+        candidate.route != target.route ||
+        candidate.scrollablePath != target.scrollablePath ||
+        !candidate._matchesControlLabel(targetText)) {
+      return false;
+    }
+    if (_sameVerticalBand(candidate.layout, target.layout)) return true;
+    return !target.visible &&
+        !candidate.visible &&
+        (target.layout == null || candidate.layout == null);
+  });
 }
 
 bool _sameVerticalBand(_Layout? left, _Layout? right) {
@@ -679,11 +701,7 @@ final class _Layout {
 }
 
 _Advice _advise(_DevTarget target, List<_DevTarget> targets, String query) {
-  final candidates = target.can.isEmpty
-      ? targets
-      : targets
-            .where((candidate) => candidate.can.any(target.can.contains))
-            .toList(growable: false);
+  final candidates = targets;
   final signals = target.signalsFor(query);
   final stableSignals = signals
       .where((signal) => signal.name != 'path')
@@ -891,6 +909,12 @@ bool _matches(_DevTarget target, Map<String, Object?> loc) {
         target.tip,
       ].any((value) => _exactText(value) == _exactText(expected)),
       'tip' => _exactText(target.tip) == _exactText(expected),
+      'role' => cockpitTargetMatchesRole(
+        target.type,
+        supportedCommands: target.commands.toSet(),
+        control: target.control,
+        expectedRole: expected,
+      ),
       'type' => _type(target.type) == _type(expected),
       'route' => target.route == expected,
       'path' => _pathMatches(target.path, expected),
@@ -932,6 +956,10 @@ bool _matchesAncestor(_DevAncestor ancestor, Map<String, Object?> loc) {
         ancestor.tip,
       ].any((value) => _exactText(value) == _exactText(expected)),
       'tip' => _exactText(ancestor.tip) == _exactText(expected),
+      'role' => cockpitAncestorMatchesRole(
+        ancestor.type,
+        expectedRole: expected,
+      ),
       'type' => _type(ancestor.type) == _type(expected),
       'route' => ancestor.route == expected,
       'path' => _pathMatches(ancestor.path, expected),
@@ -1124,6 +1152,7 @@ CockpitLocator _locator(Map<String, Object?> loc) => CockpitLocator(
   text: loc['text'] as String?,
   tooltip: loc['tip'] as String?,
   type: loc['type'] as String?,
+  role: loc['role'] as String?,
   route: loc['route'] as String?,
   path: loc['path'] as String?,
   index: loc['index'] as int?,

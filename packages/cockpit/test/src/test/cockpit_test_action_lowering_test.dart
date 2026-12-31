@@ -297,7 +297,6 @@ void main() {
 
     for (final strategy in <CockpitTestLocatorStrategy>[
       CockpitTestLocatorStrategy.nativeId,
-      CockpitTestLocatorStrategy.role,
       CockpitTestLocatorStrategy.coordinate,
       CockpitTestLocatorStrategy.visual,
     ]) {
@@ -377,6 +376,29 @@ void main() {
       'tooltip': 'Save task',
       'text': 'Save',
       'type': 'FilledButton',
+    });
+  });
+
+  test('Flutter lowers role locator constraints natively', () {
+    final result = flutterLowerer.lower(
+      action: CockpitTestAction(
+        kind: CockpitTestActionKind.tap,
+        locator: CockpitTestLocator(role: 'button', text: 'Save'),
+      ),
+      commandId: 'role-locator',
+      timeoutMs: 1000,
+      requestedPlane: CockpitTestPlane.semantic,
+      capabilities: capabilities,
+    );
+
+    expect(result.isSuccess, isTrue, reason: result.error?.message);
+    expect(
+      result.value?.command.locator,
+      const CockpitLocator(role: 'button', text: 'Save'),
+    );
+    expect(result.value?.command.locator?.signalMap, <String, String>{
+      'text': 'Save',
+      'role': 'button',
     });
   });
 

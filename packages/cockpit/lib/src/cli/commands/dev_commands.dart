@@ -50,6 +50,7 @@ final class CockpitDevCommand extends Command<int> {
     addSubcommand(cockpitDevOpenCommand(runtime, dev));
     addSubcommand(cockpitDevScrollCommand(runtime, dev));
     addSubcommand(cockpitDevWaitCommand(runtime, dev));
+    addSubcommand(cockpitDevAssertCommand(runtime, dev));
     addSubcommand(_watch(runtime, dev));
     addSubcommand(_viewport(runtime, dev));
     addSubcommand(cockpitDevScreenshotCommand(runtime, dev));

@@ -4,6 +4,7 @@ import 'dart:collection';
 
 import '../control/cockpit_locator.dart';
 import '../control/cockpit_locator_resolution.dart';
+import '../control/cockpit_locator_role.dart';
 import '../control/cockpit_command_type.dart';
 import '../errors/cockpit_command_error.dart';
 import 'cockpit_snapshot.dart';
@@ -596,8 +597,14 @@ final class CockpitTargetRegistry {
     CockpitLocatorSignal signal,
   ) {
     final fields = switch (signal.kind) {
-      CockpitLocatorKind.type ||
-      CockpitLocatorKind.role => <String?>[target.typeName],
+      CockpitLocatorKind.type || CockpitLocatorKind.role => <String?>[
+        target.typeName,
+        cockpitInferTargetRole(
+          typeName: target.typeName,
+          supportedCommands: target.supportedCommands,
+          control: target.control,
+        ),
+      ],
       CockpitLocatorKind.route => <String?>[target.routeName],
       CockpitLocatorKind.path => <String?>[target.path],
       CockpitLocatorKind.key ||
@@ -953,16 +960,98 @@ final class CockpitTargetRegistry {
         matchMode,
       ),
       CockpitLocatorKind.type => _matchesTypeSignal(target.typeName, value),
+      CockpitLocatorKind.role => _matchesRoleSignal(target, value),
       CockpitLocatorKind.route => target.routeName == value,
       CockpitLocatorKind.registrationId => target.registrationId == value,
       CockpitLocatorKind.path => _matchesPath(target.path, value),
       CockpitLocatorKind.nativeId ||
       CockpitLocatorKind.testId ||
-      CockpitLocatorKind.role ||
       CockpitLocatorKind.coordinate ||
       CockpitLocatorKind.visual => false,
     };
   }
+
+  bool _matchesRoleSignal(CockpitTarget target, String expectedRole) {
+    if (cockpitTargetMatchesRole(
+      target.typeName,
+      supportedCommands: target.supportedCommands,
+      control: target.control,
+      expectedRole: expectedRole,
+    )) {
+      return true;
+    }
+    if (cockpitCanonicalRole(expectedRole) != 'tab' ||
+        !target.supportedCommands.contains(CockpitCommandType.tap)) {
+      return false;
+    }
+    final inferred = cockpitInferTargetRole(
+      typeName: target.typeName,
+      supportedCommands: target.supportedCommands,
+      control: target.control,
+    );
+    if (inferred != null && inferred != 'button') {
+      return false;
+    }
+    final baseType = _normalizeTypeName(target.typeName);
+    if (baseType != null && baseType.contains('button')) {
+      return false;
+    }
+    for (final ancestor in target.locatorAncestors) {
+      final typeName = ancestor.typeName;
+      final genericIndex = typeName.indexOf('<');
+      final base =
+          (genericIndex < 0 ? typeName : typeName.substring(0, genericIndex))
+              .trim()
+              .toLowerCase();
+      if (_tabAncestorBoundaries.contains(base)) {
+        return false;
+      }
+      if (_tabAncestorTypes.contains(base)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static const Set<String> _interactiveAncestorRoles = <String>{
+    'button',
+    'tab',
+    'input',
+    'checkbox',
+    'switch',
+    'radio',
+    'slider',
+    'menu',
+  };
+
+  bool _hasInteractiveAncestor(List<CockpitSnapshotAncestor> ancestors) {
+    for (final ancestor in ancestors) {
+      final role = cockpitInferTargetRole(typeName: ancestor.typeName);
+      if (role != null && _interactiveAncestorRoles.contains(role)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static const Set<String> _tabAncestorTypes = <String>{
+    'tab',
+    'tabbar',
+    'navigationdestination',
+    'navigationbar',
+    'navigationraildestination',
+    'navigationdrawerdestination',
+    'bottomnavigationbaritem',
+    'bottomnavigationbar',
+    'cupertinotabbar',
+  };
+
+  static const Set<String> _tabAncestorBoundaries = <String>{
+    'tabbarview',
+    'scaffold',
+    'navigator',
+    'overlay',
+  };
 
   bool _matchesTextLocator(
     CockpitTarget target,
@@ -1348,6 +1437,25 @@ final class CockpitTargetRegistry {
     if (pathSignal != null) {
       score += _pathMatchPriorityScore(target.path, pathSignal);
     }
+    final roleSignal = locator.signalMap[CockpitLocatorKind.role.name];
+    if (roleSignal != null) {
+      final canonicalRole = cockpitCanonicalRole(roleSignal);
+      if (cockpitInferTargetRole(typeName: target.typeName) == canonicalRole) {
+        score += 6;
+      }
+      if (target.control != null) {
+        score += 4;
+      }
+      if (canonicalRole == 'text') {
+        if (_normalizeTypeName(target.typeName) != 'richtext') {
+          score += 4;
+        }
+        if (target.supportedCommands.isEmpty &&
+            !_hasInteractiveAncestor(target.locatorAncestors)) {
+          score += 12;
+        }
+      }
+    }
     final registrationIdSignal =
         locator.signalMap[CockpitLocatorKind.registrationId.name];
     if (registrationIdSignal != null &&
@@ -1466,13 +1574,16 @@ final class CockpitTargetRegistry {
           ancestor.typeName,
           signal.value,
         ),
+        CockpitLocatorKind.role => cockpitAncestorMatchesRole(
+          ancestor.typeName,
+          expectedRole: signal.value,
+        ),
         CockpitLocatorKind.route => ancestor.routeName == signal.value,
         CockpitLocatorKind.path => _matchesPath(ancestor.path, signal.value),
         CockpitLocatorKind.ref ||
         CockpitLocatorKind.registrationId ||
         CockpitLocatorKind.nativeId ||
         CockpitLocatorKind.testId ||
-        CockpitLocatorKind.role ||
         CockpitLocatorKind.coordinate ||
         CockpitLocatorKind.visual => false,
       };

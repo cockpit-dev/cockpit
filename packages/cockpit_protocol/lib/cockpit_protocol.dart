@@ -17,6 +17,7 @@ export 'src/control/cockpit_evidence_policy.dart';
 export 'src/control/cockpit_execution_policy.dart';
 export 'src/control/cockpit_locator.dart';
 export 'src/control/cockpit_locator_resolution.dart';
+export 'src/control/cockpit_locator_role.dart';
 export 'src/control/cockpit_screenshot_request.dart';
 export 'src/control/cockpit_selector.dart';
 export 'src/errors/cockpit_command_error.dart';

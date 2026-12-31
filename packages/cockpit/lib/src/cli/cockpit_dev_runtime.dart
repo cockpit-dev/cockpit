@@ -967,6 +967,7 @@ final class CockpitDevRuntime {
     CockpitCliSessionHandle session, {
     required String action,
     required CockpitCommand command,
+    bool? autoScroll,
   }) async {
     final resolution = await reconcile(session, allowRelaunch: true);
     if (!resolution.ready) {
@@ -981,11 +982,77 @@ final class CockpitDevRuntime {
       CockpitCliOutputView.full =>
         CockpitInteractiveResultProfileName.evidence.jsonValue,
     };
-    final result = await invoke(session, 'command.run', <String, Object?>{
+    final dispatchedCommand =
+        autoScroll == false &&
+            command.commandType != CockpitCommandType.scrollUntilVisible
+        ? command.copyWith(
+            parameters: <String, Object?>{
+              ...command.parameters,
+              'autoReveal': false,
+            },
+          )
+        : command;
+    var result = await invoke(session, 'command.run', <String, Object?>{
       'sessionId': session.sessionId,
-      'command': command.toJson(),
+      'command': dispatchedCommand.toJson(),
       'profile': profile,
     });
+    if (!_operationSucceeded(result) &&
+        autoScroll == true &&
+        command.locator != null &&
+        command.locator!.ref == null &&
+        command.commandType != CockpitCommandType.scrollUntilVisible &&
+        _isRevealableMiss(result)) {
+      final scrollResult = await invoke(
+        session,
+        'command.run',
+        <String, Object?>{
+          'sessionId': session.sessionId,
+          'command': this
+              .command(
+                type: CockpitCommandType.scrollUntilVisible,
+                timeout: runtime.operationTimeout,
+                locator: command.locator,
+                parameters: const <String, Object?>{
+                  'maxScrolls': 12,
+                  'revealAlignment': 'center',
+                  'revealOffsetPx': 0,
+                },
+              )
+              .toJson(),
+          'profile': profile,
+        },
+      );
+      if (!_operationSucceeded(scrollResult)) {
+        if (_hasCandidateDiagnostics(scrollResult) ||
+            !_hasCandidateDiagnostics(result)) {
+          result = scrollResult;
+        }
+      } else {
+        final retryResult =
+            await invoke(session, 'command.run', <String, Object?>{
+              'sessionId': session.sessionId,
+              'command': command.toJson(),
+              'profile': profile,
+            });
+        if (_operationSucceeded(retryResult)) {
+          return writeEnvelope(
+            action: action,
+            session: session,
+            ok: true,
+            state: <String, Object?>{
+              ...?retryResult.output,
+              'autoScrolled': true,
+            },
+            changed: resolution.changed == 'none'
+                ? _changed(retryResult.output)
+                : true,
+            failureExitCode: cockpitDataExitCode,
+          );
+        }
+        result = retryResult;
+      }
+    }
     if (!_operationSucceeded(result)) {
       return writeOperation(
         action: action,
@@ -1006,6 +1073,519 @@ final class CockpitDevRuntime {
       ok: true,
       state: result.output,
       changed: resolution.changed == 'none' ? _changed(result.output) : true,
+      failureExitCode: cockpitDataExitCode,
+    );
+  }
+
+  Future<int> waitFor(
+    CockpitCliSessionHandle session, {
+    String? route,
+    CockpitLocator? visible,
+    CockpitLocator? gone,
+    String? text,
+    required bool includeNetwork,
+    required bool waitIdleAfter,
+    required int quietMilliseconds,
+    required int timeoutMilliseconds,
+  }) async {
+    final resolution = await reconcile(session, allowRelaunch: false);
+    if (!resolution.ready) {
+      return writeUnavailable(action: 'wait', resolution: resolution);
+    }
+    session = resolution.session;
+    final stopwatch = Stopwatch()..start();
+    final steps = <({CockpitLocator? locator, Map<String, Object?> params})>[
+      if (route != null)
+        (locator: null, params: <String, Object?>{'routeName': route}),
+      if (gone != null)
+        (locator: gone, params: const <String, Object?>{'absent': true}),
+      if (visible != null)
+        (locator: visible, params: const <String, Object?>{}),
+      if (text != null)
+        (
+          locator: null,
+          params: <String, Object?>{'text': text, 'matchMode': 'contains'},
+        ),
+    ];
+
+    for (final step in steps) {
+      final remainingMs = timeoutMilliseconds - stopwatch.elapsedMilliseconds;
+      if (remainingMs <= 0) {
+        return writeEnvelope(
+          action: 'wait',
+          session: session,
+          ok: false,
+          state: <String, Object?>{'durationMs': stopwatch.elapsedMilliseconds},
+          changed: resolution.changed,
+          errors: const <Object?>[
+            <String, Object?>{
+              'code': 'timeout',
+              'message': 'Timed out waiting for requested condition.',
+            },
+          ],
+          failureExitCode: cockpitTemporaryExitCode,
+        );
+      }
+      final result = await invoke(session, 'command.run', <String, Object?>{
+        'sessionId': session.sessionId,
+        'command': command(
+          type: CockpitCommandType.waitFor,
+          timeout: Duration(milliseconds: remainingMs),
+          locator: step.locator,
+          parameters: step.params,
+        ).toJson(),
+        'profile': CockpitInteractiveResultProfileName.minimal.jsonValue,
+      });
+      if (!_operationSucceeded(result)) {
+        return writeOperation(
+          action: 'wait',
+          session: session,
+          result: result,
+          state: result.output,
+          changed: resolution.changed,
+          failureExitCode: cockpitTemporaryExitCode,
+        );
+      }
+    }
+
+    if (waitIdleAfter) {
+      final remainingMs = timeoutMilliseconds - stopwatch.elapsedMilliseconds;
+      if (remainingMs < quietMilliseconds) {
+        return writeEnvelope(
+          action: 'wait',
+          session: session,
+          ok: false,
+          state: <String, Object?>{'durationMs': stopwatch.elapsedMilliseconds},
+          changed: resolution.changed,
+          errors: const <Object?>[
+            <String, Object?>{
+              'code': 'timeout',
+              'message': 'Timed out before completing idle quiet window.',
+            },
+          ],
+          failureExitCode: cockpitTemporaryExitCode,
+        );
+      }
+      final idleResult = await invoke(session, 'ui.waitIdle', <String, Object?>{
+        'sessionId': session.sessionId,
+        'includeNetworkIdle': includeNetwork,
+        'quietWindowMs': quietMilliseconds,
+        'timeoutMs': remainingMs,
+      });
+      if (!_operationSucceeded(idleResult)) {
+        return writeOperation(
+          action: 'wait',
+          session: session,
+          result: idleResult,
+          state: idleResult.output,
+          changed: resolution.changed,
+          failureExitCode: cockpitTemporaryExitCode,
+        );
+      }
+    }
+
+    return writeEnvelope(
+      action: 'wait',
+      session: session,
+      ok: true,
+      state: <String, Object?>{
+        'matched': true,
+        'route': ?route,
+        if (gone != null) 'gone': CockpitSelector.format(gone),
+        if (visible != null) 'visible': CockpitSelector.format(visible),
+        'text': ?text,
+        if (waitIdleAfter && includeNetwork) 'includeNetworkIdle': true,
+        if (waitIdleAfter && !includeNetwork) 'idle': true,
+        'durationMs': stopwatch.elapsedMilliseconds,
+      },
+      changed: resolution.changed,
+      failureExitCode: cockpitTemporaryExitCode,
+    );
+  }
+
+  Future<int> assertState(
+    CockpitCliSessionHandle session, {
+    String? route,
+    List<CockpitLocator> visible = const <CockpitLocator>[],
+    List<CockpitLocator> gone = const <CockpitLocator>[],
+    List<String> text = const <String>[],
+    List<({String ruleId, int minHits})> worldHits =
+        const <({String ruleId, int minHits})>[],
+    bool noErrors = false,
+    bool noNetworkFailures = false,
+  }) async {
+    final resolution = await reconcile(session, allowRelaunch: false);
+    if (!resolution.ready) {
+      return writeUnavailable(action: 'assert', resolution: resolution);
+    }
+    session = resolution.session;
+
+    final needsUi =
+        route != null ||
+        visible.isNotEmpty ||
+        gone.isNotEmpty ||
+        text.isNotEmpty;
+    final needsWorld = worldHits.isNotEmpty;
+
+    final futures = <String, Future<CockpitOperationResult>>{
+      if (needsUi)
+        'ui': invoke(session, 'ui.inspect', <String, Object?>{
+          'sessionId': session.sessionId,
+          'profile': 'standard',
+          'snapshotOptions': const CockpitSnapshotOptions(
+            profile: CockpitSnapshotProfile.baseline,
+            maxTargets: 10000,
+            maxAncestorsPerTarget: 8,
+          ).toJson(),
+        }),
+      if (needsWorld)
+        'world': invoke(session, 'world.status', <String, Object?>{
+          'sessionId': session.sessionId,
+        }),
+      if (noErrors)
+        'errors': invoke(session, 'errors.read', <String, Object?>{
+          'sessionId': session.sessionId,
+          'maxErrors': 20,
+        }),
+      if (noNetworkFailures)
+        'network': invoke(session, 'network.read', <String, Object?>{
+          'sessionId': session.sessionId,
+          'onlyFailures': true,
+          'maxEntries': 20,
+        }),
+    };
+    final keys = futures.keys.toList(growable: false);
+    final responses = await Future.wait(keys.map((key) => futures[key]!));
+    final byKey = <String, CockpitOperationResult>{
+      for (var index = 0; index < keys.length; index += 1)
+        keys[index]: responses[index],
+    };
+
+    final results = <Map<String, Object?>>[];
+    final failed = <Map<String, Object?>>[];
+    void record({
+      required String check,
+      required bool ok,
+      String? target,
+      String? message,
+      List<Map<String, Object?>> candidates = const <Map<String, Object?>>[],
+      List<String> hints = const <String>[],
+    }) {
+      final entry = <String, Object?>{
+        'check': check,
+        'ok': ok,
+        'target': ?target,
+        if (!ok && message != null) 'message': message,
+        if (!ok && candidates.isNotEmpty) 'candidates': candidates,
+        if (!ok && hints.isNotEmpty) 'hints': hints,
+      };
+      results.add(entry);
+      if (!ok) {
+        failed.add(<String, Object?>{
+          'check': check,
+          'target': ?target,
+          'message': ?message,
+          if (candidates.isNotEmpty) 'candidates': candidates,
+          if (hints.isNotEmpty) 'hints': hints,
+        });
+      }
+    }
+
+    String? currentRoute;
+    if (needsUi) {
+      final uiResult = byKey['ui']!;
+      if (!_diagnosticReadSucceeded(uiResult)) {
+        final message = _extractReadFailureMessage(
+          uiResult,
+          fallback: 'Failed to inspect UI state.',
+        );
+        if (route != null) {
+          record(check: 'route', ok: false, target: route, message: message);
+        }
+        for (final selector in visible) {
+          record(
+            check: 'visible',
+            ok: false,
+            target: CockpitSelector.format(selector),
+            message: message,
+          );
+        }
+        for (final selector in gone) {
+          record(
+            check: 'gone',
+            ok: false,
+            target: CockpitSelector.format(selector),
+            message: message,
+          );
+        }
+        for (final substring in text) {
+          record(check: 'text', ok: false, target: substring, message: message);
+        }
+      } else {
+        final uiOutput = uiResult.output ?? const <String, Object?>{};
+        final snapshotMap = _objectMap(uiOutput['snapshot']);
+        final snapshot = snapshotMap == null
+            ? null
+            : CockpitSnapshot.fromJson(Map<String, Object?>.from(snapshotMap));
+        currentRoute =
+            _nonEmptyValue(snapshot?.routeName) ??
+            _nonEmptyValue(snapshotMap?['route']) ??
+            _nonEmptyValue(uiOutput['routeName']) ??
+            _nonEmptyValue(uiOutput['route']);
+
+        if (route != null) {
+          record(
+            check: 'route',
+            ok: currentRoute == route,
+            target: route,
+            message: 'Expected route "$route", got "${currentRoute ?? ''}".',
+          );
+        }
+
+        final canUseSnapshot = snapshot != null && !snapshot.truncated;
+        final registry = canUseSnapshot
+            ? _registryFromSnapshot(snapshot, routeName: currentRoute)
+            : null;
+        final visibleTargets = registry?.visibleTargets;
+
+        for (final selector in visible) {
+          final formatted = CockpitSelector.format(selector);
+          if (registry != null) {
+            final resolved = registry.resolve(selector);
+            if (resolved.isSuccess) {
+              record(check: 'visible', ok: true, target: formatted);
+            } else {
+              final error = resolved.error!;
+              final healing = cockpitCompactLocatorErrorHints(error.details);
+              record(
+                check: 'visible',
+                ok: false,
+                target: formatted,
+                message: error.message,
+                candidates: healing.candidates,
+                hints: healing.hints,
+              );
+            }
+          } else {
+            final probe = await invoke(
+              session,
+              'command.run',
+              <String, Object?>{
+                'sessionId': session.sessionId,
+                'command': command(
+                  type: CockpitCommandType.waitFor,
+                  timeout: runtime.operationTimeout,
+                  locator: selector,
+                  parameters: const <String, Object?>{'probe': true},
+                ).toJson(),
+                'profile':
+                    CockpitInteractiveResultProfileName.minimal.jsonValue,
+              },
+            );
+            if (_operationSucceeded(probe)) {
+              record(check: 'visible', ok: true, target: formatted);
+            } else {
+              final err = _extractCommandError(probe);
+              final healing = err == null
+                  ? (
+                      candidates: const <Map<String, Object?>>[],
+                      hints: const <String>[],
+                    )
+                  : cockpitCompactLocatorErrorHints(err.details);
+              record(
+                check: 'visible',
+                ok: false,
+                target: formatted,
+                message: err?.message ?? 'Selector is not visible.',
+                candidates: healing.candidates,
+                hints: healing.hints,
+              );
+            }
+          }
+        }
+
+        for (final selector in gone) {
+          final formatted = CockpitSelector.format(selector);
+          if (registry != null) {
+            final matches = registry.matchingVisibleTargets(selector);
+            record(
+              check: 'gone',
+              ok: matches.isEmpty,
+              target: formatted,
+              message: 'Selector is still visible (${matches.length} match).',
+            );
+          } else {
+            final probe = await invoke(
+              session,
+              'command.run',
+              <String, Object?>{
+                'sessionId': session.sessionId,
+                'command': command(
+                  type: CockpitCommandType.waitFor,
+                  timeout: runtime.operationTimeout,
+                  locator: selector,
+                  parameters: const <String, Object?>{
+                    'absent': true,
+                    'probe': true,
+                  },
+                ).toJson(),
+                'profile':
+                    CockpitInteractiveResultProfileName.minimal.jsonValue,
+              },
+            );
+            record(
+              check: 'gone',
+              ok: _operationSucceeded(probe),
+              target: formatted,
+              message: 'Selector is still visible.',
+            );
+          }
+        }
+
+        for (final substring in text) {
+          if (visibleTargets != null) {
+            final found = visibleTargets.any(
+              (target) =>
+                  <String?>[
+                    target.text,
+                    ...target.textParts,
+                    target.tooltip,
+                  ].any(
+                    (value) =>
+                        value != null &&
+                        cockpitTextMatches(
+                          value,
+                          substring,
+                          CockpitTextMatchMode.contains,
+                        ),
+                  ),
+            );
+            record(
+              check: 'text',
+              ok: found,
+              target: substring,
+              message: 'Visible text containing "$substring" was not found.',
+            );
+          } else {
+            final probe = await invoke(
+              session,
+              'command.run',
+              <String, Object?>{
+                'sessionId': session.sessionId,
+                'command': command(
+                  type: CockpitCommandType.waitFor,
+                  timeout: runtime.operationTimeout,
+                  parameters: <String, Object?>{
+                    'text': substring,
+                    'matchMode': 'contains',
+                    'probe': true,
+                  },
+                ).toJson(),
+                'profile':
+                    CockpitInteractiveResultProfileName.minimal.jsonValue,
+              },
+            );
+            record(
+              check: 'text',
+              ok: _operationSucceeded(probe),
+              target: substring,
+              message: 'Visible text containing "$substring" was not found.',
+            );
+          }
+        }
+      }
+    }
+
+    if (needsWorld) {
+      final worldResult = byKey['world']!;
+      if (!_diagnosticReadSucceeded(worldResult)) {
+        final message = _extractReadFailureMessage(
+          worldResult,
+          fallback: 'Failed to read world status.',
+        );
+        for (final expectation in worldHits) {
+          record(
+            check: 'world-hit',
+            ok: false,
+            target: expectation.ruleId,
+            message: message,
+          );
+        }
+      } else {
+        final rules = _objectRows(worldResult.output?['rules']);
+        final hitsById = <String, int>{
+          for (final rule in rules)
+            if (rule['id'] is String)
+              rule['id']! as String: (rule['hits'] as num?)?.toInt() ?? 0,
+        };
+        for (final expectation in worldHits) {
+          final actual = hitsById[expectation.ruleId] ?? 0;
+          record(
+            check: 'world-hit',
+            ok: actual >= expectation.minHits,
+            target: expectation.ruleId,
+            message:
+                'Rule "${expectation.ruleId}" has $actual hit(s); expected >= ${expectation.minHits}.',
+          );
+        }
+      }
+    }
+
+    if (noErrors) {
+      final errorsResult = byKey['errors']!;
+      if (!_diagnosticReadSucceeded(errorsResult)) {
+        record(
+          check: 'no-errors',
+          ok: false,
+          message: _extractReadFailureMessage(
+            errorsResult,
+            fallback: 'Failed to read runtime errors.',
+          ),
+        );
+      } else {
+        final count = _assertErrorCount(errorsResult.output);
+        record(
+          check: 'no-errors',
+          ok: count == 0,
+          message: '$count runtime error(s) recorded.',
+        );
+      }
+    }
+
+    if (noNetworkFailures) {
+      final networkResult = byKey['network']!;
+      if (!_diagnosticReadSucceeded(networkResult)) {
+        record(
+          check: 'no-network-failures',
+          ok: false,
+          message: _extractReadFailureMessage(
+            networkResult,
+            fallback: 'Failed to read network failures.',
+          ),
+        );
+      } else {
+        final count = _assertNetworkFailureCount(networkResult.output);
+        record(
+          check: 'no-network-failures',
+          ok: count == 0,
+          message: '$count network failure(s) recorded.',
+        );
+      }
+    }
+
+    final passed = failed.isEmpty;
+    return writeEnvelope(
+      action: 'assert',
+      session: session,
+      ok: passed,
+      state: <String, Object?>{
+        'passed': passed,
+        'route': ?currentRoute,
+        'checks': results.length,
+        if (failed.isNotEmpty) 'failed': failed,
+        'results': results,
+      },
+      changed: resolution.changed,
       failureExitCode: cockpitDataExitCode,
     );
   }
@@ -1512,27 +2092,165 @@ List<Object?> _operationErrors(Iterable<CockpitOperationResult> results) =>
           result.failure?.toJson() ?? _productFailure(result),
     ];
 
+({String? code, String? message, Map<Object?, Object?> details})?
+_extractCommandError(CockpitOperationResult result) {
+  final output = result.output;
+  final command = output?['command'];
+  final commandError = command is Map<Object?, Object?>
+      ? command['error']
+      : null;
+  if (commandError is Map<Object?, Object?>) {
+    final details = commandError['details'];
+    return (
+      code: commandError['code'] as String?,
+      message: commandError['message'] as String?,
+      details: details is Map<Object?, Object?>
+          ? details
+          : const <Object?, Object?>{},
+    );
+  }
+  final errorCode = output?['errorCode'];
+  if (errorCode is String && errorCode.isNotEmpty) {
+    return (
+      code: errorCode,
+      message: output?['errorMessage'] as String?,
+      details: const <Object?, Object?>{},
+    );
+  }
+  final primary = result.failure?.primary;
+  if (primary != null) {
+    return (
+      code: primary.code,
+      message: primary.message,
+      details: primary.redactedDetails,
+    );
+  }
+  return null;
+}
+
+bool _isRevealableMiss(CockpitOperationResult result) {
+  final error = _extractCommandError(result);
+  if (error == null) return false;
+  final details = error.details;
+  if (details['coveredByOverlay'] == true) return false;
+  if (details['autoReveal'] == true) return false;
+  if (error.code == CockpitCommandError.targetNotHittableCode) return true;
+  if (error.code == CockpitCommandError.targetNotFoundCode) {
+    if (details['matchedOffscreen'] == true) return true;
+    final offscreen = details['offscreenCandidates'];
+    return offscreen is List<Object?> && offscreen.isNotEmpty;
+  }
+  return false;
+}
+
+bool _hasCandidateDiagnostics(CockpitOperationResult result) {
+  final details = _extractCommandError(result)?.details;
+  if (details == null) return false;
+  for (final key in const <String>[
+    'nearestCandidates',
+    'candidateHints',
+    'offscreenCandidates',
+  ]) {
+    final value = details[key];
+    if (value is List<Object?> && value.isNotEmpty) return true;
+  }
+  return false;
+}
+
+String _extractReadFailureMessage(
+  CockpitOperationResult result, {
+  required String fallback,
+}) => _extractCommandError(result)?.message ?? fallback;
+
+String? _nonEmptyValue(Object? value) {
+  if (value is! String) return null;
+  final trimmed = value.trim();
+  return trimmed.isEmpty ? null : trimmed;
+}
+
+CockpitTargetRegistry _registryFromSnapshot(
+  CockpitSnapshot snapshot, {
+  String? routeName,
+}) {
+  final registry = CockpitTargetRegistry(routeName: routeName);
+  for (final target in snapshot.visibleTargets) {
+    final layout = target.layout;
+    registry.register(
+      CockpitTarget(
+        registrationId: target.registrationId,
+        cockpitId: target.cockpitId,
+        semanticId: target.semanticId,
+        keyValue: target.keyValue,
+        text: target.text,
+        textParts: target.textParts.toSet(),
+        tooltip: target.tooltip,
+        typeName: target.typeName,
+        path: target.path,
+        scrollablePath: target.scrollablePath,
+        scrollableKeyValue: target.scrollableKeyValue,
+        scrollableTypeName: target.scrollableTypeName,
+        routeName: target.routeName,
+        isVisible: target.visible && !target.coveredByOverlay,
+        coveredByOverlay: target.coveredByOverlay,
+        supportedCommands: target.supportedCommands.toSet(),
+        control: target.control,
+        locatorAncestors: target.ancestors,
+        geometryProvider: layout == null
+            ? null
+            : () => CockpitTargetGeometry(
+                left: layout.dx,
+                top: layout.dy,
+                width: layout.width,
+                height: layout.height,
+                viewportLeft: 0,
+                viewportTop: 0,
+                viewportWidth: 0,
+                viewportHeight: 0,
+                viewId: 0,
+              ),
+      ),
+    );
+  }
+  return registry;
+}
+
+int _assertErrorCount(Map<String, Object?>? output) {
+  if (output == null) return 0;
+  final summary = _objectMap(output['summary']);
+  final summaryCount = summary?['errorCount'] ?? summary?['totalCount'];
+  if (summaryCount is int) return summaryCount;
+  final count = output['errorCount'];
+  if (count is int) return count;
+  final errors = output['errors'];
+  if (errors is List<Object?>) return errors.length;
+  return output['hasErrors'] == true ? 1 : 0;
+}
+
+int _assertNetworkFailureCount(Map<String, Object?>? output) {
+  if (output == null) return 0;
+  final summary = _objectMap(output['summary']);
+  final failureCount = summary?['failureCount'];
+  if (failureCount is num) return failureCount.toInt();
+  final count = output['failureCount'];
+  if (count is num) return count.toInt();
+  final recent = output['recentFailures'];
+  if (recent is List<Object?>) return recent.length;
+  final entries = output['entries'];
+  if (entries is List<Object?>) return entries.length;
+  return 0;
+}
+
 Map<String, Object?> _productFailure(CockpitOperationResult result) {
   final output = result.output;
-  final errorCode = output?['errorCode'];
-  final errorMessage = output?['errorMessage'];
-  if (errorCode is String && errorCode.isNotEmpty) {
+  final error = _extractCommandError(result);
+  if (error != null && error.code != null && error.code!.isNotEmpty) {
     return <String, Object?>{
-      'code': errorCode,
-      if (errorMessage is String && errorMessage.isNotEmpty)
-        'message': errorMessage,
+      'code': error.code,
+      if (error.message != null && error.message!.isNotEmpty)
+        'message': error.message,
+      if (error.details.isNotEmpty) 'details': error.details,
       'operation': result.kind,
     };
-  }
-  final command = output?['command'];
-  if (command is Map<Object?, Object?>) {
-    final error = command['error'];
-    if (error is Map<Object?, Object?>) {
-      return <String, Object?>{
-        ..._pickStringValues(error, const <String>['code', 'message']),
-        'operation': result.kind,
-      };
-    }
   }
   if (result.kind == 'errors.read' && output?['hasErrors'] == true) {
     final errors = output?['errors'];
@@ -1555,14 +2273,6 @@ Map<String, Object?> _productFailure(CockpitOperationResult result) {
     'operation': result.kind,
   };
 }
-
-Map<String, Object?> _pickStringValues(
-  Map<Object?, Object?> source,
-  Iterable<String> keys,
-) => <String, Object?>{
-  for (final key in keys)
-    if (source[key] is String) key: source[key],
-};
 
 Map<Object?, Object?>? _objectMap(Object? value) {
   if (value is Map<Object?, Object?>) return value;

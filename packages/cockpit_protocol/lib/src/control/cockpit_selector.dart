@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../runtime/cockpit_target_ref.dart';
 import 'cockpit_locator.dart';
+import 'cockpit_locator_role.dart';
 
 /// Compact, deterministic syntax for one [CockpitLocator].
 final class CockpitSelector {
@@ -18,12 +19,15 @@ final class CockpitSelector {
         normalized.startsWith(':') ||
         normalized.startsWith('@') ||
         normalized.startsWith('[') ||
+        normalized.startsWith('"') ||
+        normalized.startsWith('*"') ||
+        normalized.startsWith('~"') ||
         normalized.contains('>>') ||
         normalized.contains(':nth(')) {
       return true;
     }
     return RegExp(
-      r'^[A-Za-z_$][A-Za-z0-9_.$]*\s*(?:#|@|\[(?:"|(?:id|sem|key|text|tip|type|route|path)\s*(?:=|\*=|~=)))',
+      r'^[A-Za-z_$][A-Za-z0-9_.$]*\s*(?:#|@|\*"|~"|\[(?:"|(?:id|sem|key|text|tip|type|role|route|path)\s*(?:=|\*=|~=)))',
     ).hasMatch(normalized);
   }
 
@@ -184,6 +188,7 @@ final class CockpitSelector {
     text: locator.text,
     tooltip: locator.tooltip,
     type: locator.type,
+    role: locator.role,
     route: locator.route,
     registrationId: locator.registrationId,
     path: locator.path,
@@ -205,23 +210,56 @@ final class _SegmentParser {
     if (source.startsWith(':')) {
       return _reference();
     }
+    if (_takeTextShorthand()) {
+      return _parseSuffix();
+    }
     final prefix = _readUntilSpecial().trim();
     if (offset == source.length) {
       if (prefix.isEmpty) _fail('Selector segment cannot be empty.');
       if (bareType) {
-        fields.set('type', prefix);
+        _setPrefix(prefix);
       } else {
         fields.set('text', prefix);
       }
       return fields.locator();
     }
     if (prefix.isNotEmpty) {
-      if (!_simpleType.hasMatch(prefix)) {
-        _fail('Widget type "$prefix" is not valid.');
-      }
-      fields.set('type', prefix);
+      _setPrefix(prefix);
     }
 
+    return _parseSuffix();
+  }
+
+  void _setPrefix(String prefix) {
+    if (cockpitRoleForSelectorPrefix(prefix) case final role?) {
+      fields.set('role', role);
+      return;
+    }
+    if (!_simpleType.hasMatch(prefix)) {
+      _fail('Widget type "$prefix" is not valid.');
+    }
+    fields.set('type', prefix);
+  }
+
+  bool _takeTextShorthand() {
+    if (source.startsWith('*"', offset)) {
+      offset += 1;
+      fields.setText('text', _string(), CockpitTextMatchMode.contains);
+      return true;
+    }
+    if (source.startsWith('~"', offset)) {
+      offset += 1;
+      fields.setText('text', _string(), CockpitTextMatchMode.fuzzy);
+      return true;
+    }
+    if (source.startsWith('"', offset)) {
+      fields.setText('text', _string(), CockpitTextMatchMode.exact);
+      return true;
+    }
+    return false;
+  }
+
+  CockpitLocator _parseSuffix() {
     while (offset < source.length) {
       _skipSpaces();
       if (offset == source.length) break;
@@ -235,6 +273,10 @@ final class _SegmentParser {
       }
       if (_take('[')) {
         _filter();
+        continue;
+      }
+      if (source.startsWith('*"', offset) || source.startsWith('~"', offset)) {
+        _takeTextShorthand();
         continue;
       }
       if (_take(':')) {
@@ -273,7 +315,9 @@ final class _SegmentParser {
   String _readUntilSpecial() {
     final start = offset;
     while (offset < source.length &&
-        !const <String>{'#', '@', '[', ':'}.contains(source[offset])) {
+        !const <String>{'#', '@', '[', ':'}.contains(source[offset]) &&
+        !source.startsWith('*"', offset) &&
+        !source.startsWith('~"', offset)) {
       offset += 1;
     }
     return source.substring(start, offset);
@@ -334,6 +378,10 @@ final class _SegmentParser {
       case 'type':
         _exactOnly(name, mode);
         fields.set('type', value);
+        return;
+      case 'role':
+        _exactOnly(name, mode);
+        fields.set('role', cockpitCanonicalRole(value));
         return;
       case 'route':
         _exactOnly(name, mode);
@@ -466,6 +514,7 @@ final class _Fields {
       text: values['text'],
       tooltip: values['tooltip'],
       type: values['type'],
+      role: values['role'],
       route: values['route'],
       registrationId: values['registrationId'],
       path: values['path'],
@@ -479,12 +528,22 @@ String _formatSegment(CockpitLocator locator, {required bool ancestor}) {
   final parts = <String>[];
   final signals = locator.signalMap;
   final type = signals[CockpitLocatorKind.type.name];
+  final role = signals[CockpitLocatorKind.role.name];
+  final canonicalRole = role == null ? null : cockpitCanonicalRole(role);
+  final rolePrefix = canonicalRole == null
+      ? null
+      : cockpitSelectorRolePrefix(canonicalRole);
   final signalCount = signals.length;
   final prefixType =
       type != null &&
       _simpleType.hasMatch(type) &&
       (ancestor || signalCount > 1);
   if (prefixType) parts.add(type);
+  final prefixRole =
+      type == null &&
+      rolePrefix != null &&
+      (ancestor || signalCount > 1 || locator.index != null);
+  if (prefixRole) parts.add(rolePrefix);
 
   final cockpitId = signals[CockpitLocatorKind.cockpitId.name];
   if (cockpitId != null && _simpleToken.hasMatch(cockpitId)) {
@@ -523,6 +582,9 @@ String _formatSegment(CockpitLocator locator, {required bool ancestor}) {
     parts.add(_filter('tip', tooltip, mode: locator.matchMode));
   }
   if (type != null && !prefixType) parts.add(_filter('type', type));
+  if (role != null && !prefixRole) {
+    parts.add(_filter('role', canonicalRole!));
+  }
   final route = signals[CockpitLocatorKind.route.name];
   if (route != null) parts.add(_filter('route', route));
   final path = signals[CockpitLocatorKind.path.name];

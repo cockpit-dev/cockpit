@@ -217,9 +217,36 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
       );
     }
     var needsNativeDiscoveryFallback = false;
+    CockpitTargetResolutionResult? lastFailure;
     for (final candidate in _flatten(locator)) {
-      if (candidate.index != null) {
-        return _registry.resolve(candidate, requiredCommand: requiredCommand);
+      final hasRole = _hasRoleSignal(candidate);
+      final hasTextAncestor = _hasTextAncestor(candidate.ancestor);
+      if (candidate.index != null || hasRole) {
+        final resolved = _registry.resolve(
+          candidate,
+          requiredCommand: requiredCommand,
+        );
+        if (resolved.isSuccess || resolved.matches.isNotEmpty) {
+          return resolved;
+        }
+        if (hasTextAncestor) {
+          final scoped = _resolveWithTextAncestor(
+            candidate,
+            requiredCommand: requiredCommand,
+          );
+          if (scoped != null) {
+            if (scoped.isSuccess || scoped.matches.isNotEmpty) {
+              return scoped;
+            }
+            lastFailure = scoped;
+            continue;
+          }
+        }
+        lastFailure = resolved;
+        if (!hasRole) {
+          return resolved;
+        }
+        continue;
       }
       if (requiredCommand != null && _registry.registeredTargets.isNotEmpty) {
         final registryResolution = _registry.resolveRegistered(
@@ -289,15 +316,277 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
       }
     }
     if (!needsNativeDiscoveryFallback) {
-      return CockpitTargetResolutionResult.failure(
-        error: CockpitCommandError.targetNotFound(
-          message: 'No visible target matched the requested locator chain.',
-          details: <String, Object?>{'requestedLocator': locator.toJson()},
+      return lastFailure ??
+          CockpitTargetResolutionResult.failure(
+            error: CockpitCommandError.targetNotFound(
+              message: 'No visible target matched the requested locator chain.',
+              details: <String, Object?>{'requestedLocator': locator.toJson()},
+            ),
+          );
+    }
+    final resolved = _registry.resolve(
+      locator,
+      requiredCommand: requiredCommand,
+    );
+    if (resolved.isSuccess || resolved.matches.isNotEmpty) {
+      return resolved;
+    }
+    for (final candidate in _flatten(locator)) {
+      if (!_hasTextAncestor(candidate.ancestor)) continue;
+      final scoped = _resolveWithTextAncestor(
+        candidate,
+        requiredCommand: requiredCommand,
+      );
+      if (scoped != null && (scoped.isSuccess || scoped.matches.isNotEmpty)) {
+        return scoped;
+      }
+      if (scoped != null) {
+        lastFailure = scoped;
+      }
+    }
+    return lastFailure ?? resolved;
+  }
+
+  bool _hasRoleSignal(CockpitLocator? locator) {
+    var current = locator;
+    while (current != null) {
+      if (current.role != null) return true;
+      current = current.ancestor;
+    }
+    return false;
+  }
+
+  bool _hasTextAncestor(CockpitLocator? ancestor) {
+    var current = ancestor;
+    while (current != null) {
+      if (current.text != null) return true;
+      current = current.ancestor;
+    }
+    return false;
+  }
+
+  CockpitTargetResolutionResult? _resolveWithTextAncestor(
+    CockpitLocator locator, {
+    CockpitCommandType? requiredCommand,
+  }) {
+    final ancestorLocator = locator.ancestor;
+    if (ancestorLocator == null) return null;
+    final baseLocator = CockpitLocator(
+      ref: locator.ref,
+      cockpitId: locator.cockpitId,
+      semanticId: locator.semanticId,
+      key: locator.key,
+      text: locator.text,
+      tooltip: locator.tooltip,
+      type: locator.type,
+      role: locator.role,
+      route: locator.route,
+      registrationId: locator.registrationId,
+      path: locator.path,
+      matchMode: locator.matchMode,
+    );
+    if (!baseLocator.hasSignals) return null;
+
+    var baseMatches = _registry.matchingVisibleTargets(baseLocator);
+    if (requiredCommand != null) {
+      final commandMatches = baseMatches
+          .where((target) => target.supportedCommands.contains(requiredCommand))
+          .toList(growable: false);
+      if (commandMatches.isNotEmpty) {
+        baseMatches = commandMatches;
+      }
+    }
+    if (baseMatches.isEmpty) return null;
+
+    final scored = <({CockpitTarget target, int depth})>[];
+    for (final target in baseMatches) {
+      final element = target.diagnosticNodeProvider?.call();
+      if (element is! Element || !element.mounted) continue;
+      final depth = _textAncestorMatchDepth(element, ancestorLocator);
+      if (depth != null) {
+        scored.add((target: target, depth: depth));
+      }
+    }
+    if (scored.isEmpty) return null;
+
+    if (locator.index case final requestedIndex?) {
+      final orderedTargets = scored
+          .map((entry) => entry.target)
+          .toList(growable: false);
+      if (requestedIndex >= orderedTargets.length) {
+        return CockpitTargetResolutionResult.failure(
+          error: CockpitCommandError.targetNotFound(
+            message: 'No matched target exists at the requested locator index.',
+            details: <String, Object?>{
+              'requestedLocator': locator.toJson(),
+              'matchedCount': orderedTargets.length,
+              'requestedIndex': requestedIndex,
+            },
+          ),
+          matches: orderedTargets,
+        );
+      }
+      return CockpitTargetResolutionResult.success(
+        target: orderedTargets[requestedIndex],
+        locatorResolution: CockpitLocatorResolution(
+          matchedKind: locator.kind,
+          matchedValue: locator.value,
+          matchedSignals: _matchedLocatorSignals(locator),
         ),
+        matches: orderedTargets,
       );
     }
-    return _registry.resolve(locator, requiredCommand: requiredCommand);
+
+    scored.sort((left, right) => left.depth.compareTo(right.depth));
+    final minDepth = scored.first.depth;
+    final closest = scored
+        .takeWhile((entry) => entry.depth == minDepth)
+        .map((entry) => entry.target)
+        .toList(growable: false);
+    if (closest.length == 1) {
+      return CockpitTargetResolutionResult.success(
+        target: closest.single,
+        locatorResolution: CockpitLocatorResolution(
+          matchedKind: locator.kind,
+          matchedValue: locator.value,
+          matchedSignals: _matchedLocatorSignals(locator),
+        ),
+        matches: closest,
+      );
+    }
+    return CockpitTargetResolutionResult.failure(
+      error: CockpitCommandError.ambiguousTarget(
+        message: 'Multiple targets matched ${locator.kind.name}.',
+        details: <String, Object?>{
+          'matchedKind': locator.kind.name,
+          'matchedValue': locator.value,
+          'candidateCount': closest.length,
+        },
+      ),
+      matches: closest,
+    );
   }
+
+  int? _textAncestorMatchDepth(Element start, CockpitLocator ancestorLocator) {
+    final signals = ancestorLocator.signals.toList(growable: false);
+    int? result;
+    var depth = 0;
+    start.visitAncestorElements((ancestor) {
+      depth += 1;
+      final matches = _ancestorMatchesWithDescendantText(
+        ancestor,
+        signals,
+        ancestorLocator.matchMode,
+      );
+      if (matches) {
+        final nested = ancestorLocator.ancestor;
+        if (nested == null) {
+          result = depth;
+          return false;
+        }
+        final nestedDepth = _textAncestorMatchDepth(ancestor, nested);
+        if (nestedDepth != null) {
+          result = depth + nestedDepth;
+          return false;
+        }
+      }
+      return !_isAncestorScopeBoundary(ancestor.widget);
+    });
+    return result;
+  }
+
+  bool _ancestorMatchesWithDescendantText(
+    Element ancestor,
+    List<CockpitLocatorSignal> signals,
+    CockpitTextMatchMode matchMode,
+  ) {
+    final path = signals.any((signal) => signal.kind == CockpitLocatorKind.path)
+        ? _locatorPathForElement(ancestor)
+        : null;
+    for (final signal in signals) {
+      final matched = switch (signal.kind) {
+        CockpitLocatorKind.text =>
+          _matchesTextSignal(
+                _textPreviewForAncestor(ancestor),
+                signal.value,
+                matchMode,
+              ) ||
+              _matchesTextSignal(
+                _ownTooltipForElement(ancestor.widget),
+                signal.value,
+                matchMode,
+              ) ||
+              _elementSubtreeMatchesText(ancestor, signal.value, matchMode),
+        _ => _matchesElementSignal(
+          ancestor,
+          signal.kind,
+          signal.value,
+          matchMode,
+          path,
+        ),
+      };
+      if (!matched) return false;
+    }
+    return true;
+  }
+
+  bool _elementSubtreeMatchesText(
+    Element root,
+    String expected,
+    CockpitTextMatchMode matchMode,
+  ) {
+    const maxVisited = 256;
+    var visited = 0;
+    var matched = false;
+    void visit(Element element) {
+      if (matched ||
+          visited >= maxVisited ||
+          !element.mounted ||
+          cockpitHidesRuntimeSubtree(element) ||
+          widget.discoveryPolicy.ignoresSubtree(element)) {
+        return;
+      }
+      visited += 1;
+      if (_matchesTextSignal(
+            _textPreviewForAncestor(element),
+            expected,
+            matchMode,
+          ) ||
+          _matchesTextSignal(
+            _ownTooltipForElement(element.widget),
+            expected,
+            matchMode,
+          )) {
+        matched = true;
+        return;
+      }
+      element.visitChildElements(visit);
+    }
+
+    visit(root);
+    return matched;
+  }
+
+  String? _ownTooltipForElement(Widget widget) {
+    if (widget is Tooltip) {
+      return _normalizeText(widget.message);
+    }
+    if (widget is Semantics) {
+      return _normalizeText(widget.properties.tooltip);
+    }
+    return null;
+  }
+
+  bool _isAncestorScopeBoundary(Widget widget) =>
+      widget is Navigator ||
+      widget is Overlay ||
+      widget is WidgetsApp ||
+      widget is CockpitSurface ||
+      widget is Scrollable ||
+      widget is ListView ||
+      widget is GridView ||
+      widget is CustomScrollView ||
+      widget is PageView;
 
   bool _canFastFailDirectElementProbe(
     CockpitLocator locator,
@@ -2348,12 +2637,15 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
         element.widget.runtimeType.toString(),
         value,
       ),
+      CockpitLocatorKind.role => cockpitTargetMatchesRole(
+        element.widget.runtimeType.toString(),
+        expectedRole: value,
+      ),
       CockpitLocatorKind.route => widget.routeName == value,
       CockpitLocatorKind.registrationId => false,
       CockpitLocatorKind.path => _matchesPath(path, value),
       CockpitLocatorKind.nativeId ||
       CockpitLocatorKind.testId ||
-      CockpitLocatorKind.role ||
       CockpitLocatorKind.coordinate ||
       CockpitLocatorKind.visual => false,
     };
@@ -3583,13 +3875,16 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
           ancestor.typeName,
           signal.value,
         ),
+        CockpitLocatorKind.role => cockpitAncestorMatchesRole(
+          ancestor.typeName,
+          expectedRole: signal.value,
+        ),
         CockpitLocatorKind.route => ancestor.routeName == signal.value,
         CockpitLocatorKind.path => _matchesPath(ancestor.path, signal.value),
         CockpitLocatorKind.ref ||
         CockpitLocatorKind.registrationId ||
         CockpitLocatorKind.nativeId ||
         CockpitLocatorKind.testId ||
-        CockpitLocatorKind.role ||
         CockpitLocatorKind.coordinate ||
         CockpitLocatorKind.visual => false,
       };

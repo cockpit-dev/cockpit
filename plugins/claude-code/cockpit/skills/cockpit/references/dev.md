@@ -219,15 +219,36 @@ with the original options.
 
 Prefer, in order:
 
-1. a stable Cockpit ID;
-2. exact visible text or accessibility label;
-3. a relationship plus state;
-4. explicit contains/fuzzy matching;
-5. an index only for a real ordered list.
+1. a stable Cockpit ID (`#id`) or Flutter Key (`@key`);
+2. semantic role plus exact text (`btn["Save"]`, `input["Search"]`, `tab["Inbox"]`,
+   `check["High"]`, `switch["Compact"]`, `dialog >> btn["OK"]`) — works across
+   Material/Cupertino/custom widgets without guessing Flutter class names, and
+   matches `role:` in `.case.yaml`;
+3. exact visible text or accessibility label (`Save`, `[tip="Settings"]`);
+4. text- or structure-scoped ancestor chains (`"Verify Drift" >> btn["Open"]`,
+   `dialog >> btn["Continue"]`);
+5. short contains/fuzzy matching (`*"Queue brief"`, `~"Save changes"`, `btn*"Run"`);
+6. an index (`"Open":nth(2)`, `btn["Open"]:nth(2)`) only for a real ordered list.
 
 Exact text is the default. Ambiguity is a failure, not permission to choose the
-first match. Inspect candidates and strengthen the locator. Re-anchor after any
-insertion, deletion, reorder, filter, dialog, sheet, or keyboard transition.
+first match; locator failures include compact inline `candidates` and `hints`
+directly in brief output so you can pick the exact working selector in one step.
+Re-anchor after any insertion, deletion, reorder, filter, dialog, sheet, or
+keyboard transition.
+
+Interactive `dev` commands (`tap`, `type`, `hold`, `double`, `hover`, `focus`,
+`clear`, `copy`, `paste`, `select`, `inc`, `dec`) enable `--scroll` by default:
+when a durable selector resolves to a mounted offscreen target (not blocked by
+an overlay), Cockpit automatically centers it via `scrollUntilVisible` and
+completes the action in one call (`autoScrolled:true`). Pass `--no-scroll` to
+enforce strict already-in-viewport matching.
+
+For deterministic synchronization and multi-invariant checks in one call:
+
+```bash
+cockpit dev wait --route /settings --visible 'btn["Run check"]' --network
+cockpit dev assert --route /settings --visible 'btn["Retry now"]' --text "Relay degraded" --world-hit health --no-errors --no-network-failures
+```
 
 Scroll the target directly; Cockpit discovers and ranks containers without requiring
 a container locator. It searches each candidate in both directions with independent

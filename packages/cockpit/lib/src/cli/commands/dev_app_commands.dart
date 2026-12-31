@@ -257,6 +257,128 @@ CockpitLeafCommand cockpitDevActionsCommand(
   },
 );
 
+CockpitLeafCommand cockpitDevAssertCommand(
+  CockpitCliRuntime runtime,
+  CockpitDevRuntime dev,
+) => CockpitLeafCommand(
+  runtime: runtime,
+  name: 'assert',
+  description:
+      'Verify live Flutter route, selector, text, world, error, and network invariants in one call.',
+  example:
+      'cockpit dev assert --route /settings --visible "Run check" --no-errors',
+  defaultTimeout: const Duration(seconds: 30),
+  configure: (parser) {
+    cockpitAddDevSessionOption(parser);
+    parser
+      ..addOption('route', help: 'Require an exact current route match.')
+      ..addMultiOption(
+        'visible',
+        help: 'Require each selector to resolve to a visible target.',
+      )
+      ..addMultiOption(
+        'gone',
+        help: 'Require each selector to match no visible target.',
+      )
+      ..addMultiOption(
+        'text',
+        help: 'Require each substring to appear in visible surface text.',
+      )
+      ..addMultiOption(
+        'world-hit',
+        help:
+            'Require active world rule RULE_ID[:MIN] to have hits >= MIN (default 1).',
+      )
+      ..addFlag(
+        'no-errors',
+        negatable: false,
+        help: 'Require zero runtime errors in the current reload generation.',
+      )
+      ..addFlag(
+        'no-network-failures',
+        negatable: false,
+        help: 'Require zero failed network requests.',
+      );
+  },
+  action: (arguments) async {
+    if (arguments.rest.isNotEmpty) {
+      throw const FormatException('dev assert takes no positional arguments.');
+    }
+    final routeParsed = arguments.wasParsed('route');
+    final route = routeParsed ? (arguments.option('route') ?? '').trim() : null;
+    if (routeParsed && route!.isEmpty) {
+      throw const FormatException('--route cannot be empty.');
+    }
+    final visible = <CockpitLocator>[
+      for (final raw in arguments.multiOption('visible'))
+        CockpitSelector.parse(raw),
+    ];
+    final gone = <CockpitLocator>[
+      for (final raw in arguments.multiOption('gone'))
+        CockpitSelector.parse(raw),
+    ];
+    final text = <String>[
+      for (final raw in arguments.multiOption('text'))
+        _nonEmptyAssertValue(raw, '--text'),
+    ];
+    final worldHits = <({String ruleId, int minHits})>[
+      for (final raw in arguments.multiOption('world-hit'))
+        _parseWorldHitExpectation(raw),
+    ];
+    final noErrors = arguments.flag('no-errors');
+    final noNetworkFailures = arguments.flag('no-network-failures');
+    if (route == null &&
+        visible.isEmpty &&
+        gone.isEmpty &&
+        text.isEmpty &&
+        worldHits.isEmpty &&
+        !noErrors &&
+        !noNetworkFailures) {
+      throw const FormatException(
+        'dev assert requires at least one check option.',
+      );
+    }
+    return dev.assertState(
+      await runtime.resolveDevelopmentSession(arguments.option('session')),
+      route: route,
+      visible: visible,
+      gone: gone,
+      text: text,
+      worldHits: worldHits,
+      noErrors: noErrors,
+      noNetworkFailures: noNetworkFailures,
+    );
+  },
+);
+
+String _nonEmptyAssertValue(String raw, String label) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) {
+    throw FormatException('$label cannot be empty.');
+  }
+  return trimmed;
+}
+
+({String ruleId, int minHits}) _parseWorldHitExpectation(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) {
+    throw const FormatException('--world-hit cannot be empty.');
+  }
+  final colon = trimmed.lastIndexOf(':');
+  if (colon < 0) {
+    return (ruleId: trimmed, minHits: 1);
+  }
+  final ruleId = trimmed.substring(0, colon).trim();
+  final rawMin = trimmed.substring(colon + 1).trim();
+  final minHits = int.tryParse(rawMin);
+  if (ruleId.isEmpty || minHits == null || minHits < 1) {
+    throw FormatException(
+      '--world-hit expects RULE_ID or RULE_ID:MIN with positive MIN: $raw',
+    );
+  }
+  return (ruleId: ruleId, minHits: minHits);
+}
+
 /// Parses the arguments that follow the action name.
 ///
 /// A single argument that starts with `{` is treated as one JSON object;

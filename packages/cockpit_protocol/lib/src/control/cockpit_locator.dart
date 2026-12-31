@@ -248,6 +248,7 @@ final class CockpitLocator {
     this.text,
     this.tooltip,
     this.type,
+    this.role,
     this.route,
     this.registrationId,
     this.path,
@@ -264,6 +265,7 @@ final class CockpitLocator {
   final String? text;
   final String? tooltip;
   final String? type;
+  final String? role;
   final String? route;
   final String? registrationId;
   final String? path;
@@ -320,6 +322,7 @@ final class CockpitLocator {
     yield* emit(CockpitLocatorKind.text, text);
     yield* emit(CockpitLocatorKind.tooltip, tooltip);
     yield* emit(CockpitLocatorKind.type, type);
+    yield* emit(CockpitLocatorKind.role, role);
     yield* emit(CockpitLocatorKind.route, route);
     yield* emit(CockpitLocatorKind.registrationId, registrationId);
     yield* emit(CockpitLocatorKind.path, path);
@@ -344,6 +347,7 @@ final class CockpitLocator {
       'text': ?signals[CockpitLocatorKind.text.name],
       'tooltip': ?signals[CockpitLocatorKind.tooltip.name],
       'type': ?signals[CockpitLocatorKind.type.name],
+      'role': ?signals[CockpitLocatorKind.role.name],
       'route': ?signals[CockpitLocatorKind.route.name],
       'registrationId': ?signals[CockpitLocatorKind.registrationId.name],
       'path': ?signals[CockpitLocatorKind.path.name],
@@ -425,6 +429,7 @@ final class CockpitLocator {
       text: text,
       tooltip: tooltip,
       type: cockpitReadOptionalString(json['type'], '$path.type'),
+      role: cockpitReadOptionalString(json['role'], '$path.role'),
       route: cockpitReadOptionalString(json['route'], '$path.route'),
       registrationId: cockpitReadOptionalString(
         json['registrationId'],

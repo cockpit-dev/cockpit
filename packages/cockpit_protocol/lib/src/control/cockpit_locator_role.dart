@@ -1,0 +1,248 @@
+import '../runtime/cockpit_control_state.dart';
+import 'cockpit_command_type.dart';
+
+const Map<String, String> _roleAliases = <String, String>{
+  'btn': 'button',
+  'button': 'button',
+  'input': 'input',
+  'field': 'input',
+  'textfield': 'input',
+  'tab': 'tab',
+  'check': 'checkbox',
+  'checkbox': 'checkbox',
+  'switch': 'switch',
+  'toggle': 'switch',
+  'radio': 'radio',
+  'slider': 'slider',
+  'dialog': 'dialog',
+  'sheet': 'sheet',
+  'menu': 'menu',
+  'list': 'list',
+  'scroll': 'list',
+  'text': 'text',
+  'label': 'text',
+};
+
+const Map<String, String> _canonicalRolePrefixes = <String, String>{
+  'button': 'btn',
+  'input': 'input',
+  'tab': 'tab',
+  'checkbox': 'check',
+  'switch': 'switch',
+  'radio': 'radio',
+  'slider': 'slider',
+  'dialog': 'dialog',
+  'sheet': 'sheet',
+  'menu': 'menu',
+  'list': 'list',
+  'text': 'text',
+};
+
+const Set<String> _inputTypes = <String>{
+  'textfield',
+  'textformfield',
+  'cupertinotextfield',
+  'cupertinosearchtextfield',
+  'editabletext',
+  'searchbar',
+};
+
+const Set<String> _tabTypes = <String>{
+  'tab',
+  'navigationdestination',
+  'navigationraildestination',
+  'navigationdrawerdestination',
+  'bottomnavigationbaritem',
+  'cupertinotabbar',
+};
+
+const Set<String> _checkboxTypes = <String>{
+  'checkbox',
+  'checkboxlisttile',
+  'cupertinocheckbox',
+};
+
+const Set<String> _switchTypes = <String>{
+  'switch',
+  'switchlisttile',
+  'cupertinoswitch',
+  'adaptiveswitch',
+  'togglebuttons',
+};
+
+const Set<String> _radioTypes = <String>{
+  'radio',
+  'radiolisttile',
+  'cupertinoradio',
+};
+
+const Set<String> _sliderTypes = <String>{
+  'slider',
+  'cupertinoslider',
+  'rangeslider',
+};
+
+const Set<String> _dialogTypes = <String>{
+  'dialog',
+  'alertdialog',
+  'simpledialog',
+  'cupertinoalertdialog',
+  'aboutdialog',
+};
+
+const Set<String> _sheetTypes = <String>{
+  'bottomsheet',
+  'modalbottomsheet',
+  'draggablescrollablesheet',
+  'cupertinoactionsheet',
+};
+
+const Set<String> _menuTypes = <String>{
+  'popupmenubutton',
+  'popupmenuitem',
+  'dropdownmenu',
+  'dropdownmenuitem',
+  'dropdownbutton',
+  'dropdownbuttonformfield',
+  'menuanchor',
+  'menuitembutton',
+  'submenubutton',
+};
+
+const Set<String> _listTypes = <String>{
+  'listview',
+  'gridview',
+  'customscrollview',
+  'singlechildscrollview',
+  'pageview',
+  'reorderablelistview',
+  'scrollable',
+  'nestedscrollview',
+};
+
+const Set<String> _buttonTypes = <String>{
+  'floatingactionbutton',
+  'cupertinobutton',
+  'inkwell',
+  'inkresponse',
+  'gesturedetector',
+  'actionchip',
+  'chip',
+  'filterchip',
+  'choicechip',
+  'inputchip',
+  'iconbutton',
+  'popupmenubutton',
+};
+
+const Set<String> _textTypes = <String>{
+  'text',
+  'richtext',
+  'selectabletext',
+  'autosizetext',
+};
+
+/// Normalizes [raw] to its canonical semantic role name, or returns the
+/// trimmed lowercase custom role when it does not match a built-in role.
+String cockpitCanonicalRole(String raw) {
+  final normalized = raw.trim().toLowerCase();
+  return _roleAliases[normalized] ?? normalized;
+}
+
+/// Returns the shortest selector prefix for a canonical role, or `null` for
+/// custom non-canonical roles (which format as `[role="..."]`).
+String? cockpitSelectorRolePrefix(String canonicalRole) =>
+    _canonicalRolePrefixes[canonicalRole];
+
+/// Resolves an exact lowercase selector prefix/alias to its canonical role.
+///
+/// PascalCase widget names (for example `FilledButton`, `Text`, `Dialog`,
+/// `ListView`) always return `null` so role syntax never collides with type
+/// selectors.
+String? cockpitRoleForSelectorPrefix(String prefix) => _roleAliases[prefix];
+
+/// Classifies a target into one of the 12 canonical semantic roles, or `null`
+/// if no role applies.
+String? cockpitInferTargetRole({
+  String? typeName,
+  Set<CockpitCommandType> supportedCommands = const <CockpitCommandType>{},
+  CockpitControlState? control,
+}) {
+  final baseType = _baseTypeName(typeName);
+  if (_inputTypes.contains(baseType) ||
+      supportedCommands.contains(CockpitCommandType.enterText) ||
+      supportedCommands.contains(CockpitCommandType.setTextEditingValue)) {
+    return 'input';
+  }
+  if (_switchTypes.contains(baseType)) return 'switch';
+  if (_radioTypes.contains(baseType)) return 'radio';
+  if (_checkboxTypes.contains(baseType) || control?.checked != null) {
+    return 'checkbox';
+  }
+  if (_sliderTypes.contains(baseType) ||
+      supportedCommands.contains(CockpitCommandType.increase) ||
+      supportedCommands.contains(CockpitCommandType.decrease)) {
+    return 'slider';
+  }
+  if (_tabTypes.contains(baseType)) return 'tab';
+  if (_dialogTypes.contains(baseType)) return 'dialog';
+  if (_sheetTypes.contains(baseType)) return 'sheet';
+  if (_menuTypes.contains(baseType)) return 'menu';
+  if (_listTypes.contains(baseType)) return 'list';
+  if (_isButtonType(baseType, supportedCommands) ||
+      supportedCommands.contains(CockpitCommandType.tap)) {
+    return 'button';
+  }
+  if (_textTypes.contains(baseType)) return 'text';
+  return null;
+}
+
+/// Returns whether a target matches [expectedRole], supporting canonical roles
+/// (and aliases) as well as case-insensitive custom widget type fallback.
+bool cockpitTargetMatchesRole(
+  String? typeName, {
+  Set<CockpitCommandType> supportedCommands = const <CockpitCommandType>{},
+  CockpitControlState? control,
+  required String expectedRole,
+}) {
+  final expected = cockpitCanonicalRole(expectedRole);
+  if (expected.isEmpty) return false;
+
+  final baseType = _baseTypeName(typeName);
+  if (_canonicalRolePrefixes.containsKey(expected)) {
+    final inferred = cockpitInferTargetRole(
+      typeName: typeName,
+      supportedCommands: supportedCommands,
+      control: control,
+    );
+    if (inferred == expected) return true;
+    // PopupMenuButton acts as both a menu trigger and a button.
+    return expected == 'button' && baseType == 'popupmenubutton';
+  }
+
+  return baseType == expected || typeName?.trim().toLowerCase() == expected;
+}
+
+/// Returns whether an ancestor widget matches [expectedRole].
+bool cockpitAncestorMatchesRole(
+  String? typeName, {
+  required String expectedRole,
+}) => cockpitTargetMatchesRole(typeName, expectedRole: expectedRole);
+
+bool _isButtonType(String baseType, Set<CockpitCommandType> supportedCommands) {
+  if (baseType.isEmpty) return false;
+  if (_buttonTypes.contains(baseType) || baseType.contains('button')) {
+    return true;
+  }
+  return baseType == 'listtile' &&
+      supportedCommands.contains(CockpitCommandType.tap);
+}
+
+String _baseTypeName(String? typeName) {
+  if (typeName == null) return '';
+  final trimmed = typeName.trim();
+  if (trimmed.isEmpty) return '';
+  final genericIndex = trimmed.indexOf('<');
+  final base = genericIndex < 0 ? trimmed : trimmed.substring(0, genericIndex);
+  return base.trim().toLowerCase();
+}

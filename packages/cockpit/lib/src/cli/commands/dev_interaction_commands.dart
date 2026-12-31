@@ -17,7 +17,7 @@ CockpitLeafCommand cockpitDevTapCommand(
   description: 'Find and tap one Flutter target, or tap explicit coordinates.',
   invocationSuffix: '[SELECTOR] [arguments]',
   example: 'cockpit dev tap \'Dialog >> FilledButton["Continue"]\'',
-  configure: _pointerTargetOptions,
+  configure: (parser) => _pointerTargetOptions(parser, autoScroll: true),
   action: (arguments) => _targetAction(
     runtime,
     dev,
@@ -41,7 +41,7 @@ CockpitLeafCommand cockpitDevHoldCommand(
   invocationSuffix: '[SELECTOR] [arguments]',
   example: 'cockpit dev hold ":a" --duration 900ms',
   configure: (parser) {
-    _pointerTargetOptions(parser);
+    _pointerTargetOptions(parser, autoScroll: true);
     parser.addOption(
       'duration',
       defaultsTo: '600ms',
@@ -74,7 +74,8 @@ CockpitLeafCommand cockpitDevHoverCommand(
       'Move the pointer into a Flutter target or explicit coordinates.',
   invocationSuffix: '[SELECTOR] [arguments]',
   example: 'cockpit dev hover "More options"',
-  configure: (parser) => _pointerTargetOptions(parser, includeButtons: false),
+  configure: (parser) =>
+      _pointerTargetOptions(parser, includeButtons: false, autoScroll: true),
   action: (arguments) => _targetAction(
     runtime,
     dev,
@@ -153,7 +154,7 @@ CockpitLeafCommand cockpitDevDoubleCommand(
   invocationSuffix: '[SELECTOR] [arguments]',
   example: 'cockpit dev double ":a"',
   configure: (parser) {
-    _pointerTargetOptions(parser);
+    _pointerTargetOptions(parser, autoScroll: true);
     parser.addOption(
       'interval',
       defaultsTo: '90ms',
@@ -596,7 +597,7 @@ CockpitLeafCommand cockpitDevTypeCommand(
   example: 'cockpit dev type "hello" --into "Message"',
   configure: (parser) {
     parser.addOption('into', help: 'Target selector.');
-    _targetOptions(parser);
+    _targetOptions(parser, autoScroll: true);
   },
   action: (arguments) async {
     if (arguments.rest.length != 1) {
@@ -606,6 +607,7 @@ CockpitLeafCommand cockpitDevTypeCommand(
     return dev.runCommand(
       await runtime.resolveDevelopmentSession(arguments.option('session')),
       action: 'type',
+      autoScroll: arguments.flag('scroll'),
       command: dev.command(
         type: CockpitCommandType.enterText,
         timeout: runtime.operationTimeout,
@@ -677,7 +679,10 @@ CockpitLeafCommand cockpitDevSelectCommand(
   description: 'Select a UTF-16 text range in one Flutter input.',
   invocationSuffix: 'SELECTOR START END [arguments]',
   example: 'cockpit dev select "Message" 0 5',
-  configure: cockpitAddDevSessionOption,
+  configure: (parser) {
+    cockpitAddDevSessionOption(parser);
+    _addAutoScrollOption(parser);
+  },
   action: (arguments) async {
     if (arguments.rest.length != 3) {
       throw const FormatException(
@@ -694,6 +699,7 @@ CockpitLeafCommand cockpitDevSelectCommand(
     return dev.runCommand(
       await runtime.resolveDevelopmentSession(arguments.option('session')),
       action: 'select',
+      autoScroll: arguments.flag('scroll'),
       command: dev.command(
         type: CockpitCommandType.setTextEditingValue,
         timeout: runtime.operationTimeout,
@@ -927,17 +933,29 @@ CockpitLeafCommand cockpitDevWaitCommand(
 ) => CockpitLeafCommand(
   runtime: runtime,
   name: 'wait',
-  description: 'Wait for Flutter UI idle, optionally including network idle.',
-  example: 'cockpit dev wait --network',
+  description:
+      'Wait for Flutter UI idle or explicit route, selector, and text conditions.',
+  invocationSuffix: '[SELECTOR] [arguments]',
+  example: 'cockpit dev wait --route /settings --visible "Run check" --network',
   configure: (parser) {
     cockpitAddDevSessionOption(parser);
     parser
+      ..addOption('route', help: 'Wait for an exact route match.')
+      ..addOption('visible', help: 'Wait for a selector to become visible.')
+      ..addOption('gone', help: 'Wait for a selector to disappear.')
+      ..addOption(
+        'text',
+        help: 'Wait for visible text containing this substring.',
+      )
       ..addFlag('network', negatable: false)
       ..addOption('quiet', defaultsTo: '500ms');
   },
   defaultTimeout: const Duration(seconds: 30),
   maximumTimeout: const Duration(minutes: 5),
   action: (arguments) async {
+    if (arguments.rest.length > 1) {
+      throw const FormatException('dev wait accepts at most one selector.');
+    }
     final quiet = cockpitParseDuration(arguments.option('quiet')!);
     if (quiet < const Duration(milliseconds: 50) ||
         quiet > const Duration(minutes: 1)) {
@@ -947,14 +965,63 @@ CockpitLeafCommand cockpitDevWaitCommand(
     if (operationTimeout < quiet) {
       throw const FormatException('--timeout must be at least --quiet.');
     }
-    return dev.waitIdle(
-      await runtime.resolveDevelopmentSession(arguments.option('session')),
-      includeNetwork: arguments.flag('network'),
+    final positional = arguments.rest.firstOrNull;
+    final visibleOption = arguments.option('visible');
+    if (positional != null && visibleOption != null) {
+      throw const FormatException(
+        'dev wait accepts either a positional selector or --visible, not both.',
+      );
+    }
+    final route = _nonEmptyWaitOption(arguments, 'route');
+    final rawVisible = positional != null
+        ? _nonEmptyWaitValue(positional, 'SELECTOR')
+        : _nonEmptyWaitOption(arguments, 'visible');
+    final rawGone = _nonEmptyWaitOption(arguments, 'gone');
+    final text = _nonEmptyWaitOption(arguments, 'text');
+    final visible = rawVisible == null
+        ? null
+        : CockpitSelector.parse(rawVisible);
+    final gone = rawGone == null ? null : CockpitSelector.parse(rawGone);
+    final includeNetwork = arguments.flag('network');
+    final hasConditions =
+        route != null || visible != null || gone != null || text != null;
+    final session = await runtime.resolveDevelopmentSession(
+      arguments.option('session'),
+    );
+    if (!hasConditions) {
+      return dev.waitIdle(
+        session,
+        includeNetwork: includeNetwork,
+        quietMilliseconds: quiet.inMilliseconds,
+        timeoutMilliseconds: operationTimeout.inMilliseconds,
+      );
+    }
+    return dev.waitFor(
+      session,
+      route: route,
+      visible: visible,
+      gone: gone,
+      text: text,
+      includeNetwork: includeNetwork,
+      waitIdleAfter: includeNetwork || arguments.wasParsed('quiet'),
       quietMilliseconds: quiet.inMilliseconds,
       timeoutMilliseconds: operationTimeout.inMilliseconds,
     );
   },
 );
+
+String? _nonEmptyWaitOption(ArgResults arguments, String name) {
+  if (!arguments.wasParsed(name)) return null;
+  return _nonEmptyWaitValue(arguments.option(name) ?? '', '--$name');
+}
+
+String _nonEmptyWaitValue(String value, String label) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) {
+    throw FormatException('$label cannot be empty.');
+  }
+  return trimmed;
+}
 
 Future<int> _targetAction(
   CockpitCliRuntime runtime,
@@ -983,6 +1050,7 @@ Future<int> _targetAction(
   return dev.runCommand(
     await runtime.resolveDevelopmentSession(arguments.option('session')),
     action: action,
+    autoScroll: _autoScrollEnabled(arguments),
     command: dev.command(
       type: type,
       timeout: runtime.operationTimeout,
@@ -1013,7 +1081,7 @@ CockpitLeafCommand _optionalTextTargetCommand(
   description: description,
   invocationSuffix: '[SELECTOR] [arguments]',
   example: example,
-  configure: _targetOptions,
+  configure: (parser) => _targetOptions(parser, autoScroll: true),
   action: (arguments) =>
       _targetActionOptional(runtime, dev, arguments, action: name, type: type),
 );
@@ -1032,6 +1100,7 @@ Future<int> _targetActionOptional(
   return dev.runCommand(
     await runtime.resolveDevelopmentSession(arguments.option('session')),
     action: action,
+    autoScroll: _autoScrollEnabled(arguments),
     command: dev.command(
       type: type,
       timeout: runtime.operationTimeout,
@@ -1156,7 +1225,7 @@ CockpitLeafCommand _directTargetCommand(
   description: description,
   invocationSuffix: 'SELECTOR [arguments]',
   example: example,
-  configure: _targetOptions,
+  configure: (parser) => _targetOptions(parser, autoScroll: true),
   action: (arguments) =>
       _targetAction(runtime, dev, arguments, action: name, type: type),
 );
@@ -1174,8 +1243,12 @@ CockpitLocator? cockpitReadDevLocator(
   return CockpitSelector.parse(normalized);
 }
 
-void _targetOptions(ArgParser parser) {
+bool? _autoScrollEnabled(ArgResults arguments) =>
+    arguments.options.contains('scroll') ? arguments.flag('scroll') : null;
+
+void _targetOptions(ArgParser parser, {bool autoScroll = false}) {
   cockpitAddDevSessionOption(parser);
+  if (autoScroll) _addAutoScrollOption(parser);
   _addPointerOptions(
     parser,
     includeButtons: true,
@@ -1188,13 +1261,24 @@ void _pointerTargetOptions(
   ArgParser parser, {
   bool includeButtons = true,
   bool allowTrackpad = false,
+  bool autoScroll = false,
 }) {
   cockpitAddDevSessionOption(parser);
+  if (autoScroll) _addAutoScrollOption(parser);
   _addPointerOptions(
     parser,
     includeButtons: includeButtons,
     includeAt: true,
     allowTrackpad: allowTrackpad,
+  );
+}
+
+void _addAutoScrollOption(ArgParser parser) {
+  parser.addFlag(
+    'scroll',
+    defaultsTo: true,
+    help:
+        'Automatically scroll an offscreen durable target into view before acting.',
   );
 }
 

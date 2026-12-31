@@ -271,8 +271,8 @@ _LocatorLoweringResult _lowerFlutterLocator(
       CockpitTestLocatorStrategy.testId => CockpitLocatorKind.key,
       CockpitTestLocatorStrategy.type => CockpitLocatorKind.type,
       CockpitTestLocatorStrategy.path => CockpitLocatorKind.path,
+      CockpitTestLocatorStrategy.role => CockpitLocatorKind.role,
       CockpitTestLocatorStrategy.nativeId ||
-      CockpitTestLocatorStrategy.role ||
       CockpitTestLocatorStrategy.coordinate ||
       CockpitTestLocatorStrategy.visual => null,
     };
@@ -318,6 +318,7 @@ _LocatorLoweringResult _lowerFlutterLocator(
       tooltip: locator.label,
       matchMode: locator.matchMode,
       type: locator.type,
+      role: locator.role,
       path: locator.path,
       index: locator.index,
       ancestor: ancestor,

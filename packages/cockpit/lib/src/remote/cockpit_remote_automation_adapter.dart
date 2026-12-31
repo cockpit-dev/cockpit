@@ -412,9 +412,9 @@ final class CockpitRemoteAutomationAdapter
         'child, descendant, or spatial constraints.',
       );
     }
-    if (locator.nativeId != null || locator.role != null) {
+    if (locator.nativeId != null) {
       throw const FormatException(
-        'ignoreRegions Flutter locator cannot use nativeId or role constraints.',
+        'ignoreRegions Flutter locator cannot use nativeId constraints.',
       );
     }
     return CockpitLocator(
@@ -423,6 +423,7 @@ final class CockpitRemoteAutomationAdapter
       tooltip: locator.label,
       matchMode: locator.matchMode,
       type: locator.type,
+      role: locator.role,
       path: locator.path,
       index: locator.index,
       ancestor: locator.ancestor == null

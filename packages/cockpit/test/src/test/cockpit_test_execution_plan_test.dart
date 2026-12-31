@@ -175,6 +175,70 @@ steps:
       isA<CockpitTestWorldPlanOperation>(),
     );
   });
+
+  test(
+    'routes role locators by plane unless native-only constraints apply',
+    () {
+      final semanticCompiled = compiler.compile('''
+schemaVersion: cockpit.test/v2
+kind: case
+id: roleRoutingSemantic
+target: {platform: flutter, targetKind: flutterApp, plane: semantic}
+steps:
+  - stepId: semanticRole
+    action:
+      type: tap
+      locator: {role: button, text: Save}
+  - stepId: stepOverrideNative
+    plane: native
+    action:
+      type: tap
+      locator: {role: button, text: Save}
+  - stepId: nativeIdForcesNative
+    action:
+      type: tap
+      locator: {nativeId: foo}
+  - stepId: nativeStateForcesNative
+    action:
+      type: tap
+      locator: {role: button, enabled: true}
+''').requireCase();
+      final semanticPlan = CockpitTestVariableBinder().bind(semanticCompiled);
+      expect(
+        cockpitRequestedPlane(semanticPlan.steps[0], semanticPlan.target.plane),
+        CockpitTestPlane.semantic,
+      );
+      expect(
+        cockpitRequestedPlane(semanticPlan.steps[1], semanticPlan.target.plane),
+        CockpitTestPlane.native,
+      );
+      expect(
+        cockpitRequestedPlane(semanticPlan.steps[2], semanticPlan.target.plane),
+        CockpitTestPlane.native,
+      );
+      expect(
+        cockpitRequestedPlane(semanticPlan.steps[3], semanticPlan.target.plane),
+        CockpitTestPlane.native,
+      );
+
+      final nativeCompiled = compiler.compile('''
+schemaVersion: cockpit.test/v2
+kind: case
+id: roleRoutingNative
+target: {platform: macos, targetKind: desktopApp, plane: native}
+steps:
+  - stepId: nativeCaseRole
+    action:
+      type: tap
+      locator: {role: button, text: Save}
+''').requireCase();
+      final nativePlan = CockpitTestVariableBinder().bind(nativeCompiled);
+      expect(
+        cockpitRequestedPlane(nativePlan.steps[0], nativePlan.target.plane),
+        CockpitTestPlane.native,
+      );
+    },
+  );
 }
 
 String _worldCase() => '''

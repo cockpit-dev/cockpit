@@ -126,9 +126,7 @@ CockpitTestPlane? _locatorPlane(CockpitTestLocator? locator) {
   }
   if (locator.tree.any(
     (candidate) =>
-        candidate.hasNativeOnlyConstraints ||
-        candidate.nativeId != null ||
-        candidate.role != null,
+        candidate.hasNativeOnlyConstraints || candidate.nativeId != null,
   )) {
     return CockpitTestPlane.native;
   }

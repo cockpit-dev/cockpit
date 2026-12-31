@@ -205,4 +205,140 @@ void main() {
     final labels = _rowLabels(index)..sort();
     expect(labels, orderedEquals(<String>['Board', 'Open']));
   });
+
+  test(
+    'suppresses Semantics rows mirroring control semanticId and offscreen duplicates',
+    () {
+      final index = cockpitBuildUiTargetIndex(
+        CockpitSnapshot(
+          routeName: '/inbox',
+          visibleTargets: <CockpitSnapshotTarget>[
+            CockpitSnapshotTarget(
+              registrationId: 'task-control',
+              semanticId: 'Open task Verify Drift world seed',
+              text: 'Verify Drift world seed Open',
+              typeName: 'InkWell',
+              routeName: '/inbox',
+              scrollablePath: '/inbox/list',
+              supportedCommands: const <CockpitCommandType>[
+                CockpitCommandType.tap,
+              ],
+              layout: const CockpitSnapshotLayout(
+                width: 300,
+                height: 64,
+                dx: 16,
+                dy: 120,
+                constraintsSummary: 'tight',
+              ),
+            ),
+            CockpitSnapshotTarget(
+              registrationId: 'task-semantics',
+              semanticId: 'Open task Verify Drift world seed',
+              text: 'Open task Verify Drift world seed',
+              typeName: 'Semantics',
+              routeName: '/inbox',
+              scrollablePath: '/inbox/list',
+              layout: const CockpitSnapshotLayout(
+                width: 300,
+                height: 64,
+                dx: 16,
+                dy: 120,
+                constraintsSummary: 'tight',
+              ),
+            ),
+            CockpitSnapshotTarget(
+              registrationId: 'offscreen-create',
+              text: 'Create task',
+              typeName: 'FilledButton',
+              routeName: '/inbox',
+              scrollablePath: '/inbox/list',
+              visible: false,
+              supportedCommands: const <CockpitCommandType>[
+                CockpitCommandType.tap,
+              ],
+            ),
+            CockpitSnapshotTarget(
+              registrationId: 'offscreen-create-label',
+              text: 'Create task',
+              typeName: 'Text',
+              routeName: '/inbox',
+              scrollablePath: '/inbox/list',
+              visible: false,
+            ),
+            CockpitSnapshotTarget(
+              registrationId: 'standalone-heading',
+              text: 'Create task',
+              typeName: 'Text',
+              routeName: '/inbox',
+              scrollablePath: '/inbox/list',
+              layout: const CockpitSnapshotLayout(
+                width: 200,
+                height: 32,
+                dx: 16,
+                dy: 12,
+                constraintsSummary: 'tight',
+              ),
+            ),
+          ],
+        ),
+      );
+
+      final rows = _rows(index);
+      expect(rows.where((row) => row['tap'] == 'control'), hasLength(2));
+      expect(
+        rows.where(
+          (row) =>
+              row['label'] == 'Open task Verify Drift world seed' &&
+              row['tap'] == 'label',
+        ),
+        isEmpty,
+      );
+      expect(
+        rows.where(
+          (row) => row['sel'] == 'Create task' && row['state'] == 'offscreen',
+        ),
+        isEmpty,
+      );
+      expect(
+        rows.where(
+          (row) =>
+              row['tap'] == 'label' &&
+              (row['label'] == 'Create task' ||
+                  row['sel'] == 'text["Create task"]' ||
+                  row['sel'] == 'Create task'),
+        ),
+        hasLength(1),
+      );
+    },
+  );
+
+  test(
+    'dev inspect prefers concise role selector tab["Inbox"] over AppBar Text collision',
+    () {
+      final result = cockpitBuildUiLocatorMatches(
+        CockpitSnapshot(
+          routeName: '/inbox',
+          visibleTargets: <CockpitSnapshotTarget>[
+            _target('appbar-title', text: 'Inbox', typeName: 'Text', dy: 12),
+            _target(
+              'bottom-tab',
+              text: 'Inbox',
+              typeName: 'NavigationDestination',
+              commands: const <CockpitCommandType>[CockpitCommandType.tap],
+              dy: 760,
+            ),
+          ],
+        ),
+        'Inbox',
+      );
+
+      expect(result['count'], 2);
+      final matches = (result['matches']! as List<Object?>)
+          .cast<Map<String, Object?>>();
+      final tab = matches.firstWhere((match) => match['tap'] == 'control');
+      final title = matches.firstWhere((match) => match['tap'] == 'label');
+      expect(tab['sel'], 'tab["Inbox"]');
+      expect(title['sel'], 'text["Inbox"]');
+    },
+  );
 }
