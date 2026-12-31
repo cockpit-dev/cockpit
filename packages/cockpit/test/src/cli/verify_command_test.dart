@@ -2186,6 +2186,258 @@ steps:
       expect(siblingCode, cockpitVerifyPassedExitCode);
     },
   );
+
+  test(
+    'profile.world rejects absolute paths while CLI --world allows absolute paths outside the workspace',
+    () async {
+      final outsideDir = Directory(
+        Directory.systemTemp
+            .createTempSync('cockpit_verify_outside_world_')
+            .resolveSymbolicLinksSync(),
+      );
+      addTearDown(() {
+        if (outsideDir.existsSync()) outsideDir.deleteSync(recursive: true);
+      });
+      final outsideWorld = File(p.join(outsideDir.path, 'ext.world.yaml'))
+        ..writeAsStringSync('''
+schemaVersion: cockpit.world/v1
+world: external-cli-world
+''');
+      writeCase('abs_world.case.yaml', 'absWorldCase');
+
+      File(p.join(tempDir.path, 'cockpit.yaml')).writeAsStringSync('''
+schemaVersion: cockpit.config/v1
+project:
+  name: abs_world_demo
+profiles:
+  badAbs:
+    cases: [cockpit/e2e/cases/abs_world.case.yaml]
+    world: ${jsonEncode(outsideWorld.path)}
+  badInsideAbs:
+    cases: [cockpit/e2e/cases/abs_world.case.yaml]
+    world: ${jsonEncode(p.join(tempDir.path, 'cockpit', 'worlds', 'in.yaml'))}
+''');
+      File(p.join(tempDir.path, 'cockpit', 'worlds', 'in.yaml'))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('schemaVersion: cockpit.world/v1\nworld: in\n');
+
+      for (final profileName in const <String>['badAbs', 'badInsideAbs']) {
+        final stderr = StringBuffer();
+        final exitCode = await runVerify(
+          <String>[
+            'verify',
+            '--profile',
+            profileName,
+            '--platform',
+            'macos',
+            '--device',
+            'macos',
+            '--isolated',
+            '--format',
+            'json',
+          ],
+          stdout: StringBuffer(),
+          stderr: stderr,
+          sessionLauncher:
+              ({
+                required request,
+                required platform,
+                required deviceId,
+                required world,
+                required timeout,
+              }) async => throw StateError(
+                'Session must not launch for rejected profile.world.',
+              ),
+        );
+        expect(exitCode, isNot(cockpitVerifyPassedExitCode));
+        expect(stderr.toString(), contains('workspace-relative'));
+      }
+
+      CockpitDecodedWorldDocument? seenWorld;
+      final cliExitCode = await runVerify(
+        <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/abs_world.case.yaml',
+          '--world',
+          outsideWorld.path,
+          '--platform',
+          'macos',
+          '--device',
+          'macos',
+          '--isolated',
+          '--format',
+          'json',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+        sessionLauncher:
+            ({
+              required request,
+              required platform,
+              required deviceId,
+              required world,
+              required timeout,
+            }) async {
+              seenWorld = world;
+              return CockpitVerifyLaunchedSession(
+                session: CockpitWorkerHealthySession(
+                  sessionId: 's_abs_cli_world',
+                  targetId: '${platform}_$deviceId',
+                  deviceResourceId: 'device:$platform:$deviceId',
+                  resourceId: 'session:abs_cli_world',
+                  environment: CockpitTestTargetEnvironment.test,
+                  automationAdapter: RecordingAutomationAdapter(),
+                  healthCheck: () async => true,
+                ),
+                close: () async {},
+              );
+            },
+      );
+      expect(cliExitCode, cockpitVerifyPassedExitCode);
+      expect(seenWorld?.world.world, 'external-cli-world');
+    },
+  );
+
+  test(
+    'profile.reports overrides suite report.formats on executed and empty-shard reports',
+    () async {
+      writeCase('report_override.case.yaml', 'reportOverrideCase');
+      File(
+          p.join(
+            tempDir.path,
+            'cockpit',
+            'e2e',
+            'suites',
+            'report_override.suite.yaml',
+          ),
+        )
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('''
+schemaVersion: cockpit.test/v2
+kind: suite
+id: reportOverrideSuite
+report:
+  formats: [json, junit, html, summary]
+  includePassedAttempts: true
+cases:
+  - id: onlyCase
+    source:
+      kind: file
+      relativePath: cockpit/e2e/cases/report_override.case.yaml
+      caseId: reportOverrideCase
+''');
+      File(p.join(tempDir.path, 'cockpit.yaml')).writeAsStringSync('''
+schemaVersion: cockpit.config/v1
+project:
+  name: report_override_demo
+profiles:
+  noJunit:
+    suites: [cockpit/e2e/suites/report_override.suite.yaml]
+    reports: [json, html, summary]
+''');
+
+      CockpitVerifyLaunchedSession fakeLauncher({
+        required CockpitVerifyRequest request,
+        required String platform,
+        required String deviceId,
+        required CockpitDecodedWorldDocument? world,
+        required Duration timeout,
+      }) => CockpitVerifyLaunchedSession(
+        session: CockpitWorkerHealthySession(
+          sessionId: 's_report_override',
+          targetId: '${platform}_$deviceId',
+          deviceResourceId: 'device:$platform:$deviceId',
+          resourceId: 'session:report_override',
+          environment: CockpitTestTargetEnvironment.test,
+          automationAdapter: RecordingAutomationAdapter(),
+          healthCheck: () async => true,
+        ),
+        close: () async {},
+      );
+
+      final outDir = p.join(tempDir.path, 'out-run');
+      final stderr = StringBuffer();
+      final exitCode = await runVerify(
+        <String>[
+          'verify',
+          '--profile',
+          'noJunit',
+          '--platform',
+          'macos',
+          '--device',
+          'macos',
+          '--isolated',
+          '--output-dir',
+          outDir,
+          '--format',
+          'json',
+        ],
+        stdout: StringBuffer(),
+        stderr: stderr,
+        sessionLauncher:
+            ({
+              required request,
+              required platform,
+              required deviceId,
+              required world,
+              required timeout,
+            }) async => fakeLauncher(
+              request: request,
+              platform: platform,
+              deviceId: deviceId,
+              world: world,
+              timeout: timeout,
+            ),
+      );
+      expect(exitCode, cockpitVerifyPassedExitCode, reason: stderr.toString());
+      expect(File(p.join(outDir, 'report.json')).existsSync(), isTrue);
+      expect(File(p.join(outDir, 'index.html')).existsSync(), isTrue);
+      expect(File(p.join(outDir, 'summary.md')).existsSync(), isTrue);
+      expect(File(p.join(outDir, 'junit.xml')).existsSync(), isFalse);
+
+      final emptyOutDir = p.join(tempDir.path, 'out-empty-shard');
+      final emptyStderr = StringBuffer();
+      final emptyExitCode = await runVerify(
+        <String>[
+          'verify',
+          '--profile',
+          'noJunit',
+          '--shard',
+          '2/2',
+          '--platform',
+          'macos',
+          '--device',
+          'macos',
+          '--isolated',
+          '--output-dir',
+          emptyOutDir,
+          '--format',
+          'json',
+        ],
+        stdout: StringBuffer(),
+        stderr: emptyStderr,
+        sessionLauncher:
+            ({
+              required request,
+              required platform,
+              required deviceId,
+              required world,
+              required timeout,
+            }) async =>
+                throw StateError('Empty shard must not launch a session.'),
+      );
+      expect(
+        emptyExitCode,
+        cockpitVerifyPassedExitCode,
+        reason: emptyStderr.toString(),
+      );
+      expect(File(p.join(emptyOutDir, 'report.json')).existsSync(), isTrue);
+      expect(File(p.join(emptyOutDir, 'index.html')).existsSync(), isTrue);
+      expect(File(p.join(emptyOutDir, 'summary.md')).existsSync(), isTrue);
+      expect(File(p.join(emptyOutDir, 'junit.xml')).existsSync(), isFalse);
+    },
+  );
 }
 
 final class _FakeProcessIdentityProbe implements CockpitProcessIdentityProbe {

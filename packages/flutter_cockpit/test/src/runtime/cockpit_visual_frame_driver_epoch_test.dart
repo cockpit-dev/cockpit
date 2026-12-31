@@ -54,8 +54,8 @@ void main() {
     );
 
     expect(driven, isTrue);
-    expect(binding.beginFrameCalls, 3);
-    expect(binding.drawFrameCalls, 3);
+    expect(binding.beginFrameCalls, 1);
+    expect(binding.drawFrameCalls, 1);
     expect(binding.resetEpochCalls, 0);
   });
 }

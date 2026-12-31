@@ -4,16 +4,50 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 const Duration _frameInterval = Duration(milliseconds: 16);
-const Duration _transitionDuration = Duration(milliseconds: 320);
+const Duration _maxAnimateDuration = Duration(milliseconds: 360);
 const Duration _defaultBudget = Duration(milliseconds: 640);
 const Duration _defaultStallTimeout = Duration(milliseconds: 50);
 
 Future<bool>? _visualFrameFlight;
 bool _visualFrameFlightMayAnimate = false;
 bool _visualFrameFlightForced = false;
-final Expando<Duration> _lastSyntheticTimeStamp = Expando<Duration>(
-  'cockpitLastSyntheticTimeStamp',
-);
+final Expando<_SyntheticFrameClock> _frameClocks =
+    Expando<_SyntheticFrameClock>('cockpitSyntheticFrameClock');
+
+final class _SyntheticFrameClock {
+  Duration? lastSyntheticTimeStamp;
+  Duration? lastObservedRealSystemTimeStamp;
+  Duration? realAnchorSystemTimeStamp;
+  Stopwatch? realAnchorStopwatch;
+
+  Duration? get estimatedRealTimeStamp {
+    final anchor = realAnchorSystemTimeStamp;
+    final watch = realAnchorStopwatch;
+    if (anchor == null || watch == null) {
+      return null;
+    }
+    return anchor + watch.elapsed;
+  }
+
+  void observeRealFrame(Duration systemTimeStamp, {Stopwatch? elapsedSince}) {
+    final lastObserved = lastObservedRealSystemTimeStamp;
+    final lastSynthetic = lastSyntheticTimeStamp;
+    final isFreshReal =
+        lastObserved == null ||
+        (systemTimeStamp != lastObserved &&
+            systemTimeStamp != lastSynthetic &&
+            systemTimeStamp > (lastSynthetic ?? Duration.zero));
+    if (!isFreshReal) {
+      return;
+    }
+    lastObservedRealSystemTimeStamp = systemTimeStamp;
+    realAnchorSystemTimeStamp = systemTimeStamp;
+    realAnchorStopwatch = elapsedSince ?? (Stopwatch()..start());
+  }
+}
+
+_SyntheticFrameClock _clockFor(WidgetsBinding binding) =>
+    _frameClocks[binding] ??= _SyntheticFrameClock();
 
 bool cockpitSupportsSyntheticVisualFrames(String platform) {
   return switch (platform.trim().toLowerCase()) {
@@ -93,7 +127,10 @@ Future<bool> _ensureCockpitVisualFrame({
   }
   if (_isTestBinding(binding)) return false;
 
+  final clock = _clockFor(binding);
   if (binding.framesEnabled) {
+    final preWaitTs = binding.currentSystemFrameTimeStamp;
+    final waitWatch = Stopwatch()..start();
     var pending =
         binding.hasScheduledFrame ||
         binding.schedulerPhase != SchedulerPhase.idle;
@@ -104,9 +141,13 @@ Future<bool> _ensureCockpitVisualFrame({
     if (pending) {
       try {
         await binding.endOfFrame.timeout(stallTimeout);
+        clock.observeRealFrame(binding.currentSystemFrameTimeStamp);
         return true;
       } on TimeoutException {
-        // A hidden or occluded engine can retain a scheduled frame indefinitely.
+        // A hidden or occluded engine can retain a scheduled frame
+        // indefinitely. Anchor to preWaitTs + waitWatch so synthetic
+        // timestamps never exceed real monotonic engine time.
+        clock.observeRealFrame(preWaitTs, elapsedSince: waitWatch);
       }
     } else if (!force) {
       return false;
@@ -114,59 +155,75 @@ Future<bool> _ensureCockpitVisualFrame({
   }
 
   if (binding.schedulerPhase != SchedulerPhase.idle) return false;
-  return _driveSyntheticFrames(binding, mayAnimate: mayAnimate, budget: budget);
+  return _driveSyntheticFrames(
+    binding,
+    clock: clock,
+    mayAnimate: mayAnimate,
+    budget: budget,
+  );
 }
 
 Future<bool> _driveSyntheticFrames(
   WidgetsBinding binding, {
+  required _SyntheticFrameClock clock,
   required bool mayAnimate,
   required Duration budget,
 }) async {
-  final offsets = _frameOffsets(mayAnimate: mayAnimate, budget: budget);
-  final currentOrigin = binding.currentSystemFrameTimeStamp;
-  final lastSynthetic = _lastSyntheticTimeStamp[binding];
-  final timeOrigin = lastSynthetic != null && lastSynthetic > currentOrigin
-      ? lastSynthetic
-      : currentOrigin;
+  if (budget <= Duration.zero) return false;
+  clock.observeRealFrame(binding.currentSystemFrameTimeStamp);
+
+  final maxDriveDuration = _maxAnimateDuration <= budget
+      ? _maxAnimateDuration
+      : budget;
+  final driveWatch = Stopwatch()..start();
   var driven = 0;
 
-  for (final offset in offsets) {
+  while (driven == 0 || driveWatch.elapsed < maxDriveDuration) {
     if (binding.schedulerPhase != SchedulerPhase.idle) break;
-    final nextTimeStamp = timeOrigin + offset;
-    _lastSyntheticTimeStamp[binding] = nextTimeStamp;
-    binding.handleBeginFrame(nextTimeStamp);
+    var candidateTs = clock.estimatedRealTimeStamp!;
+    final lastSynthetic = clock.lastSyntheticTimeStamp;
+    if (lastSynthetic != null && candidateTs <= lastSynthetic) {
+      final delta = lastSynthetic - candidateTs;
+      final waitDuration = delta < _frameInterval
+          ? delta + const Duration(milliseconds: 1)
+          : _frameInterval;
+      await Future<void>.delayed(waitDuration);
+      if (binding.schedulerPhase != SchedulerPhase.idle) break;
+      candidateTs = clock.estimatedRealTimeStamp!;
+      if (candidateTs <= lastSynthetic) {
+        continue;
+      }
+    }
+
+    clock.lastSyntheticTimeStamp = candidateTs;
+    binding.handleBeginFrame(candidateTs);
     await Future<void>.microtask(() {});
-    binding.handleDrawFrame();
+    if (binding.schedulerPhase == SchedulerPhase.midFrameMicrotasks) {
+      binding.handleDrawFrame();
+    }
     await Future<void>.microtask(() {});
     driven += 1;
+
+    if (!mayAnimate) break;
+    if (!binding.hasScheduledFrame &&
+        binding.schedulerPhase == SchedulerPhase.idle) {
+      break;
+    }
+    if (driveWatch.elapsed >= maxDriveDuration) break;
+
+    if (binding.framesEnabled && binding.hasScheduledFrame) {
+      try {
+        await binding.endOfFrame.timeout(_frameInterval);
+        clock.observeRealFrame(binding.currentSystemFrameTimeStamp);
+        return true;
+      } on TimeoutException {
+        // Still stalled; continue driving paced by real wall-clock time.
+      }
+    } else {
+      await Future<void>.delayed(_frameInterval);
+    }
   }
   return driven > 0;
-}
-
-List<Duration> _frameOffsets({
-  required bool mayAnimate,
-  required Duration budget,
-}) {
-  final offsets = <Duration>[];
-
-  void add(Duration value) {
-    final bounded = value <= budget ? value : budget;
-    if (bounded <= Duration.zero ||
-        (offsets.isNotEmpty && bounded <= offsets.last)) {
-      return;
-    }
-    offsets.add(bounded);
-  }
-
-  add(_frameInterval);
-  if (mayAnimate) {
-    // The first draw can create an implicit animation and the next begin-frame
-    // establishes its ticker origin. Only the third frame may jump beyond the
-    // transition duration without leaving Theme/Data lerps at their old end.
-    add(_frameInterval * 2);
-    add(_transitionDuration + (_frameInterval * 2));
-  }
-  return offsets;
 }
 
 bool _isTestBinding(WidgetsBinding binding) {

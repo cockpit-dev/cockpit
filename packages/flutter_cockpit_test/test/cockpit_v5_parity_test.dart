@@ -115,6 +115,60 @@ void main() {
   );
 
   cockpitTestWidgets(
+    'assertWorldHits filters by optional transport when rule IDs collide',
+    app: () => const _ParityApp(),
+    body: (cockpit) async {
+      final stubTransport = _StaticRuleTransport(
+        id: 'ws-collision-stub',
+        rules: const <CockpitWorldRuleState>[
+          CockpitWorldRuleState(id: 'shared', transport: 'ws', hits: 3),
+        ],
+      );
+      FlutterCockpit.worldController.registerTransport(stubTransport);
+      addTearDown(
+        () => FlutterCockpit.worldController.unregisterTransport(
+          stubTransport.id,
+        ),
+      );
+
+      await cockpit.applyWorld(
+        CockpitWorld(
+          world: 'collision',
+          channel: <CockpitWorldChannelRule>[
+            CockpitWorldChannelRule(
+              id: 'shared',
+              name: 'cockpit.test/shared',
+              method: 'ping',
+              result: 'pong',
+            ),
+          ],
+        ),
+      );
+
+      await cockpit.assertWorldHits(
+        'shared',
+        transport: 'channel',
+        minHits: 0,
+        maxHits: 0,
+      );
+      await cockpit.assertWorldHits(
+        'shared',
+        transport: 'ws',
+        minHits: 3,
+        maxHits: 3,
+      );
+      await expectLater(
+        cockpit.assertWorldHits('shared', transport: 'http', minHits: 0),
+        throwsA(isA<TestFailure>()),
+      );
+      await expectLater(
+        cockpit.assertWorldHits('shared', transport: '  '),
+        throwsArgumentError,
+      );
+    },
+  );
+
+  cockpitTestWidgets(
     'supports assertNoRuntimeErrors, inspectStyle, assertStyle, navigate, openDeepLink, simulateLifecycle, setClipboard, waitForEvent, and describeApp namespaces',
     app: () => const _ParityApp(),
     body: (cockpit) async {
@@ -491,7 +545,30 @@ final class _ParityApp extends StatelessWidget {
   }
 }
 
-final class _SessionExtension extends CockpitAppExtension {
+final class _StaticRuleTransport implements CockpitWorldTransport {
+  const _StaticRuleTransport({required this.id, required this.rules});
+
+  @override
+  final String id;
+  final List<CockpitWorldRuleState> rules;
+
+  @override
+  List<CockpitWorldRuleState> get ruleStates => rules;
+
+  @override
+  int get unmatchedCount => 0;
+
+  @override
+  Future<void> apply(
+    CockpitWorld? world,
+    CockpitWorldAssetStore assets,
+  ) async {}
+
+  @override
+  Future<void> dispose() async {}
+}
+
+class _SessionExtension extends CockpitAppExtension {
   @override
   String get id => 'session-ext';
 

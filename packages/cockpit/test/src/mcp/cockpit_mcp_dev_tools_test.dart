@@ -443,6 +443,37 @@ void main() {
         ),
       );
 
+      // A failing asset output path must not leave a partial YAML file on disk.
+      final blockedDir = Directory(
+        p.join(workspaceDir.path, 'cockpit', 'blocked'),
+      )..createSync(recursive: true);
+      final outsideDir = Directory(
+        p.normalize(
+          (await Directory.systemTemp.createTemp(
+            'cockpit-mcp-outside-',
+          )).resolveSymbolicLinksSync(),
+        ),
+      );
+      addTearDown(() => outsideDir.delete(recursive: true));
+      Link(p.join(blockedDir.path, 'assets')).createSync(outsideDir.path);
+      await expectLater(
+        worldTool.call(const <String, Object?>{
+          'workspaceId': 'ws-1',
+          'sessionId': 'sess-1',
+          'action': 'capture',
+          'name': 'blocked',
+          'includeAssets': true,
+          'out': 'cockpit/blocked/captured.yaml',
+        }),
+        throwsA(
+          isA<CockpitMcpError>().having((error) => error.code, 'code', -32602),
+        ),
+      );
+      expect(
+        File(p.join(blockedDir.path, 'captured.yaml')).existsSync(),
+        isFalse,
+      );
+
       final captured =
           (await worldTool.call(const <String, Object?>{
                 'workspaceId': 'ws-1',

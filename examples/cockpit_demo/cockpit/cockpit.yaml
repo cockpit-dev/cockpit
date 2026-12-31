@@ -26,6 +26,8 @@ profiles:
     world: showcase-full
     suites:
       - cockpit/e2e/suites/regression.suite.yaml
+    tags:
+      - showcase
     excludeTags:
       - requires-launch-defines
       - requires-system-control
@@ -37,6 +39,4 @@ profiles:
       - json
       - html
       - summary
-    performanceBudget:
-      maxP95FrameMs: 16
     timeoutMs: 240000

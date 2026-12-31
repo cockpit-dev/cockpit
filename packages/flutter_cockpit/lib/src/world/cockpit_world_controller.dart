@@ -41,6 +41,9 @@ final class CockpitWorldController {
        _restartRecord = restartRecord,
        _unappliedEnvironmentFieldsProvider = unappliedEnvironmentFieldsProvider;
 
+  static const String _disposedMessage =
+      'CockpitWorldController has been disposed.';
+
   final List<CockpitWorldTransport> _transports;
   final Map<String, CockpitWorldTransport> _transportsById;
   CockpitWorldAssetStore _assets;
@@ -50,6 +53,8 @@ final class CockpitWorldController {
   CockpitWorld? _recordedWorld;
   DateTime? _appliedAt;
   Future<void>? _operationChain;
+  bool _disposed = false;
+  Future<void>? _disposeFuture;
 
   /// Currently active world, or null when every transport is cleared.
   CockpitWorld? get activeWorld => _activeWorld;
@@ -98,6 +103,7 @@ final class CockpitWorldController {
   /// [CockpitAppExtension]) so `world.extensions.<id>` and capability reports
   /// reflect it immediately.
   void registerTransport(CockpitWorldTransport transport) {
+    _throwIfDisposed();
     final existing = _transportsById[transport.id];
     if (identical(existing, transport)) {
       return;
@@ -115,6 +121,9 @@ final class CockpitWorldController {
 
   /// Dynamically unregisters the transport with [id] and clears it if active.
   Future<void> unregisterTransport(String id) {
+    if (_disposed) {
+      return Future<void>.error(StateError(_disposedMessage));
+    }
     final removed = _transportsById.remove(id);
     if (removed == null) {
       return Future<void>.value();
@@ -127,6 +136,9 @@ final class CockpitWorldController {
   /// it if none exists), clearing the previous instance and applying the
   /// active world to the replacement in the serialized operation queue.
   Future<void> replaceTransport(CockpitWorldTransport transport) {
+    if (_disposed) {
+      return Future<void>.error(StateError(_disposedMessage));
+    }
     final previous = _transportsById[transport.id];
     if (identical(previous, transport)) {
       return Future<void>.value();
@@ -154,6 +166,9 @@ final class CockpitWorldController {
   /// always outranks [launchWorld]. Passing `launchWorld: null` when no record
   /// exists explicitly clears any currently active world.
   Future<void> restore({CockpitWorld? launchWorld}) {
+    if (_disposed) {
+      return Future<void>.error(StateError(_disposedMessage));
+    }
     return _serialize(() async {
       final record = _restartRecord;
       _recordedWorld = record?.exists == true ? record!.world : null;
@@ -176,6 +191,9 @@ final class CockpitWorldController {
     CockpitWorld? launchWorld,
     CockpitWorldAssetStore? assets,
   }) {
+    if (_disposed) {
+      return Future<void>.error(StateError(_disposedMessage));
+    }
     _restartRecord = record;
     if (assets != null) {
       _assets = assets;
@@ -191,6 +209,9 @@ final class CockpitWorldController {
   /// layer in [world] has no registered transport, and
   /// [CockpitWorldAssetException] if any referenced `assetSha256` is missing.
   Future<CockpitWorldResult> apply(CockpitWorld world, {bool persist = true}) {
+    if (_disposed) {
+      return Future<CockpitWorldResult>.error(StateError(_disposedMessage));
+    }
     return _serialize(() async {
       _validateSupported(world);
       _validateAssetsPresent(world);
@@ -233,6 +254,9 @@ final class CockpitWorldController {
 
   /// Clears every registered transport and garbage-collects unreferenced assets.
   Future<CockpitWorldResult> clear({bool persist = true}) {
+    if (_disposed) {
+      return Future<CockpitWorldResult>.error(StateError(_disposedMessage));
+    }
     return _serialize(() async {
       if (persist) {
         _restartRecord?.write(null);
@@ -247,12 +271,39 @@ final class CockpitWorldController {
     });
   }
 
-  /// Disposes every registered transport.
-  Future<void> dispose() async {
-    _activeWorld = null;
-    _appliedAt = null;
-    for (final transport in List<CockpitWorldTransport>.of(_transports)) {
-      await transport.dispose();
+  /// Disposes every registered transport after in-flight operations complete.
+  ///
+  /// Every transport is disposed even if one throws; the first error is
+  /// rethrown after all transports finish disposing.
+  Future<void> dispose() {
+    if (_disposed) {
+      return _disposeFuture ?? Future<void>.value();
+    }
+    _disposed = true;
+    final disposeFuture = _serialize(() async {
+      _activeWorld = null;
+      _appliedAt = null;
+      Object? firstError;
+      StackTrace? firstStackTrace;
+      for (final transport in List<CockpitWorldTransport>.of(_transports)) {
+        try {
+          await transport.dispose();
+        } on Object catch (error, stackTrace) {
+          firstError ??= error;
+          firstStackTrace ??= stackTrace;
+        }
+      }
+      if (firstError != null) {
+        Error.throwWithStackTrace(firstError, firstStackTrace!);
+      }
+    });
+    _disposeFuture = disposeFuture;
+    return disposeFuture;
+  }
+
+  void _throwIfDisposed() {
+    if (_disposed) {
+      throw StateError(_disposedMessage);
     }
   }
 

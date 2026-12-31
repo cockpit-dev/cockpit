@@ -246,6 +246,12 @@ Future<CockpitRecordVerificationOutcome> _runRecordReplayVerification(
       if (input.worldYaml != null) {
         final relWorld = input.expectedRelativeWorldPath ?? 'world.yaml';
         worldPath = p.normalize(p.join(tempDir.path, relWorld));
+        if (!p.isWithin(tempDir.path, worldPath)) {
+          throw FormatException(
+            'Expected relative world path inside temporary directory, got '
+            '"$relWorld".',
+          );
+        }
         final worldFile = File(worldPath);
         await worldFile.parent.create(recursive: true);
         await worldFile.writeAsString(input.worldYaml!, flush: true);
@@ -286,6 +292,7 @@ Future<CockpitRecordVerificationOutcome> _runRecordReplayVerification(
         platform: platform,
         device: device,
         world: worldPath,
+        worldFromCli: worldPath != null,
         tags: const <String>[],
         excludeTags: const <String>[],
         shard: null,

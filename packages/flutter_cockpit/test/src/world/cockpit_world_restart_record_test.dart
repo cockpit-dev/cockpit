@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
@@ -265,4 +266,129 @@ void main() {
       );
     },
   );
+
+  test(
+    'dispose isolates per-transport errors and rethrows first error after all dispose',
+    () async {
+      final events = <String>[];
+      final firstError = StateError('transport-1 boom');
+      final controller = CockpitWorldController(
+        transports: <CockpitWorldTransport>[
+          _StubWorldTransport(
+            id: 't1',
+            onDispose: () async {
+              events.add('t1:dispose');
+              throw firstError;
+            },
+          ),
+          _StubWorldTransport(
+            id: 't2',
+            onDispose: () async {
+              events.add('t2:dispose');
+              throw ArgumentError('transport-2 boom');
+            },
+          ),
+          _StubWorldTransport(
+            id: 't3',
+            onDispose: () async {
+              events.add('t3:dispose');
+            },
+          ),
+        ],
+      );
+
+      await expectLater(controller.dispose(), throwsA(same(firstError)));
+      expect(events, const <String>['t1:dispose', 't2:dispose', 't3:dispose']);
+      expect(controller.activeWorld, isNull);
+    },
+  );
+
+  test(
+    'dispose waits for in-flight operations and rejects subsequent calls',
+    () async {
+      final events = <String>[];
+      final applyGate = Completer<void>();
+      final t1 = _StubWorldTransport(
+        id: 'http',
+        onApply: (world) async {
+          events.add('t1:apply:${world?.world}');
+          await applyGate.future;
+          events.add('t1:apply:done:${world?.world}');
+        },
+        onDispose: () async => events.add('t1:dispose'),
+      );
+      final t2 = _StubWorldTransport(
+        id: 'http',
+        onApply: (world) async => events.add('t2:apply:${world?.world}'),
+        onDispose: () async => events.add('t2:dispose'),
+      );
+      final controller = CockpitWorldController(
+        transports: <CockpitWorldTransport>[t1],
+      );
+
+      final applyFuture = controller.apply(_worldA, persist: false);
+      final replaceFuture = controller.replaceTransport(t2);
+      final disposeFuture = controller.dispose();
+
+      // Subsequent operations reject immediately once dispose has started.
+      await expectLater(
+        controller.apply(_worldB, persist: false),
+        throwsStateError,
+      );
+      await expectLater(controller.clear(persist: false), throwsStateError);
+      await expectLater(controller.restore(), throwsStateError);
+      await expectLater(
+        controller.replaceTransport(_StubWorldTransport(id: 'other')),
+        throwsStateError,
+      );
+      await expectLater(
+        controller.unregisterTransport('http'),
+        throwsStateError,
+      );
+      expect(
+        () => controller.registerTransport(_StubWorldTransport(id: 'other')),
+        throwsStateError,
+      );
+
+      expect(events, const <String>['t1:apply:alpha']);
+      applyGate.complete();
+      await Future.wait<void>(<Future<void>>[
+        applyFuture,
+        replaceFuture,
+        disposeFuture,
+      ]);
+
+      expect(events, const <String>[
+        't1:apply:alpha',
+        't1:apply:done:alpha',
+        't1:apply:null',
+        't1:apply:done:null',
+        't2:apply:alpha',
+        't2:dispose',
+      ]);
+      expect(controller.activeWorld, isNull);
+    },
+  );
+}
+
+final class _StubWorldTransport implements CockpitWorldTransport {
+  _StubWorldTransport({required this.id, this.onApply, this.onDispose});
+
+  @override
+  final String id;
+  final Future<void> Function(CockpitWorld? world)? onApply;
+  final Future<void> Function()? onDispose;
+
+  @override
+  List<CockpitWorldRuleState> get ruleStates => const <CockpitWorldRuleState>[];
+
+  @override
+  int get unmatchedCount => 0;
+
+  @override
+  Future<void> apply(CockpitWorld? world, CockpitWorldAssetStore assets) =>
+      onApply?.call(world) ?? Future<void>.value();
+
+  @override
+  Future<void> dispose() => onDispose?.call() ?? Future<void>.value();
 }

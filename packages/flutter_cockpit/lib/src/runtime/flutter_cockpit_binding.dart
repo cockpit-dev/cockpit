@@ -271,7 +271,7 @@ final class FlutterCockpitBinding {
       final next = CockpitChannelWorldTransport(host: host);
       _channelWorldTransport = next;
       if (previous != null) {
-        unawaited(_worldController.replaceTransport(next));
+        _replaceWorldTransport(_worldController, next);
       } else {
         _worldController.registerTransport(next);
       }
@@ -616,13 +616,32 @@ final class FlutterCockpitBinding {
       final previous = _registeredExtensionTransports[entry.key];
       if (!identical(previous, entry.value)) {
         if (previous != null) {
-          unawaited(controller.replaceTransport(entry.value));
+          _replaceWorldTransport(controller, entry.value);
         } else {
           controller.registerTransport(entry.value);
         }
         _registeredExtensionTransports[entry.key] = entry.value;
       }
     }
+  }
+
+  void _replaceWorldTransport(
+    CockpitWorldController controller,
+    CockpitWorldTransport transport,
+  ) {
+    unawaited(
+      controller.replaceTransport(transport).catchError((
+        Object error,
+        StackTrace _,
+      ) {
+        if (!_isDisposed) {
+          debugPrint(
+            'flutter_cockpit could not replace world transport '
+            '"${transport.id}": $error',
+          );
+        }
+      }),
+    );
   }
 
   void _syncHttpWorldTransports() {
@@ -787,7 +806,7 @@ final class FlutterCockpitBinding {
       fixtures: next.worldFixtures,
       fallbackInvoker: _invokeFixtureFallback,
     );
-    unawaited(_worldController.replaceTransport(_fixturesWorldTransport));
+    _replaceWorldTransport(_worldController, _fixturesWorldTransport);
   }
 
   void _reconfigureExtensions(
@@ -1097,7 +1116,13 @@ final class FlutterCockpitBinding {
     _registeredExtensionTransports.clear();
     _configExtensionDisposers.clear();
     unawaited(extensionRegistry.dispose());
-    unawaited(_worldController.dispose());
+    unawaited(
+      _worldController.dispose().catchError((Object error, StackTrace _) {
+        debugPrint(
+          'flutter_cockpit could not dispose world controller: $error',
+        );
+      }),
+    );
     currentRouteName.dispose();
     for (final observer in _navigatorObservers) {
       observer.detach();

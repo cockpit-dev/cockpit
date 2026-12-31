@@ -671,18 +671,21 @@ CockpitMcpApiTool _devWorldTool(
         );
         if (out != null && workspaceRoot != null) {
           final outFile = _validateConfinedOutputFile(workspaceRoot, out);
+          final outDir = p.dirname(outFile.path);
+          final assetTargets = <(File, List<int>)>[
+            for (final asset in captured.assets)
+              (
+                _validateConfinedOutputFile(outDir, asset.relativePath),
+                asset.bytes,
+              ),
+          ];
           await outFile.parent.create(recursive: true);
           _verifyParentWithinRoot(workspaceRoot, outFile.parent);
           await outFile.writeAsString(captured.yaml, flush: true);
-          final outDir = p.dirname(outFile.path);
-          for (final asset in captured.assets) {
-            final assetFile = _validateConfinedOutputFile(
-              outDir,
-              asset.relativePath,
-            );
+          for (final (assetFile, bytes) in assetTargets) {
             await assetFile.parent.create(recursive: true);
             _verifyParentWithinRoot(outDir, assetFile.parent);
-            await assetFile.writeAsBytes(asset.bytes, flush: true);
+            await assetFile.writeAsBytes(bytes, flush: true);
           }
         }
         return <String, Object?>{

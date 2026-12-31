@@ -2810,7 +2810,7 @@ final class CockpitTester
     }
     try {
       if (previousWorld != null) {
-        await applyWorld(previousWorld, persist: persist);
+        await applyWorld(previousWorld, persist: false);
       } else {
         await clearWorld(persist: persist);
       }
@@ -2831,17 +2831,22 @@ final class CockpitTester
     return value;
   }
 
-  /// Asserts that world rule [ruleId] was hit between [minHits] and [maxHits]
-  /// times.
+  /// Asserts that world rule [ruleId] (optionally scoped to [transport]) was
+  /// hit between [minHits] and [maxHits] times.
   @override
   Future<void> assertWorldHits(
     String ruleId, {
     int minHits = 1,
     int? maxHits,
+    String? transport,
   }) async {
     final normalizedId = ruleId.trim();
     if (normalizedId.isEmpty) {
       throw ArgumentError.value(ruleId, 'ruleId', 'Must not be empty.');
+    }
+    final normalizedTransport = transport?.trim();
+    if (transport != null && normalizedTransport!.isEmpty) {
+      throw ArgumentError.value(transport, 'transport', 'Must not be empty.');
     }
     if (minHits < 0) {
       throw ArgumentError.value(minHits, 'minHits', 'Must be non-negative.');
@@ -2856,25 +2861,24 @@ final class CockpitTester
     final rules = FlutterCockpit.worldController.state.rules;
     CockpitWorldRuleState? match;
     for (final rule in rules) {
-      if (rule.id == normalizedId) {
+      if (rule.id == normalizedId &&
+          (normalizedTransport == null ||
+              rule.transport == normalizedTransport)) {
         match = rule;
         break;
       }
     }
+    final label = normalizedTransport == null
+        ? 'World rule "$normalizedId"'
+        : 'World rule "$normalizedId" (transport: $normalizedTransport)';
     if (match == null) {
-      fail('World rule "$normalizedId" was not found in active world state.');
+      fail('$label was not found in active world state.');
     }
     if (match.hits < minHits) {
-      fail(
-        'World rule "$normalizedId" hit count ${match.hits} is below '
-        'minHits=$minHits.',
-      );
+      fail('$label hit count ${match.hits} is below minHits=$minHits.');
     }
     if (maxHits != null && match.hits > maxHits) {
-      fail(
-        'World rule "$normalizedId" hit count ${match.hits} exceeds '
-        'maxHits=$maxHits.',
-      );
+      fail('$label hit count ${match.hits} exceeds maxHits=$maxHits.');
     }
   }
 

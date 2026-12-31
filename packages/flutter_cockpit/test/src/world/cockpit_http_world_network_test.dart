@@ -1114,6 +1114,81 @@ void main() {
       );
     },
   );
+
+  test(
+    'strict throwing patch and aborted patch roll back speculative hit count',
+    () async {
+      final server = await _serve((request) async {
+        request.response
+          ..statusCode = HttpStatus.internalServerError
+          ..headers.contentType = ContentType.json
+          ..write('{"err":true}');
+        await request.response.close();
+      });
+      final origin = 'http://127.0.0.1:${server.port}';
+
+      final result = await _runWorld(
+        CockpitWorld(
+          world: 'strict-rollback',
+          http: <CockpitWorldHttpRule>[
+            CockpitWorldHttpRule(
+              id: 'strict-patch',
+              path: '/error',
+              mode: CockpitWorldHttpMode.patch,
+              patch: CockpitWorldHttpPatch(
+                set: const <String, Object?>{r'$.ok': true},
+                strict: true,
+              ),
+            ),
+          ],
+        ),
+        (_, _) async {
+          final client = HttpClient();
+          await expectLater(
+            (await client.getUrl(Uri.parse('$origin/error'))).close(),
+            throwsA(isA<HttpException>()),
+          );
+          client.close(force: true);
+        },
+      );
+
+      expect(result.transport.ruleStates.single.hits, 0);
+      expect(result.snapshot.entries.single.world, isNull);
+
+      final abortRouted = CockpitRoutedHttpRule(
+        CockpitWorldHttpRule(
+          id: 'abort-patch',
+          path: '/abort',
+          mode: CockpitWorldHttpMode.patch,
+          patch: CockpitWorldHttpPatch(
+            set: const <String, Object?>{r'$.ok': true},
+          ),
+        ),
+      )..hits = 1;
+      final openGate = Completer<HttpClientRequest>();
+      final abortReq = CockpitHttpWorldRequest(
+        method: 'GET',
+        uri: Uri.parse('http://example.test/abort'),
+        worldName: 'abort-rollback',
+        routed: abortRouted,
+        assets: CockpitWorldAssetStore(),
+        delegate: _StubHttpClient(onOpenUrl: (_, _) => openGate.future),
+        openHop: (_, _, _, _) => throw UnimplementedError(),
+        answered: (_, _, _) {},
+      );
+      final closeFuture = abortReq.close();
+      await Future<void>.delayed(Duration.zero);
+      abortReq.abort(StateError('aborted'));
+      openGate.complete(
+        _StubHttpClientRequest(
+          method: 'GET',
+          uri: Uri.parse('http://example.test/abort'),
+        ),
+      );
+      await expectLater(closeFuture, throwsA(isA<StateError>()));
+      expect(abortRouted.hits, 0);
+    },
+  );
 }
 
 final class _StubHttpClient implements HttpClient {

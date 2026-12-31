@@ -559,13 +559,19 @@ final class CockpitDevStartService {
           ? rawWorldPath
           : p.join(runtime.workingDirectory, rawWorldPath),
     );
-    final source = await File(absolute).readAsString();
-    final worldDirectory = p.dirname(absolute);
+    final canonicalFile = p.normalize(
+      File(absolute).resolveSymbolicLinksSync(),
+    );
+    final source = await File(canonicalFile).readAsString();
+    final worldDirectory = p.dirname(canonicalFile);
+    final canonicalProject = p.normalize(
+      Directory(projectDirectory).resolveSymbolicLinksSync(),
+    );
     return cockpitDecodeWorldWithAssets(
       source,
       path: rawWorldPath,
       sandbox: CockpitWorkspaceFileSandbox(projectDirectory),
-      fallbackSandbox: p.equals(worldDirectory, projectDirectory)
+      fallbackSandbox: p.equals(worldDirectory, canonicalProject)
           ? null
           : CockpitWorkspaceFileSandbox(worldDirectory),
     );

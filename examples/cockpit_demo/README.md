@@ -126,13 +126,28 @@ cockpit verify \
   --platform macos \
   --output-dir /tmp/cockpit-demo-smoke
 
-# Override profile.world for a single run (relative to the working directory)
+# Run the showcase profile (scoped to tags: [showcase] with showcase-full world)
 cockpit verify \
   --config cockpit/cockpit.yaml \
-  --profile smoke \
-  --world cockpit/worlds/showcase-full.world.yaml \
+  --profile showcase \
   --platform macos \
   --output-dir /tmp/cockpit-demo-showcase
+
+# Override world for a single locale-safe case (relative to the working directory)
+cockpit verify \
+  --case cockpit/e2e/cases/showcase_v5_coverage.case.yaml \
+  --world cockpit/worlds/showcase-full.world.yaml \
+  --platform macos \
+  --output-dir /tmp/cockpit-demo-showcase-case
+```
+
+For Web targets (no HTTP/WebSocket interception), run the cross-platform case:
+
+```bash
+cockpit verify \
+  --case cockpit/e2e/cases/showcase_v5_web.case.yaml \
+  --platform web \
+  --output-dir /tmp/cockpit-demo-showcase-web
 ```
 
 Add `--preflight` to compile, filter, and shard cases without launching the

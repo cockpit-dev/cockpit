@@ -27,6 +27,12 @@ steps:
       type: assertWorldHits
       ruleId: demoDb.seed
       minHits: 1
+  - stepId: verifySeededWorldTask
+    action:
+      type: waitFor
+      condition:
+        type: visible
+        locator: {text: Verify Drift world seed}
   - stepId: previewTaskDetail
     action:
       type: navigate

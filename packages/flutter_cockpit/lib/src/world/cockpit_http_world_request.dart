@@ -104,6 +104,8 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
       Completer<HttpClientResponse>();
   bool _closeStarted = false;
   bool _aborted = false;
+  bool _patchApplied = false;
+  bool _patchHitRolledBack = false;
   Object? _abortError;
   StackTrace? _abortStackTrace;
   Timer? _delayTimer;
@@ -242,6 +244,7 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
     }
     _activeHopRequest?.abort(error, trace);
     _activeResponse?.cancelStream(error, trace);
+    _rollbackPatchHit();
 
     if (!_doneCompleter.isCompleted) {
       _doneCompleter.completeError(error, trace);
@@ -291,13 +294,16 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
           port: uri.hasPort ? uri.port : null,
         );
       case CockpitWorldHttpMode.patch:
-        final result = await _executePatch();
-        if (result.applied) {
-          _answered(worldName, rule.id, rule.mode.name);
-        } else if (routed.hits > 0) {
-          routed.hits -= 1;
+        try {
+          final result = await _executePatch();
+          _patchApplied = result.applied;
+          if (_patchApplied) {
+            _answered(worldName, rule.id, rule.mode.name);
+          }
+          return result.response;
+        } finally {
+          _rollbackPatchHit();
         }
-        return result.response;
       case CockpitWorldHttpMode.sse:
         final headers = buildWorldRuleResponseHeaders(rule, bodyLength: null);
         final response = CockpitHttpWorldResponse.sse(
@@ -354,6 +360,18 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
           );
         }
         return _follow(response);
+    }
+  }
+
+  void _rollbackPatchHit() {
+    if (rule.mode != CockpitWorldHttpMode.patch ||
+        _patchApplied ||
+        _patchHitRolledBack) {
+      return;
+    }
+    _patchHitRolledBack = true;
+    if (routed.hits > 0) {
+      routed.hits -= 1;
     }
   }
 

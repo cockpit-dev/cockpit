@@ -316,6 +316,43 @@ http:
         ),
         throwsA(isA<FormatException>()),
       );
+
+      // Symlinked --world resolves sibling bodyFile relative to the link target.
+      final realWorldDir = Directory.systemTemp.createTempSync(
+        'cockpit_symlink_world_target_',
+      );
+      addTearDown(() {
+        if (realWorldDir.existsSync()) realWorldDir.deleteSync(recursive: true);
+      });
+      final realAssetDir = Directory(p.join(realWorldDir.path, 'assets'))
+        ..createSync(recursive: true);
+      File(p.join(realAssetDir.path, 'bar.png')).writeAsBytesSync(<int>[5, 6]);
+      final realWorldFile = File(p.join(realWorldDir.path, 'real.yaml'))
+        ..writeAsStringSync('''
+schemaVersion: cockpit.world/v1
+world: symlink-target
+http:
+  - id: bar
+    path: /bar.png
+    status: 200
+    bodyFile: assets/bar.png
+''');
+      final linkedWorld = Link(p.join(worldDir.path, 'linked.yaml'))
+        ..createSync(realWorldFile.path);
+      final linkedResult = await harness.start(
+        CockpitDevStartRequest(
+          sessionReference: bound.handleId,
+          worldPath: linkedWorld.path,
+        ),
+      );
+      expect(linkedResult.exitCode, cockpitSuccessExitCode);
+      final linkedPayload =
+          harness.stub.launchInputs.last['world']! as Map<Object?, Object?>;
+      expect(linkedPayload['world'], 'symlink-target');
+      final linkedRule =
+          (linkedPayload['http']! as List<Object?>).single!
+              as Map<Object?, Object?>;
+      expect(linkedRule['assetSha256'], isA<String>());
     },
   );
 

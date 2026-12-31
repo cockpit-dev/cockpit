@@ -229,4 +229,67 @@ steps:
       );
     },
   );
+
+  test(
+    'resolves sibling bodyFile asset next to e2e/worlds/login.world.yaml when invoked from e2e/cases/login.case.yaml',
+    () async {
+      final workspaceRoot = await Directory.systemTemp.createTemp(
+        'cockpit-world-sibling-dir-',
+      );
+      addTearDown(() => workspaceRoot.delete(recursive: true));
+
+      final casePath = p.join(
+        workspaceRoot.path,
+        'e2e',
+        'cases',
+        'login.case.yaml',
+      );
+      await File(casePath).parent.create(recursive: true);
+      final worldFile = File(
+        p.join(workspaceRoot.path, 'e2e', 'worlds', 'login.world.yaml'),
+      );
+      await worldFile.parent.create(recursive: true);
+      await worldFile.writeAsString('''
+schemaVersion: cockpit.world/v1
+world: login-world
+http:
+  - id: avatar
+    path: /avatar.png
+    bodyFile: assets/avatar.png
+''');
+      final avatarBytes = <int>[137, 80, 78, 71, 13, 10, 26, 10];
+      final avatarDigest = sha256.convert(avatarBytes).toString();
+      final avatarFile = File(
+        p.join(workspaceRoot.path, 'e2e', 'worlds', 'assets', 'avatar.png'),
+      );
+      await avatarFile.parent.create(recursive: true);
+      await avatarFile.writeAsBytes(avatarBytes);
+
+      final compiled = const CockpitTestDocumentCompiler().compile('''
+schemaVersion: cockpit.test/v2
+kind: case
+id: loginCase
+target: {platform: macos, targetKind: flutterApp, plane: semantic}
+steps:
+  - stepId: loadWorld
+    world: {file: e2e/worlds/login.world.yaml}
+''').requireCase();
+
+      final bound = CockpitTestVariableBinder(
+        worldFileReader: cockpitCaseWorldFileReader(
+          workspaceRoot.path,
+          caseFilePath: casePath,
+        ),
+      ).bind(compiled);
+      final resolved = await cockpitResolvePlanWorldAssets(
+        bound,
+        sandbox: CockpitWorkspaceFileSandbox(workspaceRoot.path),
+        fallbackSandbox: CockpitWorkspaceFileSandbox(p.dirname(casePath)),
+      );
+      final summary = cockpitWorldSummaryOfPlan(resolved);
+      expect(summary!['assets'], <String, String>{
+        'assets/avatar.png': avatarDigest,
+      });
+    },
+  );
 }

@@ -115,6 +115,7 @@ final class CockpitVerifyRequest {
     required this.platform,
     required this.device,
     required this.world,
+    this.worldFromCli = false,
     required Iterable<String> tags,
     required Iterable<String> excludeTags,
     required this.shard,
@@ -148,6 +149,7 @@ final class CockpitVerifyRequest {
   final String? platform;
   final String? device;
   final String? world;
+  final bool worldFromCli;
   final List<String> tags;
   final List<String> excludeTags;
   final CockpitShardSpec? shard;
@@ -457,6 +459,7 @@ CockpitLeafCommand cockpitVerifyCommand(
       if (rawWorldArg != null && rawWorldArg.trim().isEmpty) {
         throw const FormatException('--world must not be empty.');
       }
+      final worldFromCli = rawWorldArg != null;
       final effectiveWorld = rawWorldArg?.trim() ?? profile?.world;
       final rawPlatform = arguments.option('platform') ?? profile?.platform;
       final rawDevice = arguments.option('device') ?? profile?.device;
@@ -480,6 +483,7 @@ CockpitLeafCommand cockpitVerifyCommand(
         platform: resolvedPlatform,
         device: resolvedDevice,
         world: effectiveWorld,
+        worldFromCli: worldFromCli,
         tags: tags,
         excludeTags: excludeTags,
         shard: shard,
@@ -1169,12 +1173,15 @@ Future<CockpitVerifyResult> _executeStatelessRun(
     }
     final emptySuite = selection.compiledSuites.first;
     final finishedAt = DateTime.now().toUtc();
+    final reportPolicy = CockpitTestSuiteReportPolicy(
+      formats: _reportFormatsFor(request),
+    );
     final emptyReport = CockpitTestSuiteReport(
       projectId: projectId,
       workspaceId: workspaceId,
       runId: 'verify_${startedAt.microsecondsSinceEpoch}',
       suiteId: emptySuite.suite.id,
-      definition: emptySuite.suite,
+      definition: _suiteWithReportPolicy(emptySuite.suite, reportPolicy),
       sourceSha256: emptySuite.sourceSha256,
       outcome: CockpitRunOutcome.passed,
       stability: CockpitRunStability.stable,
@@ -1182,9 +1189,7 @@ Future<CockpitVerifyResult> _executeStatelessRun(
       finishedAt: finishedAt,
       durationMs: 0,
       execution: emptySuite.suite.execution,
-      reportPolicy: CockpitTestSuiteReportPolicy(
-        formats: _reportFormatsFor(request),
-      ),
+      reportPolicy: reportPolicy,
       shard: shardModel,
       environment: _verifyEnvironment(
         request,
@@ -1451,12 +1456,16 @@ Future<CockpitVerifyResult> _executeStatelessRun(
         ),
         artifacts: executor.artifacts.map((item) => item.reference),
       );
+      final reportPolicy = CockpitTestSuiteReportPolicy(
+        formats: _reportFormatsFor(request),
+        includePassedAttempts: rawReport.reportPolicy.includePassedAttempts,
+      );
       final withReportPolicy = CockpitTestSuiteReport(
         projectId: rawReport.projectId,
         workspaceId: rawReport.workspaceId,
         runId: rawReport.runId,
         suiteId: rawReport.suiteId,
-        definition: rawReport.definition,
+        definition: _suiteWithReportPolicy(rawReport.definition, reportPolicy),
         sourceSha256: rawReport.sourceSha256,
         outcome: rawReport.outcome,
         stability: rawReport.stability,
@@ -1464,10 +1473,7 @@ Future<CockpitVerifyResult> _executeStatelessRun(
         finishedAt: rawReport.finishedAt,
         durationMs: rawReport.durationMs,
         execution: rawReport.execution,
-        reportPolicy: CockpitTestSuiteReportPolicy(
-          formats: _reportFormatsFor(request),
-          includePassedAttempts: rawReport.reportPolicy.includePassedAttempts,
-        ),
+        reportPolicy: reportPolicy,
         shard: rawReport.shard,
         failure: rawReport.failure,
         environment: rawReport.environment,
@@ -2029,17 +2035,17 @@ Future<List<Map<String, Object?>>> _validatePreflightWorlds(
             final workspaceSandbox = CockpitWorkspaceFileSandbox(
               request.layout.workspaceRoot,
             );
-            final assetFallbackDir = _resolveWorldAssetFallbackDirectory(
+            final assetFallbackSandbox = cockpitWorldAssetFallbackSandbox(
               resolvedFile,
-              workspaceRoot: request.layout.workspaceRoot,
-              caseFilePath: caseFilePath,
+              sandbox: workspaceSandbox,
+              fallbackSandbox: caseFilePath == null
+                  ? null
+                  : CockpitWorkspaceFileSandbox(p.dirname(caseFilePath)),
             );
             await cockpitResolveWorldAssets(
               world,
               sandbox: workspaceSandbox,
-              fallbackSandbox: assetFallbackDir == null
-                  ? null
-                  : CockpitWorkspaceFileSandbox(assetFallbackDir),
+              fallbackSandbox: assetFallbackSandbox,
               path: resolvedFile,
             );
           } on Object catch (error) {
@@ -2387,33 +2393,6 @@ List<CockpitTestReportFormat> _reportFormatsFor(CockpitVerifyRequest request) {
   return formats.toList(growable: false);
 }
 
-String? _resolveWorldAssetFallbackDirectory(
-  String worldFile, {
-  required String workspaceRoot,
-  required String? caseFilePath,
-}) {
-  final primarySandbox = CockpitWorkspaceFileSandbox(workspaceRoot);
-  try {
-    final resolved = primarySandbox.resolveFile(worldFile);
-    final dir = p.dirname(resolved.path);
-    final canonicalWorkspace = p.normalize(
-      Directory(workspaceRoot).resolveSymbolicLinksSync(),
-    );
-    return p.equals(dir, canonicalWorkspace) ? null : dir;
-  } on FileSystemException {
-    if (caseFilePath == null) return null;
-    final caseDir = p.dirname(caseFilePath);
-    try {
-      final resolved = CockpitWorkspaceFileSandbox(
-        caseDir,
-      ).resolveFile(worldFile);
-      return p.dirname(resolved.path);
-    } on FileSystemException {
-      return caseDir;
-    }
-  }
-}
-
 Future<CockpitDecodedWorldDocument?> _loadProfileWorld(
   CockpitVerifyRequest request, {
   required CockpitFileSystem fileSystem,
@@ -2427,6 +2406,12 @@ Future<CockpitDecodedWorldDocument?> _loadProfileWorld(
       request.layout.projectRoot,
   ];
   if (context.isAbsolute(rawWorld)) {
+    if (!request.worldFromCli) {
+      throw FormatException(
+        'World "$rawWorld" referenced by profile must be a workspace-relative '
+        'path.',
+      );
+    }
     final normalized = context.normalize(rawWorld);
     for (final root in roots) {
       if (context.isWithin(root, normalized)) {
@@ -2450,7 +2435,7 @@ Future<CockpitDecodedWorldDocument?> _loadProfileWorld(
     final file = fileSystem.file(normalized);
     if (!file.existsSync()) {
       throw FormatException(
-        'World "$rawWorld" referenced by profile could not be found.',
+        'World "$rawWorld" referenced by --world could not be found.',
       );
     }
     final canonicalPath = context.normalize(
@@ -2496,7 +2481,7 @@ Future<CockpitDecodedWorldDocument?> _loadProfileWorld(
         context.joinAll(<String>[root, ...relativePath.split('/')]),
       );
       if (!fileSystem.file(fullPath).existsSync() &&
-          !FileSystemEntity.isLinkSync(fullPath)) {
+          !fileSystem.link(fullPath).existsSync()) {
         continue;
       }
       final source = sandbox.readString(relativePath);
@@ -3323,6 +3308,26 @@ CockpitTestSuiteReport _combineSuiteReports({
   );
 }
 
+CockpitTestSuite _suiteWithReportPolicy(
+  CockpitTestSuite suite,
+  CockpitTestSuiteReportPolicy reportPolicy,
+) => CockpitTestSuite(
+  schemaVersion: suite.schemaVersion,
+  kind: suite.kind,
+  id: suite.id,
+  name: suite.name,
+  description: suite.description,
+  tags: suite.tags,
+  cases: suite.cases,
+  fixtures: suite.fixtures,
+  matrix: suite.matrix,
+  execution: suite.execution,
+  report: reportPolicy,
+  includeTags: suite.includeTags,
+  excludeTags: suite.excludeTags,
+  extensions: suite.extensions,
+);
+
 CockpitTestSuiteReport _buildLaunchFailureReport({
   required CockpitVerifyRequest request,
   required String projectId,
@@ -3341,21 +3346,7 @@ CockpitTestSuiteReport _buildLaunchFailureReport({
   );
   final CockpitTestSuite suite;
   if (compiledSuites.length == 1) {
-    final single = compiledSuites.single.suite;
-    suite = CockpitTestSuite(
-      id: single.id,
-      name: single.name,
-      description: single.description,
-      tags: single.tags,
-      cases: single.cases,
-      fixtures: single.fixtures,
-      matrix: single.matrix,
-      execution: single.execution,
-      report: reportPolicy,
-      includeTags: single.includeTags,
-      excludeTags: single.excludeTags,
-      extensions: single.extensions,
-    );
+    suite = _suiteWithReportPolicy(compiledSuites.single.suite, reportPolicy);
   } else {
     final entries = <CockpitTestSuiteEntry>[];
     final seenIds = <String>{};

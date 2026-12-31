@@ -391,7 +391,7 @@ slang workflow.
 
 ## Release
 
-Lockstep version bump to `4.12.0` across workspace packages (manual, per
-convention), CHANGELOG entries per package, host integration guide at
-`docs/recorder/host-integration.md`, and the `flutter_cockpit` README gains
-a recorder section.
+Shipped in the Cockpit `5.0` release line with lockstep workspace package
+versions, CHANGELOG entries per package, the host integration guide at
+`docs/recorder/host-integration.md`, and a recorder section in the
+`flutter_cockpit` README.

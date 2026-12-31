@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 // driving executes while retaining full WidgetTester assertions.
 class _OccludedSurfaceBinding extends AutomatedTestWidgetsFlutterBinding {
   final List<Duration?> recordedBeginTimeStamps = <Duration?>[];
+  void Function(Duration? rawTimeStamp)? onBeginFrame;
   Duration? pinnedSystemTimeStamp;
 
   @override
@@ -16,6 +17,7 @@ class _OccludedSurfaceBinding extends AutomatedTestWidgetsFlutterBinding {
   @override
   void handleBeginFrame(Duration? rawTimeStamp) {
     recordedBeginTimeStamps.add(rawTimeStamp);
+    onBeginFrame?.call(rawTimeStamp);
     super.handleBeginFrame(rawTimeStamp);
   }
 }
@@ -25,6 +27,7 @@ void main() {
 
   tearDown(() {
     binding.pinnedSystemTimeStamp = null;
+    binding.onBeginFrame = null;
     binding.recordedBeginTimeStamps.clear();
     FlutterCockpit.dispose();
   });
@@ -63,7 +66,7 @@ void main() {
       final stamps = binding.recordedBeginTimeStamps
           .whereType<Duration>()
           .toList();
-      expect(stamps, hasLength(6));
+      expect(stamps, hasLength(2));
       for (var index = 1; index < stamps.length; index += 1) {
         expect(
           stamps[index],
@@ -71,6 +74,92 @@ void main() {
           reason: 'Synthetic frame timestamps must strictly increase: $stamps',
         );
       }
+    },
+  );
+
+  testWidgets(
+    'ensureCockpitVisualFrame never advances synthetic timestamps past real '
+    'wall time or triggers negative AnimationController elapsed time',
+    (tester) async {
+      final errors = <FlutterErrorDetails>[];
+      final previousOnError = FlutterError.onError;
+      final bool driven;
+      final List<Duration> stamps;
+      final wallWatch = Stopwatch()..start();
+      final observedBudgetAtFrame = <Duration>[];
+      late final Duration initialSystemTimeStamp;
+      try {
+        FlutterError.onError = errors.add;
+
+        await tester.pumpWidget(
+          const MaterialApp(home: Scaffold(body: _RepeatingAnimationBox())),
+        );
+        // Pump one frame so the ticker starts, then simulate a stalled engine.
+        await tester.pump();
+
+        initialSystemTimeStamp =
+            binding.currentSystemFrameTimeStamp +
+            const Duration(milliseconds: 500);
+        binding.pinnedSystemTimeStamp = initialSystemTimeStamp;
+        binding.recordedBeginTimeStamps.clear();
+        wallWatch.reset();
+        binding.onBeginFrame = (_) {
+          observedBudgetAtFrame.add(initialSystemTimeStamp + wallWatch.elapsed);
+        };
+
+        driven =
+            await tester.runAsync(
+              () => ensureCockpitVisualFrame(
+                platform: 'macos',
+                mayAnimate: true,
+                force: true,
+                stallTimeout: const Duration(milliseconds: 50),
+                budget: const Duration(milliseconds: 120),
+              ),
+            ) ??
+            false;
+
+        stamps = binding.recordedBeginTimeStamps.whereType<Duration>().toList();
+
+        // Deliver a real engine frame right after the synthetic batch ends.
+        binding.onBeginFrame = null;
+        final realTimeStamp = initialSystemTimeStamp + wallWatch.elapsed;
+        binding.pinnedSystemTimeStamp = realTimeStamp;
+        binding.handleBeginFrame(realTimeStamp);
+        binding.handleDrawFrame();
+      } finally {
+        FlutterError.onError = previousOnError;
+      }
+
+      expect(driven, isTrue);
+      expect(
+        stamps.length,
+        greaterThanOrEqualTo(2),
+        reason:
+            'hasScheduledFrame=${binding.hasScheduledFrame} '
+            'phase=${binding.schedulerPhase} '
+            'transient=${binding.transientCallbackCount} '
+            'errors=${errors.map((e) => e.exceptionAsString()).toList()} '
+            'stamps=$stamps budget=$observedBudgetAtFrame '
+            'elapsed=${wallWatch.elapsed}',
+      );
+      for (var i = 0; i < stamps.length; i += 1) {
+        expect(
+          stamps[i],
+          lessThanOrEqualTo(observedBudgetAtFrame[i]),
+          reason:
+              'Synthetic timestamp ${stamps[i]} jumped ahead of real wall '
+              'time ${observedBudgetAtFrame[i]}',
+        );
+        if (i > 0) {
+          expect(stamps[i], greaterThan(stamps[i - 1]));
+        }
+      }
+      expect(
+        errors,
+        isEmpty,
+        reason: errors.map((e) => e.exceptionAsString()).join('\n'),
+      );
     },
   );
 
@@ -285,6 +374,35 @@ void main() {
       expect(applyCount, 2);
     },
   );
+}
+
+final class _RepeatingAnimationBox extends StatefulWidget {
+  const _RepeatingAnimationBox();
+
+  @override
+  State<_RepeatingAnimationBox> createState() => _RepeatingAnimationBoxState();
+}
+
+final class _RepeatingAnimationBoxState extends State<_RepeatingAnimationBox>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 600),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: _controller,
+      child: const SizedBox(width: 40, height: 40),
+    );
+  }
 }
 
 final class _ThemedCard extends StatelessWidget {

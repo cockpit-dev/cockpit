@@ -22,7 +22,32 @@ export 'package:cockpit_protocol/cockpit_protocol.dart'
         CockpitTextMatchMode,
         CockpitTextInputAction,
         CockpitWorld,
-        CockpitWorldResult;
+        CockpitWorldChannelCodec,
+        CockpitWorldChannelError,
+        CockpitWorldChannelEvent,
+        CockpitWorldChannelKind,
+        CockpitWorldChannelRule,
+        CockpitWorldEnvironment,
+        CockpitWorldFixture,
+        CockpitWorldHttpBodyMatch,
+        CockpitWorldHttpMode,
+        CockpitWorldHttpPatch,
+        CockpitWorldHttpRule,
+        CockpitWorldLaunch,
+        CockpitWorldMarker,
+        CockpitWorldMismatchField,
+        CockpitWorldResult,
+        CockpitWorldRuleState,
+        CockpitWorldSafeArea,
+        CockpitWorldSseEvent,
+        CockpitWorldState,
+        CockpitWorldUnmatchedHint,
+        CockpitWorldUnmatchedPolicy,
+        CockpitWorldViewport,
+        CockpitWorldWsFrame,
+        CockpitWorldWsMode,
+        CockpitWorldWsRule,
+        cockpitWorldSchemaVersion;
 
 export 'src/cockpit_catalog.dart';
 export 'src/cockpit_errors.dart';

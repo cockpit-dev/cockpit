@@ -64,10 +64,41 @@ CockpitTestWorldFileReader cockpitCaseWorldFileReader(
   };
 }
 
+/// Resolves the fallback sandbox for a world file's `http[*].bodyFile` assets
+/// by locating [sourceFile] in [sandbox] first, then [fallbackSandbox] (only on
+/// [FileSystemException]), and returning that file's parent directory.
+CockpitWorkspaceFileSandbox? cockpitWorldAssetFallbackSandbox(
+  String sourceFile, {
+  required CockpitWorkspaceFileSandbox sandbox,
+  CockpitWorkspaceFileSandbox? fallbackSandbox,
+}) {
+  try {
+    final resolved = sandbox.resolveFile(sourceFile);
+    final worldDir = p.dirname(resolved.path);
+    final canonicalPrimary = p.normalize(
+      Directory(sandbox.workspaceRoot).resolveSymbolicLinksSync(),
+    );
+    return p.equals(worldDir, canonicalPrimary)
+        ? null
+        : CockpitWorkspaceFileSandbox(worldDir);
+  } on FileSystemException {
+    if (fallbackSandbox == null) {
+      return null;
+    }
+    try {
+      final resolved = fallbackSandbox.resolveFile(sourceFile);
+      return CockpitWorkspaceFileSandbox(p.dirname(resolved.path));
+    } on FileSystemException {
+      return fallbackSandbox;
+    }
+  }
+}
+
 /// Resolves `http[*].bodyFile` assets on every `world` step inside [plan]
-/// through [sandbox] (falling back to [fallbackSandbox] only when an asset is
-/// missing from [sandbox]), returning a plan whose world operations carry
-/// normalized `assetSha256` digests and deduplicated upload handles.
+/// through [sandbox] (falling back to the world file's parent directory when
+/// `sourceFile` is known, or [fallbackSandbox] for inline worlds), returning a
+/// plan whose world operations carry normalized `assetSha256` digests and
+/// deduplicated upload handles.
 Future<CockpitTestExecutionPlan> cockpitResolvePlanWorldAssets(
   CockpitTestExecutionPlan plan, {
   required CockpitWorkspaceFileSandbox sandbox,
@@ -82,10 +113,18 @@ Future<CockpitTestExecutionPlan> cockpitResolvePlanWorldAssets(
       final operation = node.operation;
       if (operation is CockpitTestWorldPlanOperation &&
           operation.world.http.any((rule) => rule.bodyFile != null)) {
+        final assetFallback = operation.sourceFile == null
+            ? fallbackSandbox
+            : cockpitWorldAssetFallbackSandbox(
+                operation.sourceFile!,
+                sandbox: sandbox,
+                fallbackSandbox: fallbackSandbox,
+              );
         final resolved = await cockpitResolveWorldAssets(
           operation.world,
           sandbox: sandbox,
-          fallbackSandbox: fallbackSandbox,
+          fallbackSandbox: assetFallback,
+          path: operation.sourceFile ?? r'$',
         );
         changed = true;
         next.add(
