@@ -325,4 +325,196 @@ void main() {
       expect(save.target?.registrationId, 'save-btn-text');
     },
   );
+
+  test(
+    'explicitRole overrides canonical heuristics while preserving custom role fallback',
+    () {
+      expect(
+        cockpitInferTargetRole(
+          typeName: 'GestureDetector',
+          explicitRole: 'toggle',
+          supportedCommands: const {CockpitCommandType.tap},
+        ),
+        'switch',
+      );
+      expect(
+        cockpitInferTargetRole(
+          typeName: 'CustomPaint',
+          explicitRole: 'chartBar',
+          supportedCommands: const {CockpitCommandType.tap},
+        ),
+        'chartBar',
+      );
+
+      // Canonical explicit role strictly blocks false heuristic match.
+      expect(
+        cockpitTargetMatchesRole(
+          'BrandSwitch',
+          explicitRole: 'switch',
+          supportedCommands: const {CockpitCommandType.tap},
+          expectedRole: 'switch',
+        ),
+        isTrue,
+      );
+      expect(
+        cockpitTargetMatchesRole(
+          'BrandSwitch',
+          explicitRole: 'switch',
+          supportedCommands: const {CockpitCommandType.tap},
+          expectedRole: 'toggle',
+        ),
+        isTrue,
+      );
+      expect(
+        cockpitTargetMatchesRole(
+          'BrandSwitch',
+          explicitRole: 'switch',
+          supportedCommands: const {CockpitCommandType.tap},
+          expectedRole: 'btn',
+        ),
+        isFalse,
+      );
+      expect(
+        cockpitTargetMatchesRole(
+          'PopupMenuButton<String>',
+          explicitRole: 'menu',
+          supportedCommands: const {CockpitCommandType.tap},
+          expectedRole: 'btn',
+        ),
+        isTrue,
+      );
+
+      // Non-canonical explicit role matches case-insensitively AND still
+      // matches canonical queries satisfied by the target's commands.
+      expect(
+        cockpitTargetMatchesRole(
+          'CustomPaint',
+          explicitRole: 'TodoProgressChart',
+          supportedCommands: const {CockpitCommandType.tap},
+          expectedRole: 'todoprogresschart',
+        ),
+        isTrue,
+      );
+      expect(
+        cockpitTargetMatchesRole(
+          'CustomPaint',
+          explicitRole: 'TodoProgressChart',
+          supportedCommands: const {CockpitCommandType.tap},
+          expectedRole: 'btn',
+        ),
+        isTrue,
+      );
+      expect(
+        cockpitTargetMatchesRole(
+          'CustomPaint',
+          explicitRole: 'chartBar',
+          supportedCommands: const {CockpitCommandType.tap},
+          expectedRole: 'switch',
+        ),
+        isFalse,
+      );
+    },
+  );
+
+  test('infers custom design-system roles by widget class suffix', () {
+    expect(cockpitInferTargetRole(typeName: 'BrandSwitch'), 'switch');
+    expect(cockpitInferTargetRole(typeName: 'CompactToggle'), 'switch');
+    expect(cockpitInferTargetRole(typeName: 'BrandCheckbox'), 'checkbox');
+    expect(cockpitInferTargetRole(typeName: 'BrandRadio'), 'radio');
+    expect(cockpitInferTargetRole(typeName: 'BrandSlider'), 'slider');
+    expect(cockpitInferTargetRole(typeName: 'AppTextField'), 'input');
+    expect(cockpitInferTargetRole(typeName: 'BrandTextInput'), 'input');
+    expect(cockpitInferTargetRole(typeName: 'HeaderSearchField'), 'input');
+    expect(cockpitInferTargetRole(typeName: 'NavTab'), 'tab');
+    expect(cockpitInferTargetRole(typeName: 'BrandTabItem'), 'tab');
+    expect(cockpitInferTargetRole(typeName: 'TabBar'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'TabBarView'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'TabController'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'TradeConfirmModal'), 'dialog');
+    expect(cockpitInferTargetRole(typeName: 'BrandDialog'), 'dialog');
+    expect(cockpitInferTargetRole(typeName: 'ModalBarrier'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'ModalRoute'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'ModalScope'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'AssetPickerSheet'), 'sheet');
+  });
+
+  test(
+    'registry resolves explicit role priority, ancestor role, and preserves nearest candidate role fallback',
+    () {
+      final registry = CockpitTargetRegistry(routeName: '/custom')
+        ..register(
+          const CockpitTarget(
+            registrationId: 'generic-switch',
+            text: 'Dark mode',
+            typeName: 'GestureDetector',
+            routeName: '/custom',
+            supportedCommands: {CockpitCommandType.tap},
+          ),
+        )
+        ..register(
+          const CockpitTarget(
+            registrationId: 'explicit-switch',
+            text: 'Dark mode',
+            typeName: 'BrandSwitch',
+            role: 'switch',
+            routeName: '/custom',
+            supportedCommands: {CockpitCommandType.tap},
+          ),
+        )
+        ..register(
+          const CockpitTarget(
+            registrationId: 'fallback-switch',
+            text: 'Dark mode',
+            typeName: 'BrandSwitch',
+            routeName: '/custom',
+            supportedCommands: {CockpitCommandType.tap},
+          ),
+        )
+        ..register(
+          const CockpitTarget(
+            registrationId: 'modal-ok',
+            text: 'OK',
+            typeName: 'FilledButton',
+            routeName: '/custom',
+            supportedCommands: {CockpitCommandType.tap},
+            locatorAncestors: [
+              CockpitSnapshotAncestor(
+                typeName: 'CockpitTargetMeta',
+                role: 'dialog',
+                textPreview: 'Confirm trade',
+              ),
+            ],
+          ),
+        );
+
+      final matchedSwitch = registry.resolve(
+        CockpitSelector.parse('switch["Dark mode"]'),
+      );
+      expect(matchedSwitch.isSuccess, isTrue);
+      expect(matchedSwitch.target?.registrationId, 'explicit-switch');
+
+      final modalOk = registry.resolve(
+        CockpitSelector.parse('dialog >> btn["OK"]'),
+      );
+      expect(modalOk.isSuccess, isTrue);
+      expect(modalOk.target?.registrationId, 'modal-ok');
+      expect(
+        cockpitAncestorMatchesRole(
+          'CockpitTargetMeta',
+          explicitRole: 'dialog',
+          expectedRole: 'dialog',
+        ),
+        isTrue,
+      );
+
+      final miss = registry.resolve(
+        CockpitSelector.parse('switch["Dark mod"]'),
+      );
+      expect(miss.isSuccess, isFalse);
+      final nearest =
+          (miss.error!.details['nearestCandidates']! as List<Object?>)
+              .cast<Map<String, Object?>>();
+      expect(nearest.any((entry) => entry['role'] == 'switch'), isTrue);
+    },
+  );
 }

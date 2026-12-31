@@ -2185,6 +2185,7 @@ CockpitTargetRegistry _registryFromSnapshot(
         textParts: target.textParts.toSet(),
         tooltip: target.tooltip,
         typeName: target.typeName,
+        role: target.role,
         path: target.path,
         scrollablePath: target.scrollablePath,
         scrollableKeyValue: target.scrollableKeyValue,

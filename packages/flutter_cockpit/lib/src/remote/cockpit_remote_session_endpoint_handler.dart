@@ -1299,6 +1299,7 @@ final class CockpitRemoteSessionEndpointHandler {
             text: _boundedTransportText(target.text),
             tooltip: _boundedTransportText(target.tooltip),
             typeName: target.typeName,
+            role: target.role,
             routeName: target.routeName,
             supportedCommands: target.supportedCommands,
             control: target.control,

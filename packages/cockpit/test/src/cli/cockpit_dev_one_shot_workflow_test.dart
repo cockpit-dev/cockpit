@@ -1097,6 +1097,85 @@ void main() {
         );
       },
     );
+
+    test(
+      'dev assert matches explicit canonical and custom role targets from snapshot',
+      () async {
+        final snapshotWithRoles = <String, Object?>{
+          'routeName': '/custom',
+          'visibleTargets': <Object?>[
+            <String, Object?>{
+              'registrationId': 'reg-switch',
+              'text': 'Dark mode',
+              'typeName': 'GestureDetector',
+              'role': 'switch',
+              'routeName': '/custom',
+              'supportedCommands': <String>['tap'],
+            },
+            <String, Object?>{
+              'registrationId': 'reg-radio',
+              'text': 'Express',
+              'typeName': 'GestureDetector',
+              'role': 'radio',
+              'routeName': '/custom',
+              'supportedCommands': <String>['tap'],
+            },
+            <String, Object?>{
+              'registrationId': 'reg-slider',
+              'text': 'Volume',
+              'typeName': 'GestureDetector',
+              'role': 'slider',
+              'routeName': '/custom',
+              'supportedCommands': <String>['drag'],
+            },
+            <String, Object?>{
+              'registrationId': 'reg-bar',
+              'text': 'urgent priority bar',
+              'typeName': 'CustomPaint',
+              'role': 'chartBar',
+              'routeName': '/custom',
+              'supportedCommands': <String>['tap'],
+            },
+          ],
+          'diagnosticLevel': 'live',
+          'truncated': false,
+        };
+        final dev = CockpitDevRuntime(
+          runtime,
+          operationInvoker: (_, kind, input) async => switch (kind) {
+            'session.development.get' => readySession(),
+            'ui.inspect' => ok(
+              kind,
+              output: <String, Object?>{'snapshot': snapshotWithRoles},
+            ),
+            _ => throw StateError('Unexpected op: $kind'),
+          },
+        );
+        runtime.configureOutput(
+          command: 'dev.assert',
+          selection: const CockpitCliOutputSelection(),
+        );
+        final runner = devRunner(cockpitDevAssertCommand(runtime, dev));
+
+        final exitCode = await runner.run(const <String>[
+          'dev',
+          'assert',
+          '--visible',
+          'switch["Dark mode"]',
+          '--visible',
+          'radio["Express"]',
+          '--visible',
+          'slider["Volume"]',
+          '--visible',
+          '[role="chartBar"]["urgent priority bar"]',
+          '--session',
+          '1',
+        ]);
+
+        expect(exitCode, cockpitSuccessExitCode);
+        expect(decodeLon()['passed'], isTrue);
+      },
+    );
   });
 }
 

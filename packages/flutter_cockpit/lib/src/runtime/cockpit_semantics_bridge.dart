@@ -18,6 +18,9 @@ final class CockpitSemanticsTargetInfo {
     required this.identifier,
     required this.supportedActions,
     required this.control,
+    this.inferredRole,
+    this.globalBounds,
+    this.isRouteScope = false,
   });
 
   final int nodeId;
@@ -30,6 +33,24 @@ final class CockpitSemanticsTargetInfo {
   final String? identifier;
   final Set<SemanticsAction> supportedActions;
   final CockpitControlState? control;
+  final String? inferredRole;
+  final Rect? globalBounds;
+  final bool isRouteScope;
+
+  /// Returns whether this semantics node's bounds tightly match [element]
+  /// (area affinity >= 0.75) without acting as a route/dialog scope.
+  bool tightlyWraps(Element element, {Rect? elementBounds}) {
+    final nodeBounds = globalBounds;
+    if (isRouteScope || nodeBounds == null || nodeBounds.isEmpty) {
+      return false;
+    }
+    final targetBounds = elementBounds ?? _globalLogicalBoundsFor(element);
+    if (targetBounds == null || targetBounds.isEmpty) {
+      return false;
+    }
+    return _semanticsRectAffinity(nodeBounds, targetBounds) >=
+        _minimumTightSemanticsRectAffinity;
+  }
 
   bool supports(SemanticsAction action) => supportedActions.contains(action);
 
@@ -67,7 +88,8 @@ CockpitSemanticsTargetInfo? cockpitResolveSemanticsTargetInfo(Element element) {
 }
 
 CockpitSemanticsTargetInfo? _targetInfoFromResolvedNode(
-  ({SemanticsNode node, bool inheritedFromAncestor}) resolved,
+  ({SemanticsNode node, bool inheritedFromAncestor, Rect? globalBounds})
+  resolved,
 ) {
   final node = resolved.node;
   final owner = node.owner;
@@ -87,6 +109,9 @@ CockpitSemanticsTargetInfo? _targetInfoFromResolvedNode(
     identifier: _normalizeSemanticsValue(data.identifier),
     supportedActions: supportedActions,
     control: _controlStateFrom(data, supportedActions),
+    inferredRole: _inferredRoleFrom(data),
+    globalBounds: resolved.globalBounds,
+    isRouteScope: _isRouteScope(data),
   );
 }
 
@@ -106,9 +131,8 @@ SemanticsAction? cockpitResolveSemanticScrollAction({
   };
 }
 
-({SemanticsNode node, bool inheritedFromAncestor})? _resolveSemanticsNode(
-  Element element,
-) {
+({SemanticsNode node, bool inheritedFromAncestor, Rect? globalBounds})?
+_resolveSemanticsNode(Element element) {
   RenderObject? renderObject = element.findRenderObject();
   SemanticsNode? result = renderObject?.debugSemantics;
   var inheritedFromAncestor = false;
@@ -119,7 +143,17 @@ SemanticsAction? cockpitResolveSemanticScrollAction({
     result = renderObject?.debugSemantics;
   }
   if (result != null) {
-    return (node: result, inheritedFromAncestor: inheritedFromAncestor);
+    final bounds = renderObject is RenderBox && renderObject.hasSize
+        ? MatrixUtils.transformRect(
+            renderObject.getTransformTo(null),
+            Offset.zero & renderObject.size,
+          )
+        : null;
+    return (
+      node: result,
+      inheritedFromAncestor: inheritedFromAncestor,
+      globalBounds: bounds,
+    );
   }
   if (!kReleaseMode) {
     return null;
@@ -135,6 +169,7 @@ SemanticsAction? cockpitResolveSemanticScrollAction({
     node: ownerTreeResult.node,
     inheritedFromAncestor:
         ownerTreeResult.affinity < _minimumDirectSemanticsRectAffinity,
+    globalBounds: ownerTreeResult.globalLogicalBounds,
   );
 }
 
@@ -155,12 +190,12 @@ CockpitSemanticsTargetInfo? cockpitResolveSemanticsTargetInfoFromOwnerTree(
     node: resolved.node,
     inheritedFromAncestor:
         resolved.affinity < _minimumDirectSemanticsRectAffinity,
+    globalBounds: resolved.globalLogicalBounds,
   ));
 }
 
-({SemanticsNode node, double affinity})? _resolveSemanticsNodeFromOwnerTree(
-  Element element,
-) {
+({SemanticsNode node, double affinity, Rect? globalLogicalBounds})?
+_resolveSemanticsNodeFromOwnerTree(Element element) {
   final renderObject = element.findRenderObject();
   if (renderObject is! RenderBox ||
       !renderObject.attached ||
@@ -179,6 +214,7 @@ CockpitSemanticsTargetInfo? cockpitResolveSemanticsTargetInfoFromOwnerTree(
   final viewTransform = rootRenderObject is RenderView
       ? rootRenderObject.configuration.toMatrix()
       : Matrix4.identity();
+  final inverseViewTransform = Matrix4.tryInvert(viewTransform);
   final globalElementRect = MatrixUtils.transformRect(
     viewTransform.multiplied(renderObject.getTransformTo(null)),
     Offset.zero & renderObject.size,
@@ -190,6 +226,7 @@ CockpitSemanticsTargetInfo? cockpitResolveSemanticsTargetInfoFromOwnerTree(
   // to substantially coincide with the element bounds and prefer the best
   // geometric match.
   SemanticsNode? best;
+  Rect? bestGlobalRect;
   var bestScore = 0.0;
   var bestDepth = -1;
   void visit(SemanticsNode node, Matrix4 parentTransform, int depth) {
@@ -205,6 +242,7 @@ CockpitSemanticsTargetInfo? cockpitResolveSemanticsTargetInfoFromOwnerTree(
         if (score >= _minimumSemanticsRectAffinity &&
             (score > bestScore || (score == bestScore && depth >= bestDepth))) {
           best = node;
+          bestGlobalRect = globalRect;
           bestScore = score;
           bestDepth = depth;
         }
@@ -217,7 +255,31 @@ CockpitSemanticsTargetInfo? cockpitResolveSemanticsTargetInfoFromOwnerTree(
   }
 
   visit(rootNode, Matrix4.identity(), 0);
-  return best == null ? null : (node: best!, affinity: bestScore);
+  if (best == null) {
+    return null;
+  }
+  final globalLogicalBounds =
+      bestGlobalRect != null && inverseViewTransform != null
+      ? MatrixUtils.transformRect(inverseViewTransform, bestGlobalRect!)
+      : null;
+  return (
+    node: best!,
+    affinity: bestScore,
+    globalLogicalBounds: globalLogicalBounds,
+  );
+}
+
+Rect? _globalLogicalBoundsFor(Element element) {
+  final renderObject = element.findRenderObject();
+  if (renderObject is! RenderBox ||
+      !renderObject.attached ||
+      !renderObject.hasSize) {
+    return null;
+  }
+  return MatrixUtils.transformRect(
+    renderObject.getTransformTo(null),
+    Offset.zero & renderObject.size,
+  );
 }
 
 bool _semanticsDataIsHidden(SemanticsData data) {
@@ -228,6 +290,7 @@ bool _semanticsDataIsHidden(SemanticsData data) {
 }
 
 const double _minimumSemanticsRectAffinity = 0.25;
+const double _minimumTightSemanticsRectAffinity = 0.75;
 const double _minimumDirectSemanticsRectAffinity = 0.8;
 
 double _semanticsRectAffinity(Rect nodeRect, Rect elementRect) {
@@ -259,24 +322,35 @@ CockpitControlState? _controlStateFrom(
   // ignore: deprecated_member_use
   final hasEnabled = data.hasFlag(SemanticsFlag.hasEnabledState);
   // ignore: deprecated_member_use
+  final hasToggled = data.hasFlag(SemanticsFlag.hasToggledState);
+  // ignore: deprecated_member_use
   final hasChecked = data.hasFlag(SemanticsFlag.hasCheckedState);
   // ignore: deprecated_member_use
   final hasSelected = data.hasFlag(SemanticsFlag.hasSelectedState);
   // ignore: deprecated_member_use
   final isTextField = data.hasFlag(SemanticsFlag.isTextField);
   // ignore: deprecated_member_use
+  final isSlider = data.hasFlag(SemanticsFlag.isSlider);
+  // ignore: deprecated_member_use
   final enabled = !hasEnabled || data.hasFlag(SemanticsFlag.isEnabled);
   final identifiesControl =
       (hasEnabled && !enabled) ||
+      hasToggled ||
       hasChecked ||
       hasSelected ||
       isTextField ||
+      isSlider ||
       actions.any(_isControlAction);
   if (!identifiesControl) {
     return null;
   }
 
-  final checked = !hasChecked
+  final checked = hasToggled
+      // ignore: deprecated_member_use
+      ? (data.hasFlag(SemanticsFlag.isToggled)
+            ? CockpitCheckState.on
+            : CockpitCheckState.off)
+      : !hasChecked
       ? null
       // ignore: deprecated_member_use
       : data.hasFlag(SemanticsFlag.isCheckStateMixed)
@@ -300,6 +374,44 @@ CockpitControlState? _controlStateFrom(
     obscured: data.hasFlag(SemanticsFlag.isObscured),
     value: _normalizeSemanticsValue(data.value),
   );
+}
+
+String? _inferredRoleFrom(SemanticsData data) {
+  // Flutter 3.32 is the supported SDK floor and does not expose the typed
+  // SemanticsFlagsCollection API used by newer SDKs.
+  // ignore: deprecated_member_use
+  if (data.hasFlag(SemanticsFlag.hasToggledState)) {
+    return 'switch';
+  }
+  // ignore: deprecated_member_use
+  if (data.hasFlag(SemanticsFlag.hasCheckedState)) {
+    // ignore: deprecated_member_use
+    return data.hasFlag(SemanticsFlag.isInMutuallyExclusiveGroup)
+        ? 'radio'
+        : 'checkbox';
+  }
+  // ignore: deprecated_member_use
+  if (data.hasFlag(SemanticsFlag.isTextField)) {
+    return 'input';
+  }
+  // ignore: deprecated_member_use
+  if (data.hasFlag(SemanticsFlag.isSlider)) {
+    return 'slider';
+  }
+  // ignore: deprecated_member_use
+  if (data.hasFlag(SemanticsFlag.isButton) ||
+      // ignore: deprecated_member_use
+      data.hasFlag(SemanticsFlag.isLink)) {
+    return 'button';
+  }
+  return null;
+}
+
+bool _isRouteScope(SemanticsData data) {
+  // ignore: deprecated_member_use
+  return data.hasFlag(SemanticsFlag.scopesRoute) ||
+      // ignore: deprecated_member_use
+      data.hasFlag(SemanticsFlag.namesRoute);
 }
 
 bool _isControlAction(SemanticsAction action) => const <SemanticsAction>{

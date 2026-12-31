@@ -217,3 +217,23 @@ cockpit report merge \
 - 可直接复制执行的 `reproduceCommand`
 
 AI Agent 只需读取 `handoff.lon`，执行 `reproduceCommand` 或进入开发态 `dev start --world ...` -> `dev goto ...` -> `dev assert`，即可零盲猜定位并闭环修复。
+
+---
+
+## 四、完全自定义组件匹配指南（四层递进决策树）
+
+面对真实生产 App 中大量脱离 Material/Cupertino 的完全自定义设计系统组件（自定义开关/单选/滑杆、`onTapUp`/`Listener` 按钮、Figma 外置标签输入框、无文字 SVG 图标按钮、自定义 `Overlay` 弹窗、纯 `CustomPaint` 图表/画布），Cockpit v5 按**成本由低到高**提供四层递进机制：
+
+| 层级 | 适用场景 | App 改码量 | 典型写法 / 选择器 |
+| --- | --- | --- | --- |
+| **L1 零改码自动发现** | 标准 `Semantics(toggled/checked/inMutuallyExclusiveGroup/slider/button)` 包裹自定义绘制；`GestureDetector(onTapUp/onTapDown/onDrag)`、`RawGestureDetector`、非框架 `Listener(onPointerUp)`；类名含语义后缀（`BrandSwitch`/`AppTextField`/`TradeConfirmModal`/`AssetPickerSheet`）；Figma 外置兄弟标签输入框（`Column([Text('Phone'), Container(child: TextField())])`） | **0 行** | `switch["Auto hedge"]`、`radio["Limit order"]`、`slider["Volume"]`、`btn["Fast execute"]`、`input["Order tag"]`、`@lab-brand-switch` |
+| **L2 `CockpitTargetMeta` 声明式标注** | 无文字 SVG/Canvas 图标按钮、自定义步进器/仪表盘、非标准命名的 `Overlay` 弹窗/底部抽屉（`TradeOverlay` 等） | **3 行**（生产零渲染开销，`build => child`） | `CockpitTargetMeta(id: 'close', role: 'button', label: 'Close', child: ...)` -> `btn["Close"]`；容器标注 `CockpitTargetMeta(role: 'dialog', ...)` -> `dialog >> btn["Confirm"]` |
+| **L3 `CockpitWidgetAdapter` + 虚拟子节点** | 纯 `CustomPaint` 画布（K 线图、柱状图、选座图、自定义富文本/虚拟表格），内部可点区域不是独立 Widget | 在 `cockpit/` 壳工程注册 Adapter（**主 App 仍 0 侵入**） | `TodoProgressChartWidgetAdapter` 暴露 `virtualTargets` -> 支持 `#todo-progress-chart-bar-urgent`、`[role="chartbar"]["urgent priority bar"]`、`*"urgent priority bar"` 及 `:ref` 直接精准触发 `adapter.perform` |
+| **L4 坐标/视觉兜底** | 第三方黑盒 PlatformView / WebView / 无任何语义信息的外部画布 | **0 行** | `dev inspect` / `dev inspect-style` 获取精确 `at:"x,y"` -> `dev tap --at x,y` 或 `dev drag --from ... --to ...` |
+
+### 实操建议
+
+1. **优先什么都别改**：先用 `cockpit dev inspect` 验证 L1 自动发现是否已直接给出 `btn[...]` / `switch[...]` / `radio[...]` / `input[...]`。
+2. **自定义组件推荐自带 Flutter `Semantics`**：不仅让无障碍完整，Cockpit 会自动将紧包外层的 `Semantics(toggled / inMutuallyExclusiveGroup / slider / label)` 合并到内层 `GestureDetector`/`Listener` 上。
+3. **无文字图标或自定义 `Overlay` 弹窗**：直接包一层 `CockpitTargetMeta(role: ..., label: ...)`，既不改变布局也不污染无障碍树。
+4. **纯 Canvas 子区域交互**：在 `cockpit/` 开发壳中实现 `CockpitWidgetAdapter`，返回 `virtualTargets`（含 `id`/`bounds`/`role`/`label`/`value`），即可像普通控件一样被 Selector 2.0 定位、断言和点击。

@@ -369,10 +369,23 @@ cockpit dev assert --visible 'Saved' --no-errors
 Use the shortest unambiguous selector that fits: `#id` or `@key` for keyed
 widgets, `:` live refs from `dev inspect` for immediate visible controls,
 lowercase role prefixes (`btn["Save"]`, `input["Search"]`, `tab["Inbox"]`,
-`check["High"]`, `switch["Compact"]`, `dialog >> btn["OK"]`) so you never
-guess between Material/Cupertino widget classes, `*"substring"` / `~"fuzzy"`
-short matchers, `"Card title" >> btn["Open"]` for text-scoped ancestors, and
-`"Open":nth(2)` only for ordered peers.
+`check["High"]`, `switch["Compact"]`, `radio["Limit"]`, `slider["Volume"]`,
+`dialog >> btn["OK"]`) so you never guess between Material/Cupertino/custom
+widget classes, `*"substring"` / `~"fuzzy"` short matchers,
+`"Card title" >> btn["Open"]` for text-scoped ancestors, and `"Open":nth(2)`
+only for ordered peers.
+
+Completely custom Flutter widgets are matched in four layers: (1) zero-code
+automatic discovery reads Flutter `Semantics` flags (`toggled` -> `switch`,
+`inMutuallyExclusiveGroup` -> `radio`, `slider`, `textField`, `button`),
+custom `GestureDetector(onTapUp/onDrag)` / `RawGestureDetector` / non-plumbing
+`Listener(onPointerUp)`, tight custom widget owner keys/roles (`BrandSwitch`,
+`AppTextField`, `TradeConfirmModal`), and Figma-style external sibling labels
+above/beside inputs; (2) wrap icon-only controls or custom `Overlay`
+dialogs/sheets in zero-overhead `CockpitTargetMeta(role: ..., label: ...)`;
+(3) expose pure `CustomPaint`/canvas sub-regions via `CockpitWidgetAdapter`
+`virtualTargets` (clickable via `#id`, `[role="..."]["..."]`, `*"..."`, or
+`:ref`); (4) fall back to `--at x,y` only for opaque PlatformViews/WebViews.
 
 Interactive `dev` commands (`tap`, `type`, `hold`, `double`, `hover`, `focus`,
 `clear`, `copy`, `paste`, `select`, `inc`, `dec`) automatically scroll mounted

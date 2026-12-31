@@ -341,4 +341,103 @@ void main() {
       expect(title['sel'], 'text["Inbox"]');
     },
   );
+
+  test(
+    'dev inspect recommends explicit canonical and custom role selectors',
+    () {
+      final result = cockpitBuildUiTargetIndex(
+        CockpitSnapshot(
+          routeName: '/custom',
+          visibleTargets: <CockpitSnapshotTarget>[
+            CockpitSnapshotTarget(
+              registrationId: 'custom-switch',
+              text: 'Dark mode',
+              typeName: 'GestureDetector',
+              role: 'switch',
+              routeName: '/custom',
+              supportedCommands: const <CockpitCommandType>[
+                CockpitCommandType.tap,
+              ],
+            ),
+            CockpitSnapshotTarget(
+              registrationId: 'custom-radio',
+              text: 'Express',
+              typeName: 'GestureDetector',
+              role: 'radio',
+              routeName: '/custom',
+              supportedCommands: const <CockpitCommandType>[
+                CockpitCommandType.tap,
+              ],
+            ),
+            CockpitSnapshotTarget(
+              registrationId: 'custom-slider',
+              text: 'Volume',
+              typeName: 'GestureDetector',
+              role: 'slider',
+              routeName: '/custom',
+              supportedCommands: const <CockpitCommandType>[
+                CockpitCommandType.drag,
+              ],
+            ),
+            CockpitSnapshotTarget(
+              registrationId: 'chart-bar',
+              text: 'urgent priority bar',
+              typeName: 'CustomPaint',
+              role: 'chartBar',
+              routeName: '/custom',
+              supportedCommands: const <CockpitCommandType>[
+                CockpitCommandType.tap,
+              ],
+            ),
+          ],
+        ),
+      );
+      expect(result['count'], 4);
+
+      for (final expected in <(String, String)>[
+        ('Dark mode', 'switch["Dark mode"]'),
+        ('Express', 'radio["Express"]'),
+        ('Volume', 'slider["Volume"]'),
+        ('urgent priority bar', '["urgent priority bar"][role="chartbar"]'),
+      ]) {
+        final inspected = cockpitBuildUiLocatorMatches(
+          CockpitSnapshot(
+            routeName: '/custom',
+            visibleTargets: <CockpitSnapshotTarget>[
+              CockpitSnapshotTarget(
+                registrationId: 'target-${expected.$1}',
+                text: expected.$1,
+                typeName: expected.$1 == 'urgent priority bar'
+                    ? 'CustomPaint'
+                    : 'GestureDetector',
+                role: switch (expected.$1) {
+                  'Dark mode' => 'switch',
+                  'Express' => 'radio',
+                  'Volume' => 'slider',
+                  _ => 'chartBar',
+                },
+                routeName: '/custom',
+                supportedCommands: const <CockpitCommandType>[
+                  CockpitCommandType.tap,
+                ],
+              ),
+              CockpitSnapshotTarget(
+                registrationId: 'label-${expected.$1}',
+                text: expected.$1,
+                typeName: 'Text',
+                routeName: '/custom',
+              ),
+            ],
+          ),
+          expected.$1,
+        );
+        final matches = (inspected['matches']! as List<Object?>)
+            .cast<Map<String, Object?>>();
+        final control = matches.firstWhere(
+          (match) => match['tap'] == 'control',
+        );
+        expect(control['sel'], expected.$2);
+      }
+    },
+  );
 }

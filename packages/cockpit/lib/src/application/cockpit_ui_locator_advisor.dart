@@ -230,6 +230,7 @@ final class _DevTarget {
       textParts = value.textParts,
       tip = value.tooltip,
       type = value.typeName,
+      explicitRole = value.role,
       route = value.routeName,
       visible = value.visible,
       covered = value.coveredByOverlay,
@@ -255,6 +256,7 @@ final class _DevTarget {
   final List<String> textParts;
   final String? tip;
   final String? type;
+  final String? explicitRole;
   final String? route;
   final bool visible;
   final bool covered;
@@ -276,6 +278,7 @@ final class _DevTarget {
     textParts: textParts.toSet(),
     tooltip: tip,
     typeName: type,
+    role: explicitRole,
     path: path,
     scrollablePath: scrollablePath,
     routeName: route ?? '',
@@ -398,6 +401,7 @@ final class _DevTarget {
 
   String? get role => cockpitInferTargetRole(
     typeName: type,
+    explicitRole: explicitRole,
     supportedCommands: commands.toSet(),
     control: control,
   );
@@ -653,6 +657,7 @@ final class _DevAncestor {
       text = value.textPreview,
       tip = value.tooltip,
       type = value.typeName,
+      role = value.role,
       route = value.routeName,
       path = value.path;
 
@@ -662,6 +667,7 @@ final class _DevAncestor {
   final String? text;
   final String? tip;
   final String? type;
+  final String? role;
   final String? route;
   final String? path;
 
@@ -676,6 +682,7 @@ final class _DevAncestor {
     if (_value(tip) case final value?)
       if (_exactText(value) != _exactText(text)) _Signal('tip', value),
     if (_value(semanticId) case final value?) _Signal('sem', value),
+    if (_value(role) case final value?) _Signal('role', value),
     if (_value(type) case final value?) _Signal('type', value),
     if (includePath)
       if (_value(path) case final value?) _Signal('path', value),
@@ -911,6 +918,7 @@ bool _matches(_DevTarget target, Map<String, Object?> loc) {
       'tip' => _exactText(target.tip) == _exactText(expected),
       'role' => cockpitTargetMatchesRole(
         target.type,
+        explicitRole: target.explicitRole,
         supportedCommands: target.commands.toSet(),
         control: target.control,
         expectedRole: expected,
@@ -958,6 +966,7 @@ bool _matchesAncestor(_DevAncestor ancestor, Map<String, Object?> loc) {
       'tip' => _exactText(ancestor.tip) == _exactText(expected),
       'role' => cockpitAncestorMatchesRole(
         ancestor.type,
+        explicitRole: ancestor.role,
         expectedRole: expected,
       ),
       'type' => _type(ancestor.type) == _type(expected),

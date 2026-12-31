@@ -225,8 +225,23 @@ Map<String, Object?>? _compactLocatorCandidate(
             .toSet()
       : const <CockpitCommandType>{};
   final rawRole = _nonEmptyHintString(hint['role']);
+  // `_nearestCandidatesFor` falls back to `typeName` in `hint['role']` when a
+  // target has no explicit semantic role; ignore that echo so inference still
+  // maps e.g. FilledButton -> button.
+  final explicitRole =
+      rawRole != null &&
+          rawRole != type &&
+          !_noiseWrapperCandidateTypes.contains(
+            rawRole.split('<').first.trim().toLowerCase(),
+          )
+      ? rawRole
+      : null;
   final role =
-      cockpitInferTargetRole(typeName: type, supportedCommands: commands) ??
+      cockpitInferTargetRole(
+        typeName: type,
+        explicitRole: explicitRole,
+        supportedCommands: commands,
+      ) ??
       (rawRole != null &&
               cockpitRoleForSelectorPrefix(rawRole.toLowerCase()) != null
           ? cockpitCanonicalRole(rawRole)

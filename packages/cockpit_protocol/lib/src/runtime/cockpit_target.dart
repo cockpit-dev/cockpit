@@ -29,6 +29,7 @@ final class CockpitTarget {
     this.textParts = const <String>{},
     this.tooltip,
     this.typeName,
+    this.role,
     this.path,
     this.scrollablePath,
     this.scrollableKeyValue,
@@ -64,6 +65,7 @@ final class CockpitTarget {
   final Set<String> textParts;
   final String? tooltip;
   final String? typeName;
+  final String? role;
   final String? path;
   final String? scrollablePath;
   final String? scrollableKeyValue;
@@ -113,6 +115,7 @@ final class CockpitTarget {
       textParts: textParts.toList(growable: false),
       tooltip: tooltip,
       typeName: typeName,
+      role: role,
       path: path,
       scrollablePath: scrollablePath,
       scrollableKeyValue: scrollableKeyValue,
@@ -138,6 +141,7 @@ final class CockpitTarget {
             _textPartSetEquality.equals(other.textParts, textParts) &&
             other.tooltip == tooltip &&
             other.typeName == typeName &&
+            other.role == role &&
             other.path == path &&
             other.scrollablePath == scrollablePath &&
             other.scrollableKeyValue == scrollableKeyValue &&
@@ -163,6 +167,7 @@ final class CockpitTarget {
     _textPartSetEquality.hash(textParts),
     tooltip,
     typeName,
+    role,
     path,
     scrollablePath,
     scrollableKeyValue,

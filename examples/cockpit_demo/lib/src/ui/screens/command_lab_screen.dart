@@ -29,6 +29,10 @@ final class _CommandLabScreenState extends State<CommandLabScreen> {
   double _sliderValue = 0.5;
   bool _cupertinoEnabled = false;
   int _cupertinoLayout = 0;
+  bool _autoHedge = false;
+  String _orderMode = 'limit';
+  int _fastExecuteCount = 0;
+  bool _compactTape = false;
 
   Offset _panTotal = Offset.zero;
   double _lastScale = 1;
@@ -39,6 +43,7 @@ final class _CommandLabScreenState extends State<CommandLabScreen> {
   final TextEditingController _textController = TextEditingController();
   final TextEditingController _cupertinoTextController =
       TextEditingController();
+  final TextEditingController _orderTagController = TextEditingController();
   final FocusNode _textFocusNode = FocusNode(debugLabel: 'lab-text-field');
   final FocusNode _keyPadFocusNode = FocusNode(debugLabel: 'lab-key-pad');
 
@@ -47,6 +52,7 @@ final class _CommandLabScreenState extends State<CommandLabScreen> {
     super.initState();
     _textController.addListener(_onTextChanged);
     _cupertinoTextController.addListener(_onTextChanged);
+    _orderTagController.addListener(_onTextChanged);
     _textFocusNode.addListener(_onFocusChanged);
     _keyPadFocusNode.addListener(_onFocusChanged);
   }
@@ -55,10 +61,12 @@ final class _CommandLabScreenState extends State<CommandLabScreen> {
   void dispose() {
     _textController.removeListener(_onTextChanged);
     _cupertinoTextController.removeListener(_onTextChanged);
+    _orderTagController.removeListener(_onTextChanged);
     _textFocusNode.removeListener(_onFocusChanged);
     _keyPadFocusNode.removeListener(_onFocusChanged);
     _textController.dispose();
     _cupertinoTextController.dispose();
+    _orderTagController.dispose();
     _textFocusNode.dispose();
     _keyPadFocusNode.dispose();
     super.dispose();
@@ -435,6 +443,95 @@ final class _CommandLabScreenState extends State<CommandLabScreen> {
                 child: Text('Deep lab target reached'),
               ),
             ),
+            const SizedBox(height: 32),
+            Text(
+              'Custom Controls Showcase',
+              style: theme.textTheme.titleMedium,
+            ),
+            _statusText(
+              'lab-custom-switch-status',
+              'custom-switch:${_autoHedge ? 'on' : 'off'}',
+              theme,
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: BrandToggleSwitch(
+                value: _autoHedge,
+                label: 'Auto hedge',
+                onToggle: () => setState(() => _autoHedge = !_autoHedge),
+              ),
+            ),
+            _statusText(
+              'lab-custom-radio-status',
+              'custom-radio:$_orderMode',
+              theme,
+            ),
+            Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              children: <Widget>[
+                BrandRadioOption(
+                  label: 'Limit order',
+                  selected: _orderMode == 'limit',
+                  onSelect: () => setState(() => _orderMode = 'limit'),
+                ),
+                BrandRadioOption(
+                  label: 'Market order',
+                  selected: _orderMode == 'market',
+                  onSelect: () => setState(() => _orderMode = 'market'),
+                ),
+              ],
+            ),
+            _statusText(
+              'lab-custom-listener-status',
+              'custom-listener:$_fastExecuteCount',
+              theme,
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FastActionPill(
+                label: 'Fast execute',
+                onPressed: () => setState(() => _fastExecuteCount += 1),
+              ),
+            ),
+            _statusText(
+              'lab-custom-input-status',
+              'custom-input:${_orderTagController.text}',
+              theme,
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text('Order tag', style: theme.textTheme.labelMedium),
+                Container(
+                  margin: const EdgeInsets.only(top: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: theme.colorScheme.outlineVariant),
+                  ),
+                  child: TextField(
+                    controller: _orderTagController,
+                    decoration: const InputDecoration(border: InputBorder.none),
+                  ),
+                ),
+              ],
+            ),
+            _statusText(
+              'lab-custom-owner-status',
+              'custom-owner:${_compactTape ? 'on' : 'off'}',
+              theme,
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: BrandSwitch(
+                key: const Key('lab-brand-switch'),
+                value: _compactTape,
+                label: 'Compact tape',
+                onToggle: () => setState(() => _compactTape = !_compactTape),
+              ),
+            ),
           ],
         ),
       ),
@@ -469,6 +566,219 @@ final class _CommandLabScreenState extends State<CommandLabScreen> {
       color: color,
       clipBehavior: Clip.antiAlias,
       child: Semantics(label: label, container: true, child: child),
+    );
+  }
+}
+
+/// Custom toggle switch exposing semantics without using Material `Switch`
+/// or `GestureDetector.onTap`.
+final class BrandToggleSwitch extends StatelessWidget {
+  const BrandToggleSwitch({
+    super.key,
+    required this.value,
+    required this.label,
+    required this.onToggle,
+  });
+
+  final bool value;
+  final String label;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Semantics(
+      toggled: value,
+      label: label,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapUp: (_) => onToggle(),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(label),
+              const SizedBox(width: 12),
+              _SwitchTrack(active: value, scheme: scheme),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Custom radio option exposing mutually exclusive semantics.
+final class BrandRadioOption extends StatelessWidget {
+  const BrandRadioOption({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onSelect,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Semantics(
+      inMutuallyExclusiveGroup: true,
+      checked: selected,
+      label: label,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onSelect,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: selected
+                ? scheme.primaryContainer
+                : scheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: selected ? scheme.primary : scheme.outlineVariant,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Container(
+                width: 14,
+                height: 14,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: selected ? scheme.primary : scheme.outline,
+                    width: selected ? 4 : 1.5,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(label),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Raw pointer-driven pill button built solely on [Listener].
+final class FastActionPill extends StatefulWidget {
+  const FastActionPill({
+    super.key,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  State<FastActionPill> createState() => _FastActionPillState();
+}
+
+final class _FastActionPillState extends State<FastActionPill> {
+  bool _pointerDown = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: (_) => setState(() => _pointerDown = true),
+      onPointerUp: (_) {
+        if (!_pointerDown) {
+          return;
+        }
+        setState(() => _pointerDown = false);
+        widget.onPressed();
+      },
+      onPointerCancel: (_) => setState(() => _pointerDown = false),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        decoration: BoxDecoration(
+          color: _pointerDown ? scheme.primary : scheme.primaryContainer,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          widget.label,
+          style: TextStyle(
+            color: _pointerDown ? scheme.onPrimary : scheme.onPrimaryContainer,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Custom switch relying solely on owner key and class-name suffix promotion
+/// without a `Semantics` wrapper.
+final class BrandSwitch extends StatelessWidget {
+  const BrandSwitch({
+    super.key,
+    required this.value,
+    required this.label,
+    required this.onToggle,
+  });
+
+  final bool value;
+  final String label;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onToggle,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(label),
+            const SizedBox(width: 12),
+            _SwitchTrack(active: value, scheme: scheme),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _SwitchTrack extends StatelessWidget {
+  const _SwitchTrack({required this.active, required this.scheme});
+
+  final bool active;
+  final ColorScheme scheme;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 44,
+      height: 24,
+      padding: const EdgeInsets.all(3),
+      alignment: active ? Alignment.centerRight : Alignment.centerLeft,
+      decoration: BoxDecoration(
+        color: active ? scheme.primary : scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: active ? scheme.primary : scheme.outlineVariant,
+        ),
+      ),
+      child: Container(
+        width: 18,
+        height: 18,
+        decoration: BoxDecoration(
+          color: active ? scheme.onPrimary : scheme.outline,
+          shape: BoxShape.circle,
+        ),
+      ),
     );
   }
 }

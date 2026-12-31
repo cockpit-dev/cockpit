@@ -33,6 +33,7 @@ import 'cockpit_scroll_step_result.dart';
 import 'cockpit_semantics_bridge.dart';
 import 'cockpit_snapshot.dart';
 import 'cockpit_snapshot_options.dart';
+import 'cockpit_target_meta.dart';
 import 'cockpit_target.dart';
 import 'cockpit_target_geometry.dart';
 import 'cockpit_target_geometry_resolver.dart';
@@ -2238,8 +2239,8 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
           adapterInspection?.label ??
           _elementTextSignal(element),
       tooltip: adapterInspection?.hint ?? _elementTooltipSignal(element),
-      typeName:
-          adapterInspection?.role ?? element.widget.runtimeType.toString(),
+      typeName: element.widget.runtimeType.toString(),
+      role: adapterInspection?.role,
       path: _locatorPathForElement(element),
       routeName: widget.routeName,
       supportedCommands: probeCommands,
@@ -2443,6 +2444,7 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
       textParts: <String>{...probe.textParts, ...action.textParts},
       tooltip: probe.tooltip ?? action.tooltip,
       typeName: probe.typeName ?? action.typeName,
+      role: probe.role ?? action.role,
       path: probe.path ?? action.path,
       scrollablePath: action.scrollablePath,
       scrollableKeyValue: action.scrollableKeyValue,
@@ -2639,6 +2641,10 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
       ),
       CockpitLocatorKind.role => cockpitTargetMatchesRole(
         element.widget.runtimeType.toString(),
+        explicitRole: switch (element.widget) {
+          CockpitTargetMeta meta => meta.role,
+          _ => null,
+        },
         expectedRole: value,
       ),
       CockpitLocatorKind.route => widget.routeName == value,
@@ -3239,16 +3245,28 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
       if (_shouldSkipAncestorElement(ancestor)) {
         continue;
       }
+      final meta = ancestor.widget is CockpitTargetMeta
+          ? ancestor.widget as CockpitTargetMeta
+          : null;
       final keyValue = _stableKeyValue(ancestor.widget.key);
-      final semanticId = _semanticIdForAncestor(ancestor);
+      final semanticId = meta?.id?.trim().isNotEmpty == true
+          ? meta!.id!.trim()
+          : _semanticIdForAncestor(ancestor);
       ancestors.add(
         CockpitSnapshotAncestor(
           typeName: ancestor.widget.runtimeType.toString(),
+          role: meta?.role?.trim().isNotEmpty == true
+              ? meta!.role!.trim()
+              : null,
           cockpitId: semanticId ?? keyValue,
           semanticId: semanticId,
           keyValue: keyValue,
-          textPreview: _textPreviewForAncestor(ancestor),
-          tooltip: _tooltipForAncestor(ancestor),
+          textPreview: meta?.label?.trim().isNotEmpty == true
+              ? meta!.label!.trim()
+              : _textPreviewForAncestor(ancestor),
+          tooltip: meta?.hint?.trim().isNotEmpty == true
+              ? meta!.hint!.trim()
+              : _tooltipForAncestor(ancestor),
           routeName: widget.routeName,
           path: paths[index],
         ),
@@ -3263,16 +3281,28 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
       if (_shouldSkipAncestorElement(ancestor)) {
         return true;
       }
+      final meta = ancestor.widget is CockpitTargetMeta
+          ? ancestor.widget as CockpitTargetMeta
+          : null;
       final keyValue = _stableKeyValue(ancestor.widget.key);
-      final semanticId = _semanticIdForAncestor(ancestor);
+      final semanticId = meta?.id?.trim().isNotEmpty == true
+          ? meta!.id!.trim()
+          : _semanticIdForAncestor(ancestor);
       ancestors.add(
         CockpitSnapshotAncestor(
           typeName: ancestor.widget.runtimeType.toString(),
+          role: meta?.role?.trim().isNotEmpty == true
+              ? meta!.role!.trim()
+              : null,
           cockpitId: semanticId ?? keyValue,
           semanticId: semanticId,
           keyValue: keyValue,
-          textPreview: _textPreviewForAncestor(ancestor),
-          tooltip: _tooltipForAncestor(ancestor),
+          textPreview: meta?.label?.trim().isNotEmpty == true
+              ? meta!.label!.trim()
+              : _textPreviewForAncestor(ancestor),
+          tooltip: meta?.hint?.trim().isNotEmpty == true
+              ? meta!.hint!.trim()
+              : _tooltipForAncestor(ancestor),
           routeName: widget.routeName,
           path: _locatorPathForElement(ancestor),
         ),
@@ -3877,6 +3907,7 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
         ),
         CockpitLocatorKind.role => cockpitAncestorMatchesRole(
           ancestor.typeName,
+          explicitRole: ancestor.role,
           expectedRole: signal.value,
         ),
         CockpitLocatorKind.route => ancestor.routeName == signal.value,

@@ -5685,8 +5685,28 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       cancellationToken: _context.cancellationToken,
       routeName: _currentRouteName(),
     );
-    final effectiveCommand = command.locator == null && target.cockpitId != null
-        ? command.copyWith(locator: CockpitLocator(cockpitId: target.cockpitId))
+    final effectiveCommand =
+        target.cockpitId != null && command.locator?.cockpitId == null
+        ? command.copyWith(
+            locator: CockpitLocator(
+              ref: command.locator?.ref,
+              cockpitId: target.cockpitId,
+              semanticId: command.locator?.semanticId,
+              key: command.locator?.key,
+              text: command.locator?.text,
+              tooltip: command.locator?.tooltip,
+              type: command.locator?.type,
+              role: command.locator?.role,
+              route: command.locator?.route,
+              registrationId: command.locator?.registrationId,
+              path: command.locator?.path,
+              matchMode:
+                  command.locator?.matchMode ?? CockpitTextMatchMode.exact,
+              index: command.locator?.index,
+              ancestor: command.locator?.ancestor,
+              fallbacks: command.locator?.fallbacks ?? const <CockpitLocator>[],
+            ),
+          )
         : command;
     for (final adapter in adapters) {
       try {

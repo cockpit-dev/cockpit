@@ -243,6 +243,7 @@ final class CockpitSnapshotAncestor {
   /// Creates a CockpitSnapshotAncestor.
   const CockpitSnapshotAncestor({
     required this.typeName,
+    this.role,
     this.cockpitId,
     this.semanticId,
     this.keyValue,
@@ -253,6 +254,7 @@ final class CockpitSnapshotAncestor {
   });
 
   final String typeName;
+  final String? role;
   final String? cockpitId;
   final String? semanticId;
   final String? keyValue;
@@ -264,6 +266,7 @@ final class CockpitSnapshotAncestor {
   /// Encodes this CockpitSnapshotAncestor as a JSON object.
   Map<String, Object?> toJson() => <String, Object?>{
     'typeName': typeName,
+    if (role != null) 'role': role,
     if (cockpitId != null) 'cockpitId': cockpitId,
     if (semanticId != null) 'semanticId': semanticId,
     if (keyValue != null) 'keyValue': keyValue,
@@ -280,6 +283,7 @@ final class CockpitSnapshotAncestor {
   }) {
     return CockpitSnapshotAncestor(
       typeName: cockpitReadString(json['typeName'], '$path.typeName'),
+      role: cockpitReadOptionalString(json['role'], '$path.role'),
       cockpitId: cockpitReadOptionalString(
         json['cockpitId'],
         '$path.cockpitId',
@@ -307,6 +311,7 @@ final class CockpitSnapshotAncestor {
     return identical(this, other) ||
         other is CockpitSnapshotAncestor &&
             other.typeName == typeName &&
+            other.role == role &&
             other.cockpitId == cockpitId &&
             other.semanticId == semanticId &&
             other.keyValue == keyValue &&
@@ -319,6 +324,7 @@ final class CockpitSnapshotAncestor {
   @override
   int get hashCode => Object.hash(
     typeName,
+    role,
     cockpitId,
     semanticId,
     keyValue,
@@ -485,6 +491,7 @@ final class CockpitSnapshotTarget {
     List<String> textParts = const <String>[],
     this.tooltip,
     this.typeName,
+    this.role,
     this.path,
     this.scrollablePath,
     this.scrollableKeyValue,
@@ -513,6 +520,7 @@ final class CockpitSnapshotTarget {
   final List<String> textParts;
   final String? tooltip;
   final String? typeName;
+  final String? role;
   final String? path;
   final String? scrollablePath;
   final String? scrollableKeyValue;
@@ -552,6 +560,7 @@ final class CockpitSnapshotTarget {
     if (textParts.isNotEmpty) 'textParts': textParts,
     if (tooltip != null) 'tooltip': tooltip,
     if (typeName != null) 'typeName': typeName,
+    if (role != null) 'role': role,
     if (path != null) 'path': path,
     if (scrollablePath != null) 'scrollablePath': scrollablePath,
     if (scrollableKeyValue != null) 'scrollableKeyValue': scrollableKeyValue,
@@ -625,6 +634,7 @@ final class CockpitSnapshotTarget {
             ).whereType<String>().toList(growable: false),
       tooltip: cockpitReadOptionalString(json['tooltip'], '$path.tooltip'),
       typeName: cockpitReadOptionalString(json['typeName'], '$path.typeName'),
+      role: cockpitReadOptionalString(json['role'], '$path.role'),
       path: cockpitReadOptionalString(json['path'], '$path.path'),
       scrollablePath: cockpitReadOptionalString(
         json['scrollablePath'],
@@ -698,6 +708,7 @@ final class CockpitSnapshotTarget {
             _textPartListEquality.equals(other.textParts, textParts) &&
             other.tooltip == tooltip &&
             other.typeName == typeName &&
+            other.role == role &&
             other.path == path &&
             other.scrollablePath == scrollablePath &&
             other.scrollableKeyValue == scrollableKeyValue &&
@@ -730,6 +741,7 @@ final class CockpitSnapshotTarget {
     _textPartListEquality.hash(textParts),
     tooltip,
     typeName,
+    role,
     path,
     scrollablePath,
     scrollableKeyValue,

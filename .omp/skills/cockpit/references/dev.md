@@ -221,9 +221,12 @@ Prefer, in order:
 
 1. a stable Cockpit ID (`#id`) or Flutter Key (`@key`);
 2. semantic role plus exact text (`btn["Save"]`, `input["Search"]`, `tab["Inbox"]`,
-   `check["High"]`, `switch["Compact"]`, `dialog >> btn["OK"]`) — works across
-   Material/Cupertino/custom widgets without guessing Flutter class names, and
-   matches `role:` in `.case.yaml`;
+   `check["High"]`, `switch["Compact"]`, `radio["Limit"]`, `slider["Volume"]`,
+   `dialog >> btn["OK"]`) — works across Material/Cupertino/custom widgets
+   (including `Semantics`-wrapped controls, `GestureDetector(onTapUp)` /
+   `Listener(onPointerUp)`, external-label inputs, `CockpitTargetMeta`, and
+   `CockpitWidgetAdapter` virtual targets such as `[role="chartbar"]["..."]`)
+   without guessing Flutter class names, and matches `role:` in `.case.yaml`;
 3. exact visible text or accessibility label (`Save`, `[tip="Settings"]`);
 4. text- or structure-scoped ancestor chains (`"Verify Drift" >> btn["Open"]`,
    `dialog >> btn["Continue"]`);

@@ -579,7 +579,8 @@ final class CockpitTargetRegistry {
       hints.add(<String, Object?>{
         ...baseHint,
         'testId': ?testId,
-        if (entry.target.typeName != null) 'role': entry.target.typeName,
+        if (entry.target.role != null || entry.target.typeName != null)
+          'role': entry.target.role ?? entry.target.typeName,
         'score': double.parse(entry.score.toStringAsFixed(3)),
         if (!entry.target.isVisible || _isOutsideViewport(entry.target))
           'offscreen': true,
@@ -599,8 +600,10 @@ final class CockpitTargetRegistry {
     final fields = switch (signal.kind) {
       CockpitLocatorKind.type || CockpitLocatorKind.role => <String?>[
         target.typeName,
+        target.role,
         cockpitInferTargetRole(
           typeName: target.typeName,
+          explicitRole: target.role,
           supportedCommands: target.supportedCommands,
           control: target.control,
         ),
@@ -773,6 +776,7 @@ final class CockpitTargetRegistry {
       textParts: target.textParts.toList(growable: false),
       tooltip: target.tooltip,
       typeName: target.typeName,
+      role: target.role,
       path: target.path,
       scrollablePath: target.scrollablePath,
       scrollableKeyValue: target.scrollableKeyValue,
@@ -882,6 +886,7 @@ final class CockpitTargetRegistry {
       if (target.text != null) 'text': target.text,
       if (target.tooltip != null) 'tooltip': target.tooltip,
       if (target.typeName != null) 'type': target.typeName,
+      if (target.role != null) 'role': target.role,
       if (target.routeName.isNotEmpty) 'route': target.routeName,
       if (target.supportedCommands.isNotEmpty)
         'supportedCommands': target.supportedCommands
@@ -902,6 +907,7 @@ final class CockpitTargetRegistry {
       hint['text'],
       hint['tooltip'],
       hint['type'],
+      hint['role'],
       hint['route'],
       hint['supportedCommands'],
     ].join('|');
@@ -974,6 +980,7 @@ final class CockpitTargetRegistry {
   bool _matchesRoleSignal(CockpitTarget target, String expectedRole) {
     if (cockpitTargetMatchesRole(
       target.typeName,
+      explicitRole: target.role,
       supportedCommands: target.supportedCommands,
       control: target.control,
       expectedRole: expectedRole,
@@ -986,6 +993,7 @@ final class CockpitTargetRegistry {
     }
     final inferred = cockpitInferTargetRole(
       typeName: target.typeName,
+      explicitRole: target.role,
       supportedCommands: target.supportedCommands,
       control: target.control,
     );
@@ -997,6 +1005,10 @@ final class CockpitTargetRegistry {
       return false;
     }
     for (final ancestor in target.locatorAncestors) {
+      if (ancestor.role != null &&
+          cockpitCanonicalRole(ancestor.role!) == 'tab') {
+        return true;
+      }
       final typeName = ancestor.typeName;
       final genericIndex = typeName.indexOf('<');
       final base =
@@ -1026,7 +1038,10 @@ final class CockpitTargetRegistry {
 
   bool _hasInteractiveAncestor(List<CockpitSnapshotAncestor> ancestors) {
     for (final ancestor in ancestors) {
-      final role = cockpitInferTargetRole(typeName: ancestor.typeName);
+      final role = cockpitInferTargetRole(
+        typeName: ancestor.typeName,
+        explicitRole: ancestor.role,
+      );
       if (role != null && _interactiveAncestorRoles.contains(role)) {
         return true;
       }
@@ -1440,7 +1455,15 @@ final class CockpitTargetRegistry {
     final roleSignal = locator.signalMap[CockpitLocatorKind.role.name];
     if (roleSignal != null) {
       final canonicalRole = cockpitCanonicalRole(roleSignal);
-      if (cockpitInferTargetRole(typeName: target.typeName) == canonicalRole) {
+      if (target.role != null &&
+          cockpitCanonicalRole(target.role!) == canonicalRole) {
+        score += 8;
+      }
+      if (cockpitInferTargetRole(
+            typeName: target.typeName,
+            explicitRole: target.role,
+          ) ==
+          canonicalRole) {
         score += 6;
       }
       if (target.control != null) {
@@ -1576,6 +1599,7 @@ final class CockpitTargetRegistry {
         ),
         CockpitLocatorKind.role => cockpitAncestorMatchesRole(
           ancestor.typeName,
+          explicitRole: ancestor.role,
           expectedRole: signal.value,
         ),
         CockpitLocatorKind.route => ancestor.routeName == signal.value,
