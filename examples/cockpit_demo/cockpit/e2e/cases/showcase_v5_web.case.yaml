@@ -55,10 +55,22 @@ steps:
     action:
       type: simulateLifecycle
       state: resumed
+  - stepId: openSettingsDeepLink
+    action:
+      type: openDeepLink
+      url: cockpitdemo://app/settings
+  - stepId: waitForSettingsDeepLink
+    action:
+      type: waitFor
+      condition: {type: route, route: /settings}
   - stepId: openInboxDeepLink
     action:
       type: openDeepLink
       url: cockpitdemo://app/inbox
+  - stepId: waitForInboxDeepLink
+    action:
+      type: waitFor
+      condition: {type: route, route: /inbox}
   - stepId: verifyNoRuntimeErrors
     action:
       type: assertNoRuntimeErrors

@@ -384,8 +384,8 @@ void main() {
         isTrue,
       );
 
-      // Non-canonical explicit role matches case-insensitively AND still
-      // matches canonical queries satisfied by the target's commands.
+      // Non-canonical explicit roles stay isolated from heuristic canonical
+      // fallbacks (for example a chart bar supporting tap does not match btn).
       expect(
         cockpitTargetMatchesRole(
           'CustomPaint',
@@ -402,7 +402,16 @@ void main() {
           supportedCommands: const {CockpitCommandType.tap},
           expectedRole: 'btn',
         ),
-        isTrue,
+        isFalse,
+      );
+      expect(
+        cockpitTargetMatchesRole(
+          'CustomPaint',
+          explicitRole: 'chartBar',
+          supportedCommands: const {CockpitCommandType.tap},
+          expectedRole: 'btn',
+        ),
+        isFalse,
       );
       expect(
         cockpitTargetMatchesRole(
@@ -417,16 +426,48 @@ void main() {
   );
 
   test('infers custom design-system roles by widget class suffix', () {
-    expect(cockpitInferTargetRole(typeName: 'BrandSwitch'), 'switch');
-    expect(cockpitInferTargetRole(typeName: 'CompactToggle'), 'switch');
+    expect(
+      cockpitInferTargetRole(
+        typeName: 'BrandSwitch',
+        supportedCommands: const {CockpitCommandType.tap},
+      ),
+      'switch',
+    );
+    expect(
+      cockpitInferTargetRole(
+        typeName: 'CompactToggle',
+        control: const CockpitControlState(selected: false),
+      ),
+      'switch',
+    );
+    expect(cockpitInferTargetRole(typeName: 'BrandSwitch'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'CompactToggle'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'SwitchTheme'), isNull);
     expect(cockpitInferTargetRole(typeName: 'BrandCheckbox'), 'checkbox');
     expect(cockpitInferTargetRole(typeName: 'BrandRadio'), 'radio');
     expect(cockpitInferTargetRole(typeName: 'BrandSlider'), 'slider');
+    expect(cockpitInferTargetRole(typeName: 'ImageSlider'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'CarouselSlider'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'BannerSlider'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'SliderTheme'), isNull);
     expect(cockpitInferTargetRole(typeName: 'AppTextField'), 'input');
     expect(cockpitInferTargetRole(typeName: 'BrandTextInput'), 'input');
     expect(cockpitInferTargetRole(typeName: 'HeaderSearchField'), 'input');
-    expect(cockpitInferTargetRole(typeName: 'NavTab'), 'tab');
-    expect(cockpitInferTargetRole(typeName: 'BrandTabItem'), 'tab');
+    expect(
+      cockpitInferTargetRole(
+        typeName: 'NavTab',
+        supportedCommands: const {CockpitCommandType.tap},
+      ),
+      'tab',
+    );
+    expect(
+      cockpitInferTargetRole(
+        typeName: 'BrandTabItem',
+        supportedCommands: const {CockpitCommandType.tap},
+      ),
+      'tab',
+    );
+    expect(cockpitInferTargetRole(typeName: 'SettingsTab'), isNull);
     expect(cockpitInferTargetRole(typeName: 'TabBar'), isNull);
     expect(cockpitInferTargetRole(typeName: 'TabBarView'), isNull);
     expect(cockpitInferTargetRole(typeName: 'TabController'), isNull);
@@ -436,6 +477,27 @@ void main() {
     expect(cockpitInferTargetRole(typeName: 'ModalRoute'), isNull);
     expect(cockpitInferTargetRole(typeName: 'ModalScope'), isNull);
     expect(cockpitInferTargetRole(typeName: 'AssetPickerSheet'), 'sheet');
+    expect(cockpitInferTargetRole(typeName: 'Spreadsheet'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'StyleSheet'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'Worksheet'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'DataSheet'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'BalanceSheet'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'ButtonBar'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'TextButtonTheme'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'SegmentedButton'), isNull);
+    expect(
+      cockpitInferTargetRole(typeName: 'DropdownButtonHideUnderline'),
+      isNull,
+    );
+    expect(cockpitInferTargetRole(typeName: 'GestureDetector'), isNull);
+    expect(cockpitInferTargetRole(typeName: 'InkWell'), isNull);
+    expect(
+      cockpitInferTargetRole(
+        typeName: 'InkWell',
+        supportedCommands: const {CockpitCommandType.tap},
+      ),
+      'button',
+    );
   });
 
   test(
@@ -515,6 +577,62 @@ void main() {
           (miss.error!.details['nearestCandidates']! as List<Object?>)
               .cast<Map<String, Object?>>();
       expect(nearest.any((entry) => entry['role'] == 'switch'), isTrue);
+    },
+  );
+
+  test(
+    'tab ancestor boundary stops inherited tab role and container bars do not grant tab role',
+    () {
+      final registry = CockpitTargetRegistry(routeName: '/tabs')
+        ..register(
+          const CockpitTarget(
+            registrationId: 'inside-tabbarview',
+            text: 'Profile',
+            typeName: 'GestureDetector',
+            routeName: '/tabs',
+            supportedCommands: {CockpitCommandType.tap},
+            locatorAncestors: [
+              CockpitSnapshotAncestor(typeName: 'TabBarView'),
+              CockpitSnapshotAncestor(typeName: 'Tab', role: 'tab'),
+            ],
+          ),
+        )
+        ..register(
+          const CockpitTarget(
+            registrationId: 'inside-navbar',
+            text: 'Help',
+            typeName: 'GestureDetector',
+            routeName: '/tabs',
+            supportedCommands: {CockpitCommandType.tap},
+            locatorAncestors: [
+              CockpitSnapshotAncestor(typeName: 'NavigationBar'),
+            ],
+          ),
+        )
+        ..register(
+          const CockpitTarget(
+            registrationId: 'inside-destination',
+            text: 'Home',
+            typeName: 'GestureDetector',
+            routeName: '/tabs',
+            supportedCommands: {CockpitCommandType.tap},
+            locatorAncestors: [
+              CockpitSnapshotAncestor(typeName: 'NavigationDestination'),
+            ],
+          ),
+        );
+
+      expect(
+        registry.resolve(CockpitSelector.parse('tab["Profile"]')).isSuccess,
+        isFalse,
+      );
+      expect(
+        registry.resolve(CockpitSelector.parse('tab["Help"]')).isSuccess,
+        isFalse,
+      );
+      final home = registry.resolve(CockpitSelector.parse('tab["Home"]'));
+      expect(home.isSuccess, isTrue);
+      expect(home.target?.registrationId, 'inside-destination');
     },
   );
 }

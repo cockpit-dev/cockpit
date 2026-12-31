@@ -1148,6 +1148,61 @@ final class CockpitDevRuntime {
       }
     }
 
+    if (steps.length > 1) {
+      while (true) {
+        final drifted = await _probeAllWaitSteps(
+          session,
+          steps: steps,
+          stopwatch: stopwatch,
+          timeoutMilliseconds: timeoutMilliseconds,
+        );
+        if (drifted == null) {
+          break;
+        }
+        final remainingMs = timeoutMilliseconds - stopwatch.elapsedMilliseconds;
+        if (remainingMs <= 0) {
+          return writeEnvelope(
+            action: 'wait',
+            session: session,
+            ok: false,
+            state: <String, Object?>{
+              'durationMs': stopwatch.elapsedMilliseconds,
+            },
+            changed: resolution.changed,
+            errors: const <Object?>[
+              <String, Object?>{
+                'code': 'timeout',
+                'message':
+                    'Timed out waiting for all requested conditions to hold together.',
+              },
+            ],
+            failureExitCode: cockpitTemporaryExitCode,
+          );
+        }
+        final retryResult =
+            await invoke(session, 'command.run', <String, Object?>{
+              'sessionId': session.sessionId,
+              'command': command(
+                type: CockpitCommandType.waitFor,
+                timeout: Duration(milliseconds: remainingMs),
+                locator: drifted.locator,
+                parameters: drifted.params,
+              ).toJson(),
+              'profile': CockpitInteractiveResultProfileName.minimal.jsonValue,
+            });
+        if (!_operationSucceeded(retryResult)) {
+          return writeOperation(
+            action: 'wait',
+            session: session,
+            result: retryResult,
+            state: retryResult.output,
+            changed: resolution.changed,
+            failureExitCode: cockpitTemporaryExitCode,
+          );
+        }
+      }
+    }
+
     if (waitIdleAfter) {
       final remainingMs = timeoutMilliseconds - stopwatch.elapsedMilliseconds;
       if (remainingMs < quietMilliseconds) {
@@ -1350,7 +1405,7 @@ final class CockpitDevRuntime {
 
         for (final selector in visible) {
           final formatted = CockpitSelector.format(selector);
-          if (registry != null) {
+          if (registry != null && !_hasTextAncestor(selector.ancestor)) {
             final resolved = registry.resolve(selector);
             if (resolved.isSuccess) {
               record(check: 'visible', ok: true, target: formatted);
@@ -1406,7 +1461,7 @@ final class CockpitDevRuntime {
 
         for (final selector in gone) {
           final formatted = CockpitSelector.format(selector);
-          if (registry != null) {
+          if (registry != null && !_hasTextAncestor(selector.ancestor)) {
             final matches = registry.matchingVisibleTargets(selector);
             record(
               check: 'gone',
@@ -1563,6 +1618,12 @@ final class CockpitDevRuntime {
             fallback: 'Failed to read network failures.',
           ),
         );
+      } else if (networkResult.output?['available'] == false) {
+        record(
+          check: 'no-network-failures',
+          ok: false,
+          message: 'Network telemetry is unavailable.',
+        );
       } else {
         final count = _assertNetworkFailureCount(networkResult.output);
         record(
@@ -1588,6 +1649,36 @@ final class CockpitDevRuntime {
       changed: resolution.changed,
       failureExitCode: cockpitDataExitCode,
     );
+  }
+
+  Future<({CockpitLocator? locator, Map<String, Object?> params})?>
+  _probeAllWaitSteps(
+    CockpitCliSessionHandle session, {
+    required List<({CockpitLocator? locator, Map<String, Object?> params})>
+    steps,
+    required Stopwatch stopwatch,
+    required int timeoutMilliseconds,
+  }) async {
+    for (final step in steps) {
+      final remainingMs = timeoutMilliseconds - stopwatch.elapsedMilliseconds;
+      if (remainingMs <= 0) {
+        return step;
+      }
+      final probe = await invoke(session, 'command.run', <String, Object?>{
+        'sessionId': session.sessionId,
+        'command': command(
+          type: CockpitCommandType.waitFor,
+          timeout: Duration(milliseconds: remainingMs),
+          locator: step.locator,
+          parameters: <String, Object?>{...step.params, 'probe': true},
+        ).toJson(),
+        'profile': CockpitInteractiveResultProfileName.minimal.jsonValue,
+      });
+      if (!_operationSucceeded(probe)) {
+        return step;
+      }
+    }
+    return null;
   }
 
   Future<int> waitIdle(
@@ -2041,13 +2132,13 @@ Map<Object?, Object?>? _firstCliFailureMap(Object? value) {
 bool _operationSucceeded(CockpitOperationResult result) =>
     result.lifecycle == CockpitOperationLifecycle.completed &&
     result.outcome == CockpitOperationOutcome.succeeded &&
-    !_containsFalseOutcome(result.output) &&
+    !_containsFalseOutcome(result) &&
     !_containsDisqualifyingState(result);
 
 bool _diagnosticReadSucceeded(CockpitOperationResult result) =>
     result.lifecycle == CockpitOperationLifecycle.completed &&
     result.outcome == CockpitOperationOutcome.succeeded &&
-    !_containsFalseOutcome(result.output);
+    !_containsFalseOutcome(result);
 
 List<Object?> _diagnosticReadErrors(Iterable<CockpitOperationResult> results) =>
     <Object?>[
@@ -2068,19 +2159,27 @@ bool _containsDisqualifyingState(CockpitOperationResult result) {
   return false;
 }
 
-bool _containsFalseOutcome(Object? value) {
-  if (value case final Map<Object?, Object?> map) {
-    for (final entry in map.entries) {
-      if ((entry.key == 'success' ||
-              entry.key == 'idle' ||
-              entry.key == 'ok') &&
-          entry.value == false) {
-        return true;
-      }
-      if (_containsFalseOutcome(entry.value)) return true;
+bool _containsFalseOutcome(CockpitOperationResult result) {
+  final output = result.output;
+  if (output == null) return false;
+  if (output['ok'] == false || output['success'] == false) return true;
+  final command = output['command'];
+  if (command is Map<Object?, Object?> && command['success'] == false) {
+    return true;
+  }
+  if (result.kind == 'ui.waitIdle' && output['idle'] == false) {
+    return true;
+  }
+  return false;
+}
+
+bool _hasTextAncestor(CockpitLocator? ancestor) {
+  for (var current = ancestor; current != null; current = current.ancestor) {
+    if (current.signals.any(
+      (signal) => signal.kind == CockpitLocatorKind.text,
+    )) {
+      return true;
     }
-  } else if (value case final Iterable<Object?> items) {
-    return items.any(_containsFalseOutcome);
   }
   return false;
 }

@@ -729,6 +729,7 @@ final class TodoProgressChartWidgetAdapter extends CockpitWidgetAdapter {
             label: '${priority.name} priority bar',
             role: 'chartBar',
             value: '$count',
+            selected: chart.selectedPriority == priority,
             supportedCommands: const <CockpitCommandType>{
               CockpitCommandType.tap,
             },
@@ -764,6 +765,15 @@ final class TodoProgressChartWidgetAdapter extends CockpitWidgetAdapter {
       return null;
     }
     final chart = element.widget as TodoProgressChart;
+    final onPrioritySelected = chart.onPrioritySelected;
+    if (onPrioritySelected == null) {
+      return const CockpitWidgetActionResult(
+        handled: true,
+        success: false,
+        errorCode: 'targetDisabled',
+        errorMessage: 'Chart selection callback is not attached.',
+      );
+    }
     final counts = chart.countsByPriority;
     final locatorId = command.locator?.cockpitId;
     TodoPriority? selected;
@@ -775,12 +785,20 @@ final class TodoProgressChartWidgetAdapter extends CockpitWidgetAdapter {
           break;
         }
       }
+      if (selected == null) {
+        return CockpitWidgetActionResult(
+          handled: true,
+          success: false,
+          errorCode: 'targetNotFound',
+          errorMessage: 'Unknown chart bar target "$locatorId".',
+        );
+      }
     }
     selected ??= TodoPriority.values.firstWhere(
       (priority) => (counts[priority] ?? 0) > 0,
       orElse: () => TodoPriority.medium,
     );
-    chart.onPrioritySelected?.call(selected);
+    onPrioritySelected(selected);
     return CockpitWidgetActionResult(
       handled: true,
       changed: true,

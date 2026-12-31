@@ -109,6 +109,32 @@ void main() {
     }
   });
 
+  test('uiIdle and networkIdle conditions lower quietWindowMs', () {
+    for (final kind in const <CockpitTestConditionKind>[
+      CockpitTestConditionKind.uiIdle,
+      CockpitTestConditionKind.networkIdle,
+    ]) {
+      final lowered = flutterLowerer.lowerCondition(
+        condition: CockpitTestCondition(kind: kind, quietMs: 350),
+        commandId: 'cond-${kind.name}',
+        timeoutMs: 5000,
+        requestedPlane: CockpitTestPlane.semantic,
+        capabilities: capabilities,
+      );
+      expect(lowered.isSuccess, isTrue, reason: kind.name);
+      expect(
+        lowered.value?.command.parameters['quietWindowMs'],
+        350,
+        reason: kind.name,
+      );
+      expect(
+        lowered.value?.command.parameters,
+        isNot(contains('quietMs')),
+        reason: kind.name,
+      );
+    }
+  });
+
   test('runtimeEvent condition lowers to waitFor with name and where', () {
     final lowered = flutterLowerer.lowerCondition(
       condition: CockpitTestCondition(

@@ -21,6 +21,7 @@ final class CockpitSemanticsTargetInfo {
     this.inferredRole,
     this.globalBounds,
     this.isRouteScope = false,
+    this.childCount = 0,
   });
 
   final int nodeId;
@@ -36,12 +37,17 @@ final class CockpitSemanticsTargetInfo {
   final String? inferredRole;
   final Rect? globalBounds;
   final bool isRouteScope;
+  final int childCount;
 
   /// Returns whether this semantics node's bounds tightly match [element]
-  /// (area affinity >= 0.75) without acting as a route/dialog scope.
+  /// (area affinity >= 0.75) without acting as a route/dialog scope or
+  /// merging multiple child semantics nodes.
   bool tightlyWraps(Element element, {Rect? elementBounds}) {
     final nodeBounds = globalBounds;
-    if (isRouteScope || nodeBounds == null || nodeBounds.isEmpty) {
+    if (isRouteScope ||
+        childCount > 0 ||
+        nodeBounds == null ||
+        nodeBounds.isEmpty) {
       return false;
     }
     final targetBounds = elementBounds ?? _globalLogicalBoundsFor(element);
@@ -112,6 +118,7 @@ CockpitSemanticsTargetInfo? _targetInfoFromResolvedNode(
     inferredRole: _inferredRoleFrom(data),
     globalBounds: resolved.globalBounds,
     isRouteScope: _isRouteScope(data),
+    childCount: node.childrenCount,
   );
 }
 
@@ -146,7 +153,7 @@ _resolveSemanticsNode(Element element) {
     final bounds = renderObject is RenderBox && renderObject.hasSize
         ? MatrixUtils.transformRect(
             renderObject.getTransformTo(null),
-            Offset.zero & renderObject.size,
+            result.rect.isEmpty ? Offset.zero & renderObject.size : result.rect,
           )
         : null;
     return (

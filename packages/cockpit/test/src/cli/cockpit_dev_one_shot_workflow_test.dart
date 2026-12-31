@@ -807,7 +807,7 @@ void main() {
         ]);
 
         expect(exitCode, cockpitSuccessExitCode);
-        expect(commands, hasLength(4));
+        expect(commands, hasLength(8));
         expect(commands[0].parameters['routeName'], '/settings');
         expect(commands[1].locator?.text, 'Loading');
         expect(commands[1].parameters['absent'], isTrue);
@@ -817,6 +817,9 @@ void main() {
         );
         expect(commands[3].parameters['text'], 'Ready');
         expect(commands[3].parameters['matchMode'], 'contains');
+        for (final probe in commands.skip(4)) {
+          expect(probe.parameters['probe'], isTrue);
+        }
         expect(calls.last, 'ui.waitIdle');
         final output = decodeLon();
         expect(output['matched'], isTrue);
@@ -825,6 +828,74 @@ void main() {
         expect(output['visible'], 'btn["Run check"]');
         expect(output['text'], 'Ready');
         expect(output['network'], isTrue);
+      },
+    );
+
+    test(
+      're-verifies multi-condition wait together and retries drifted step',
+      () async {
+        final events = <String>[];
+        var routeProbeAttempts = 0;
+        final dev = CockpitDevRuntime(
+          runtime,
+          operationInvoker: (_, kind, input) async {
+            if (kind == 'session.development.get') return readySession();
+            final cmd = CockpitCommand.fromJson(
+              Map<String, Object?>.from(
+                input['command']! as Map<Object?, Object?>,
+              ),
+            );
+            final isProbe = cmd.parameters['probe'] == true;
+            final label = cmd.parameters.containsKey('routeName')
+                ? 'route'
+                : 'visible';
+            events.add('${isProbe ? 'probe' : 'wait'}:$label');
+            if (isProbe && label == 'route') {
+              routeProbeAttempts += 1;
+              if (routeProbeAttempts == 1) {
+                return ok(
+                  kind,
+                  output: const <String, Object?>{
+                    'command': <String, Object?>{
+                      'success': false,
+                      'error': <String, Object?>{
+                        'code': 'timeout',
+                        'message': 'Route drifted.',
+                      },
+                    },
+                  },
+                );
+              }
+            }
+            return ok(kind, output: const <String, Object?>{'ok': true});
+          },
+        );
+        runtime.configureOutput(
+          command: 'dev.wait',
+          selection: const CockpitCliOutputSelection(),
+        );
+        final runner = devRunner(cockpitDevWaitCommand(runtime, dev));
+
+        final exitCode = await runner.run(const <String>[
+          'dev',
+          'wait',
+          '--route',
+          '/home',
+          '--visible',
+          'Save',
+          '--session',
+          '1',
+        ]);
+
+        expect(exitCode, cockpitSuccessExitCode);
+        expect(events, const <String>[
+          'wait:route',
+          'wait:visible',
+          'probe:route',
+          'wait:route',
+          'probe:route',
+          'probe:visible',
+        ]);
       },
     );
 
@@ -1176,6 +1247,175 @@ void main() {
         expect(decodeLon()['passed'], isTrue);
       },
     );
+
+    test(
+      'asserts text-ancestor selectors via live waitFor probes for both visible and gone',
+      () async {
+        final commands = <CockpitCommand>[];
+        final dev = CockpitDevRuntime(
+          runtime,
+          operationInvoker: (_, kind, input) async {
+            if (kind == 'session.development.get') return readySession();
+            if (kind == 'ui.inspect') {
+              return ok(
+                kind,
+                output: <String, Object?>{
+                  'snapshot': <String, Object?>{
+                    'routeName': '/cards',
+                    'visibleTargets': <Object?>[
+                      <String, Object?>{
+                        'registrationId': 'reg-open',
+                        'text': 'Open',
+                        'role': 'button',
+                        'typeName': 'FilledButton',
+                        'routeName': '/cards',
+                        'visible': true,
+                        'supportedCommands': const <String>['tap'],
+                      },
+                    ],
+                    'diagnosticLevel': 'live',
+                    'truncated': false,
+                  },
+                },
+              );
+            }
+            final cmd = CockpitCommand.fromJson(
+              Map<String, Object?>.from(
+                input['command']! as Map<Object?, Object?>,
+              ),
+            );
+            commands.add(cmd);
+            final isAbsent = cmd.parameters['absent'] == true;
+            return ok(
+              kind,
+              output: <String, Object?>{
+                'command': <String, Object?>{
+                  'success': !isAbsent,
+                  if (isAbsent)
+                    'error': const <String, Object?>{
+                      'code': 'timeout',
+                      'message': 'Still visible.',
+                    },
+                },
+              },
+            );
+          },
+        );
+        runtime.configureOutput(
+          command: 'dev.assert',
+          selection: const CockpitCliOutputSelection(),
+        );
+        final runner = devRunner(cockpitDevAssertCommand(runtime, dev));
+
+        final exitCode = await runner.run(const <String>[
+          'dev',
+          'assert',
+          '--visible',
+          '"Card" >> btn["Open"]',
+          '--gone',
+          '"Card" >> btn["Open"]',
+          '--session',
+          '1',
+        ]);
+
+        expect(exitCode, cockpitDataExitCode);
+        expect(commands, hasLength(2));
+        expect(commands[0].parameters['probe'], isTrue);
+        expect(commands[0].parameters['absent'], isNull);
+        expect(commands[0].locator?.ancestor?.text, 'Card');
+        expect(commands[1].parameters['probe'], isTrue);
+        expect(commands[1].parameters['absent'], isTrue);
+        expect(commands[1].locator?.ancestor?.text, 'Card');
+        final failed = (decodeLon()['failed']! as List<Object?>)
+            .cast<Map<Object?, Object?>>();
+        expect(failed.map((entry) => entry['check']), <String>['gone']);
+      },
+    );
+
+    test(
+      'fails --no-network-failures when network telemetry is unavailable',
+      () async {
+        final dev = CockpitDevRuntime(
+          runtime,
+          operationInvoker: (_, kind, input) async => switch (kind) {
+            'session.development.get' => readySession(),
+            'network.read' => ok(
+              kind,
+              output: const <String, Object?>{
+                'available': false,
+                'summary': <String, Object?>{'failureCount': 0},
+              },
+            ),
+            _ => throw StateError('Unexpected op: $kind'),
+          },
+        );
+        runtime.configureOutput(
+          command: 'dev.assert',
+          selection: const CockpitCliOutputSelection(),
+        );
+        final runner = devRunner(cockpitDevAssertCommand(runtime, dev));
+
+        final exitCode = await runner.run(const <String>[
+          'dev',
+          'assert',
+          '--no-network-failures',
+          '--session',
+          '1',
+        ]);
+
+        expect(exitCode, cockpitDataExitCode);
+        final failed = (decodeLon()['failed']! as List<Object?>)
+            .cast<Map<Object?, Object?>>();
+        expect(failed.single['check'], 'no-network-failures');
+        expect(failed.single['message'], 'Network telemetry is unavailable.');
+      },
+    );
+
+    test('operationSucceeded ignores nested false flags in payloads', () {
+      final dev = CockpitDevRuntime(runtime);
+
+      expect(
+        dev.operationSucceeded(
+          ok(
+            'network.body.read',
+            output: const <String, Object?>{
+              'ok': true,
+              'body': <String, Object?>{'ok': false, 'success': false},
+              'control': <String, Object?>{
+                'value': <String, Object?>{'idle': false},
+              },
+            },
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        dev.operationSucceeded(
+          ok('ui.waitIdle', output: const <String, Object?>{'idle': false}),
+        ),
+        isFalse,
+      );
+      expect(
+        dev.operationSucceeded(
+          ok(
+            'command.run',
+            output: const <String, Object?>{
+              'command': <String, Object?>{'success': false},
+            },
+          ),
+        ),
+        isFalse,
+      );
+      expect(
+        dev.operationSucceeded(
+          ok(
+            'network.body.read',
+            output: const <String, Object?>{'success': false},
+          ),
+        ),
+        isFalse,
+      );
+    });
   });
 }
 

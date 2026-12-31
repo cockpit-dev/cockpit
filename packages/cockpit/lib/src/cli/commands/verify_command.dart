@@ -655,6 +655,7 @@ final class _CompiledVerifySelection {
     required this.selectedSuitePaths,
     required this.selectedCaseLabels,
     required this.defaultSuiteId,
+    required this.preShardCaseCount,
   });
 
   final List<Map<String, Object?>> diagnostics;
@@ -664,6 +665,12 @@ final class _CompiledVerifySelection {
   final List<String> selectedSuitePaths;
   final List<String> selectedCaseLabels;
   final String defaultSuiteId;
+  final int preShardCaseCount;
+
+  int get selectedRowCount => plans.fold<int>(
+    0,
+    (sum, plan) => sum + plan.caseNodes.where((node) => node.selected).length,
+  );
 }
 
 Future<_CompiledVerifySelection> _compileVerifySelection(
@@ -673,10 +680,12 @@ Future<_CompiledVerifySelection> _compileVerifySelection(
   final redactor = request.redactor;
   const compiler = CockpitTestDocumentCompiler();
   const suiteCompiler = CockpitSuiteCompiler();
-  final suiteResolver = _FileSystemSuiteCaseResolver(
-    workspaceRoot: request.layout.workspaceRoot,
-    compiler: compiler,
-    fileSystem: fileSystem,
+  final suiteResolver = _CachingSuiteCaseResolver(
+    _FileSystemSuiteCaseResolver(
+      workspaceRoot: request.layout.workspaceRoot,
+      compiler: compiler,
+      fileSystem: fileSystem,
+    ),
   );
   final includeTags = request.tags.toSet();
   final excludedTags = request.excludeTags.toSet();
@@ -686,6 +695,7 @@ Future<_CompiledVerifySelection> _compileVerifySelection(
   final selectedSuitePaths = <String>[];
   final selectedCaseLabels = <String>[];
   final standaloneCompiled = <CockpitCompiledTestCase>[];
+  var preShardCaseCount = 0;
 
   for (final suitePath in request.suitePaths) {
     final compiled = _compileFile(
@@ -698,12 +708,15 @@ Future<_CompiledVerifySelection> _compileVerifySelection(
     );
     if (compiled is! CockpitCompiledTestSuite) continue;
     try {
-      final filteredSuite = _applySuiteTagFilters(
+      final filtered = await _applySuiteTagFilters(
         compiled.suite,
         includeTags: includeTags,
         excludeTags: excludedTags,
+        resolver: suiteResolver,
       );
-      if (filteredSuite == null) continue;
+      if (filtered == null) continue;
+      preShardCaseCount += filtered.preShardSelected;
+      final filteredSuite = filtered.suite;
       final effectiveCompiled = CockpitCompiledTestSuite(
         suite: filteredSuite,
         sourceSha256: compiled.sourceSha256,
@@ -796,6 +809,7 @@ Future<_CompiledVerifySelection> _compileVerifySelection(
         p.basename(request.layout.projectRoot),
     fallback: 'verify',
   );
+  preShardCaseCount += filteredCases.length;
   if (filteredCases.isNotEmpty) {
     final inlineSuite = CockpitTestSuite(
       id: defaultSuiteId,
@@ -840,6 +854,7 @@ Future<_CompiledVerifySelection> _compileVerifySelection(
     selectedSuitePaths: selectedSuitePaths,
     selectedCaseLabels: selectedCaseLabels,
     defaultSuiteId: defaultSuiteId,
+    preShardCaseCount: preShardCaseCount,
   );
 }
 
@@ -866,16 +881,44 @@ Future<CockpitVerifyResult> _executePreflight(
     request,
     fileSystem: fileSystem,
   );
-  if (selection.diagnostics.isNotEmpty) {
+  final diagnostics = <Map<String, Object?>>[...selection.diagnostics];
+  if (diagnostics.isEmpty) {
+    diagnostics.addAll(
+      await _validatePreflightWorlds(
+        request,
+        selection: selection,
+        fileSystem: fileSystem,
+      ),
+    );
+  }
+  if (diagnostics.isNotEmpty) {
     return CockpitVerifyResult(
       exitCode: cockpitVerifyBlockedExitCode,
       outcome: 'blocked',
       summary:
-          'Verification blocked by ${selection.diagnostics.length} document error(s).',
+          'Verification blocked by ${diagnostics.length} document error(s).',
       layout: request.layout,
       profileName: request.profileName,
       shard: request.shard,
-      diagnostics: selection.diagnostics,
+      diagnostics: diagnostics,
+      registeredSecretEnvCount: request.registeredSecretEnvNames.length,
+    );
+  }
+
+  final selectedRowCount = selection.selectedRowCount;
+  if (selectedRowCount == 0 &&
+      (request.shard == null || selection.preShardCaseCount == 0)) {
+    final message = _emptySelectionMessage(request);
+    return CockpitVerifyResult(
+      exitCode: cockpitVerifyBlockedExitCode,
+      outcome: 'blocked',
+      summary: message,
+      layout: request.layout,
+      profileName: request.profileName,
+      shard: request.shard,
+      diagnostics: <Map<String, Object?>>[
+        <String, Object?>{'code': 'emptySelection', 'message': message},
+      ],
       registeredSecretEnvCount: request.registeredSecretEnvNames.length,
     );
   }
@@ -1044,7 +1087,23 @@ Future<CockpitVerifyResult> _executeStatelessRun(
           total: request.shard!.total,
         );
 
-  if (selection.plans.isEmpty) {
+  if (selection.selectedRowCount == 0) {
+    if (request.shard == null || selection.preShardCaseCount == 0) {
+      final message = _emptySelectionMessage(request);
+      return CockpitVerifyResult(
+        exitCode: cockpitVerifyBlockedExitCode,
+        outcome: 'blocked',
+        executionMode: 'statelessExecution',
+        summary: message,
+        layout: request.layout,
+        profileName: request.profileName,
+        shard: request.shard,
+        diagnostics: <Map<String, Object?>>[
+          <String, Object?>{'code': 'emptySelection', 'message': message},
+        ],
+        registeredSecretEnvCount: request.registeredSecretEnvNames.length,
+      );
+    }
     if (selection.compiledSuites.isEmpty) {
       final shardNote = request.shard == null
           ? ''
@@ -1392,18 +1451,59 @@ Future<CockpitVerifyResult> _executeStatelessRun(
 
   CockpitFailure? budgetFailure;
   final rawBudget = request.profile?.performanceBudget;
-  if (rawBudget != null && capturedPerformanceReports.isNotEmpty) {
+  if (rawBudget != null) {
     final budget = CockpitPerformanceBudget.fromJson(rawBudget);
-    final currentReport = capturedPerformanceReports.length == 1
-        ? capturedPerformanceReports.single
-        : mergeCockpitPerformanceReports(capturedPerformanceReports);
-    final comparison = compareCockpitPerformanceReports(
-      baseline: currentReport,
-      current: currentReport,
-      budget: budget,
-    );
-    if (!comparison.passed) {
+    final budgetViolations = <({String metric, String rule, String message})>[];
+    if (capturedPerformanceReports.isEmpty) {
+      budgetViolations.add((
+        metric: 'performance',
+        rule: 'missing',
+        message:
+            'Performance budget is configured, but no performance report was captured.',
+      ));
+    } else {
+      final currentReport = capturedPerformanceReports.length == 1
+          ? capturedPerformanceReports.single
+          : mergeCockpitPerformanceReports(capturedPerformanceReports);
+      final absoluteOnlyBudget = CockpitPerformanceBudget(
+        maxP95FrameMs: budget.maxP95FrameMs,
+        maxP99FrameMs: budget.maxP99FrameMs,
+        maxJankRatio: budget.maxJankRatio,
+        maxColdStartFirstFrameMs: budget.maxColdStartFirstFrameMs,
+        maxPeakHeapMb: budget.maxPeakHeapMb,
+      );
+      final comparison = compareCockpitPerformanceReports(
+        baseline: currentReport,
+        current: currentReport,
+        budget: absoluteOnlyBudget,
+      );
       for (final violation in comparison.violations) {
+        budgetViolations.add((
+          metric: violation.metric,
+          rule: violation.rule,
+          message: violation.message,
+        ));
+      }
+      final regressionRules = <(String, double?)>[
+        ('maxP95RegressionRatio', budget.maxP95RegressionRatio),
+        ('maxP99RegressionRatio', budget.maxP99RegressionRatio),
+        ('maxJankRegressionDelta', budget.maxJankRegressionDelta),
+        ('maxColdStartRegressionRatio', budget.maxColdStartRegressionRatio),
+        ('maxPeakHeapRegressionRatio', budget.maxPeakHeapRegressionRatio),
+      ];
+      for (final (ruleName, limit) in regressionRules) {
+        if (limit == null) continue;
+        budgetViolations.add((
+          metric: ruleName,
+          rule: 'regression',
+          message:
+              '$ruleName ($limit) requires an external baseline report; '
+              'use `cockpit perf compare` to evaluate relative regressions.',
+        ));
+      }
+    }
+    if (budgetViolations.isNotEmpty) {
+      for (final violation in budgetViolations) {
         diagnostics.add(<String, Object?>{
           'code': 'performanceBudgetExceeded',
           'metric': violation.metric,
@@ -1416,7 +1516,7 @@ Future<CockpitVerifyResult> _executeStatelessRun(
           code: 'performanceBudgetExceeded',
           category: CockpitErrorCategory.assertion,
           message: redactor.redactText(
-            comparison.violations.map((v) => v.message).join('; '),
+            budgetViolations.map((v) => v.message).join('; '),
           ),
           retryable: false,
           responsibleLayer: CockpitResponsibleLayer.worker,
@@ -1823,11 +1923,113 @@ String _reproduceCommand(CockpitVerifyRequest request) => <String>[
   if (request.platform != null) ...<String>['--platform', request.platform!],
 ].join(' ');
 
-CockpitTestSuite? _applySuiteTagFilters(
+String _emptySelectionMessage(CockpitVerifyRequest request) =>
+    request.shard == null
+    ? 'No cases matched the requested filters.'
+    : 'No cases matched the requested filters before sharding '
+          '(shard ${request.shard}).';
+
+Future<List<Map<String, Object?>>> _validatePreflightWorlds(
+  CockpitVerifyRequest request, {
+  required _CompiledVerifySelection selection,
+  required CockpitFileSystem fileSystem,
+}) async {
+  final redactor = request.redactor;
+  final diagnostics = <Map<String, Object?>>[];
+  if (request.world != null && request.world!.trim().isNotEmpty) {
+    try {
+      await _loadProfileWorld(request, fileSystem: fileSystem);
+    } on FormatException catch (error) {
+      diagnostics.add(<String, Object?>{
+        'path': redactor.redactText(request.world!),
+        'code': 'invalidWorld',
+        'message': redactor.redactText(error.message),
+      });
+    } on FileSystemException catch (error) {
+      diagnostics.add(<String, Object?>{
+        'path': redactor.redactText(error.path ?? request.world!),
+        'code': 'invalidWorld',
+        'message': redactor.redactText(error.message),
+      });
+    }
+  }
+
+  final worldReader = cockpitWorkspaceWorldFileReader(
+    request.layout.workspaceRoot,
+  );
+  final checkedFiles = <String>{};
+
+  void validateSteps(
+    List<CockpitTestStepTemplate> steps, {
+    required Map<String, Object?> inputs,
+    required String caseId,
+  }) {
+    for (final step in steps) {
+      final operation = step.operation;
+      switch (operation) {
+        case CockpitTestWorldOperationTemplate(:final file?):
+          final resolvedFile = switch (file.kind) {
+            CockpitTestTemplateValueKind.literal when file.value is String =>
+              file.value! as String,
+            CockpitTestTemplateValueKind.variable
+                when inputs[file.variable] is String =>
+              inputs[file.variable]! as String,
+            _ => null,
+          };
+          if (resolvedFile == null || !checkedFiles.add(resolvedFile)) {
+            continue;
+          }
+          try {
+            final source = worldReader(resolvedFile);
+            cockpitDecodeWorld(source, path: resolvedFile);
+          } on Object catch (error) {
+            final message = switch (error) {
+              FormatException(:final message) => message,
+              FileSystemException(:final message) => message,
+              _ => '$error',
+            };
+            diagnostics.add(<String, Object?>{
+              'path': redactor.redactText(resolvedFile),
+              'code': 'invalidWorld',
+              'message': redactor.redactText(
+                'Case "$caseId" world file "$resolvedFile" is invalid: $message',
+              ),
+            });
+          }
+        case CockpitTestIfOperationTemplate(:final thenSteps, :final elseSteps):
+          validateSteps(thenSteps, inputs: inputs, caseId: caseId);
+          validateSteps(elseSteps, inputs: inputs, caseId: caseId);
+        case CockpitTestRetryOperationTemplate(:final steps):
+          validateSteps(steps, inputs: inputs, caseId: caseId);
+        case CockpitTestLoopOperationTemplate(:final steps):
+          validateSteps(steps, inputs: inputs, caseId: caseId);
+        default:
+          break;
+      }
+    }
+  }
+
+  for (final plan in selection.plans) {
+    for (final node in plan.caseNodes.where((item) => item.selected)) {
+      final testCase = node.compiledCase.testCase;
+      validateSteps(testCase.setup, inputs: node.inputs, caseId: testCase.id);
+      validateSteps(testCase.steps, inputs: node.inputs, caseId: testCase.id);
+      validateSteps(
+        testCase.finallySteps,
+        inputs: node.inputs,
+        caseId: testCase.id,
+      );
+    }
+  }
+  return diagnostics;
+}
+
+Future<({CockpitTestSuite suite, int preShardSelected})?> _applySuiteTagFilters(
   CockpitTestSuite suite, {
   required Set<String> includeTags,
   required Set<String> excludeTags,
-}) {
+  required CockpitSuiteCaseResolver resolver,
+}) async {
   if (excludeTags.isNotEmpty &&
       suite.tags.intersection(excludeTags).isNotEmpty) {
     return null;
@@ -1838,34 +2040,66 @@ CockpitTestSuite? _applySuiteTagFilters(
   final mergedInclude = suiteMatchesInclude
       ? suite.includeTags
       : <String>{...suite.includeTags, ...includeTags};
-  if (excludeTags.isEmpty && suiteMatchesInclude) return suite;
 
-  final hasSelectableEntry = suite.cases.any((entry) {
+  var preShardSelected = 0;
+  for (final entry in suite.cases) {
+    final caseTags = switch (entry.source) {
+      CockpitTestSuiteInlineCaseSource(:final testCase) => testCase.tags,
+      final CockpitTestSuiteFileCaseSource source =>
+        (await resolver.resolveFile(source)).testCase.tags,
+    };
+    final tags = <String>{...entry.tags, ...caseTags};
     final included =
-        mergedInclude.isEmpty ||
-        entry.tags.intersection(mergedInclude).isNotEmpty;
-    return included && entry.tags.intersection(mergedExclude).isEmpty;
-  });
-  if (!hasSelectableEntry &&
-      mergedInclude.intersection(mergedExclude).isEmpty) {
+        mergedInclude.isEmpty || tags.intersection(mergedInclude).isNotEmpty;
+    if (included && tags.intersection(mergedExclude).isEmpty) {
+      preShardSelected += 1;
+    }
+  }
+  if (preShardSelected == 0) {
     return null;
   }
-  return CockpitTestSuite(
-    schemaVersion: suite.schemaVersion,
-    kind: suite.kind,
-    id: suite.id,
-    name: suite.name,
-    description: suite.description,
-    tags: suite.tags,
-    cases: suite.cases,
-    fixtures: suite.fixtures,
-    matrix: suite.matrix,
-    execution: suite.execution,
-    report: suite.report,
-    includeTags: mergedInclude,
-    excludeTags: mergedExclude,
-    extensions: suite.extensions,
+  if (excludeTags.isEmpty && suiteMatchesInclude) {
+    return (suite: suite, preShardSelected: preShardSelected);
+  }
+  return (
+    suite: CockpitTestSuite(
+      schemaVersion: suite.schemaVersion,
+      kind: suite.kind,
+      id: suite.id,
+      name: suite.name,
+      description: suite.description,
+      tags: suite.tags,
+      cases: suite.cases,
+      fixtures: suite.fixtures,
+      matrix: suite.matrix,
+      execution: suite.execution,
+      report: suite.report,
+      includeTags: mergedInclude,
+      excludeTags: mergedExclude,
+      extensions: suite.extensions,
+    ),
+    preShardSelected: preShardSelected,
   );
+}
+
+final class _CachingSuiteCaseResolver implements CockpitSuiteCaseResolver {
+  _CachingSuiteCaseResolver(this._delegate);
+
+  final CockpitSuiteCaseResolver _delegate;
+  final Map<String, CockpitCompiledTestCase> _cache =
+      <String, CockpitCompiledTestCase>{};
+
+  @override
+  Future<CockpitCompiledTestCase> resolveFile(
+    CockpitTestSuiteFileCaseSource source,
+  ) async {
+    final key = '${source.relativePath}\u0000${source.caseId}';
+    final cached = _cache[key];
+    if (cached != null) return cached;
+    final resolved = await _delegate.resolveFile(source);
+    _cache[key] = resolved;
+    return resolved;
+  }
 }
 
 final class _FileSystemSuiteCaseResolver implements CockpitSuiteCaseResolver {

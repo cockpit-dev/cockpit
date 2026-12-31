@@ -187,7 +187,7 @@ final class CockpitReadNetworkService {
       return CockpitReadNetworkResult(
         appId: effectiveAppId,
         source: 'app_snapshot',
-        available: true,
+        available: false,
         routeName: snapshot.routeName,
         summary: CockpitReadNetworkSummary(
           totalEntryCount: 0,

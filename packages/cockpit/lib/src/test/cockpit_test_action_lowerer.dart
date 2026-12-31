@@ -517,7 +517,7 @@ Map<String, Object?> _conditionParameters(CockpitTestCondition condition) =>
       },
       CockpitTestConditionKind.uiIdle ||
       CockpitTestConditionKind.networkIdle => <String, Object?>{
-        if (condition.quietMs != null) 'quietMs': condition.quietMs,
+        if (condition.quietMs != null) 'quietWindowMs': condition.quietMs,
       },
       CockpitTestConditionKind.worldRuleHit => throw StateError(
         'worldRuleHit conditions are evaluated by the case runner.',

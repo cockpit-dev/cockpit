@@ -1,0 +1,113 @@
+schemaVersion: cockpit.test/v2
+kind: case
+id: demoCustomControlsSelector2
+name: Custom controls Selector 2.0 coverage
+description: >-
+  Exercises all five custom controls on Command Lab using Selector 2.0 role
+  and testId locators and verifies every resulting UI state mutation.
+tags: [acceptance, selector2, custom-controls]
+target:
+  platform: flutter
+  targetKind: flutterApp
+  plane: semantic
+defaults:
+  commandTimeoutMs: 20000
+  cleanupTimeoutMs: 15000
+  failFast: true
+  evidence:
+    screenshot: onFailure
+    snapshot: onFailure
+    failurePolicy: recordWarning
+steps:
+  - stepId: openCommandLab
+    action:
+      type: navigate
+      path: /command-lab
+      mode: push
+  - stepId: waitForCommandLab
+    action:
+      type: waitFor
+      condition: {type: route, route: /command-lab}
+  - stepId: revealCustomControls
+    timeoutMs: 30000
+    action:
+      type: scrollUntilVisible
+      locator: {text: Custom Controls Showcase}
+      direction: down
+      maxScrolls: 30
+      durationMs: 220
+      revealAlignment: center
+  - stepId: toggleAutoHedgeSwitch
+    action:
+      type: tap
+      locator: {role: switch, text: Auto hedge}
+  - stepId: verifyAutoHedgeOn
+    action:
+      type: assertText
+      locator: {testId: lab-custom-switch-status}
+      text: custom-switch:on
+      matchMode: exact
+  - stepId: selectMarketOrderRadio
+    action:
+      type: tap
+      locator: {role: radio, text: Market order}
+  - stepId: verifyMarketOrderSelected
+    action:
+      type: assertText
+      locator: {testId: lab-custom-radio-status}
+      text: custom-radio:market
+      matchMode: exact
+  - stepId: tapFastExecutePill
+    action:
+      type: tap
+      locator: {role: button, text: Fast execute}
+  - stepId: verifyFastExecuteCount
+    action:
+      type: assertText
+      locator: {testId: lab-custom-listener-status}
+      text: custom-listener:1
+      matchMode: exact
+  - stepId: enterOrderTag
+    action:
+      type: enterText
+      locator: {role: input, text: Order tag}
+      text: BTC-PERP
+  - stepId: verifyOrderTagText
+    action:
+      type: assertText
+      locator: {testId: lab-custom-input-status}
+      text: custom-input:BTC-PERP
+      matchMode: exact
+  - stepId: dismissOrderTagKeyboard
+    action: {type: dismissKeyboard}
+  - stepId: toggleCompactTapeByRole
+    action:
+      type: tap
+      locator: {role: switch, text: Compact tape}
+  - stepId: verifyCompactTapeOn
+    action:
+      type: assertText
+      locator: {testId: lab-custom-owner-status}
+      text: custom-owner:on
+      matchMode: exact
+  - stepId: toggleCompactTapeByKey
+    action:
+      type: tap
+      locator: {testId: lab-brand-switch}
+  - stepId: verifyCompactTapeOff
+    action:
+      type: assertText
+      locator: {testId: lab-custom-owner-status}
+      text: custom-owner:off
+      matchMode: exact
+finally:
+  - stepId: restoreInboxRoot
+    action:
+      type: navigate
+      path: /inbox
+      mode: reset
+  - stepId: verifyInboxRestored
+    timeoutMs: 20000
+    action:
+      type: waitFor
+      condition: {type: route, route: /inbox}

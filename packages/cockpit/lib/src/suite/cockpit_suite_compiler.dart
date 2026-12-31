@@ -177,7 +177,7 @@ final class CockpitSuiteCompiler {
     required CockpitTestReportShard? shard,
   }) {
     var rowCount = 0;
-    final selectedEntries = _selectedEntryIds(suite);
+    final selectedEntries = _selectedEntryIds(suite, entries);
     final expandedByEntry = <String, List<_CaseRow>>{};
     for (final entry in suite.cases) {
       final selected = selectedEntries.contains(entry.id);
@@ -276,15 +276,30 @@ final class CockpitSuiteCompiler {
     }
   }
 
-  bool _isSelected(CockpitTestSuite suite, CockpitTestSuiteEntry entry) {
+  Set<String> _effectiveTags(
+    CockpitTestSuiteEntry entry,
+    CockpitCompiledTestCase? compiled,
+  ) => compiled == null
+      ? entry.tags
+      : <String>{...entry.tags, ...compiled.testCase.tags};
+
+  bool _isSelected(
+    CockpitTestSuite suite,
+    CockpitTestSuiteEntry entry,
+    CockpitCompiledTestCase? compiled,
+  ) {
+    final tags = _effectiveTags(entry, compiled);
     if (suite.includeTags.isNotEmpty &&
-        entry.tags.intersection(suite.includeTags).isEmpty) {
+        tags.intersection(suite.includeTags).isEmpty) {
       return false;
     }
-    return entry.tags.intersection(suite.excludeTags).isEmpty;
+    return tags.intersection(suite.excludeTags).isEmpty;
   }
 
-  Set<String> _selectedEntryIds(CockpitTestSuite suite) {
+  Set<String> _selectedEntryIds(
+    CockpitTestSuite suite,
+    Map<String, CockpitCompiledTestCase> entries,
+  ) {
     final byId = <String, CockpitTestSuiteEntry>{
       for (final entry in suite.cases) entry.id: entry,
     };
@@ -292,7 +307,10 @@ final class CockpitSuiteCompiler {
     void select(String id) {
       if (!selected.add(id)) return;
       for (final dependency in byId[id]!.dependsOn) {
-        if (byId[dependency]!.tags.intersection(suite.excludeTags).isNotEmpty) {
+        if (_effectiveTags(
+          byId[dependency]!,
+          entries[dependency],
+        ).intersection(suite.excludeTags).isNotEmpty) {
           throw FormatException(
             'Suite case $id depends on excluded case $dependency.',
           );
@@ -302,7 +320,7 @@ final class CockpitSuiteCompiler {
     }
 
     for (final entry in suite.cases) {
-      if (_isSelected(suite, entry)) select(entry.id);
+      if (_isSelected(suite, entry, entries[entry.id])) select(entry.id);
     }
     return selected;
   }

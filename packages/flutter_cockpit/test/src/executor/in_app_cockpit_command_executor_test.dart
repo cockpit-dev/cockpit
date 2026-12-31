@@ -4706,7 +4706,9 @@ void main() {
 
     expect(result.success, isTrue);
     expect(result.snapshot?['routeName'], '/editor');
-    expect(discoveryCalls, lessThanOrEqualTo(3));
+    // 1 resolve + 1 pre-action fingerprint baseline + 1 route-ready probe +
+    // 1 final live snapshot.
+    expect(discoveryCalls, lessThanOrEqualTo(4));
   });
 
   testWidgets(

@@ -11,6 +11,7 @@ import 'package:cockpit_demo/src/model/todo_priority.dart';
 import 'package:cockpit_demo/src/model/todo_task_sync_status.dart';
 import 'package:cockpit_demo/src/network/todo_sync_contract.dart';
 import 'package:cockpit_demo/src/network/todo_sync_gateway.dart';
+import 'package:cockpit_demo/src/ui/widgets/todo_progress_chart.dart';
 import 'package:cockpit_demo_dev/cockpit_demo_extension.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
@@ -250,18 +251,94 @@ void main() {
       expect(inspection.properties['urgent'], 1);
       expect(inspection.properties['high'], 1);
       expect(inspection.virtualTargets, hasLength(4));
+      expect(
+        inspection.virtualTargets
+            .firstWhere(
+              (target) => target.id == 'todo-progress-chart-bar-urgent',
+            )
+            .selected,
+        isFalse,
+      );
 
       final barTap = await executor.execute(
         CockpitCommand(
           commandId: 'tap-chart-urgent',
           commandType: CockpitCommandType.tap,
           locator: const CockpitLocator(
-            cockpitId: 'todo-progress-chart-bar-urgent',
+            role: 'chartbar',
+            text: 'urgent priority bar',
           ),
         ),
       );
       expect(barTap.success, isTrue, reason: barTap.error?.message);
       expect(barTap.actionResult?['priority'], 'urgent');
+      await tester.pump();
+
+      final selectedInspection = chartAdapter.inspect(
+        tester.element(chartFinder),
+        CockpitWidgetAdapterContext(events: registry.events),
+      )!;
+      expect(
+        selectedInspection.virtualTargets
+            .firstWhere(
+              (target) => target.id == 'todo-progress-chart-bar-urgent',
+            )
+            .selected,
+        isTrue,
+      );
+
+      final unknownBar = await chartAdapter.perform(
+        tester.element(chartFinder),
+        CockpitCommand(
+          commandId: 'tap-chart-unknown',
+          commandType: CockpitCommandType.tap,
+          locator: const CockpitLocator(
+            cockpitId: 'todo-progress-chart-bar-unknown',
+          ),
+        ),
+        CockpitWidgetAdapterContext(events: registry.events),
+      );
+      expect(unknownBar?.handled, isTrue);
+      expect(unknownBar?.success, isFalse);
+      expect(unknownBar?.errorCode, 'targetNotFound');
+
+      await tester.scrollUntilVisible(
+        find.text('Priority focus: urgent'),
+        -250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      expect(find.text('Priority focus: urgent'), findsOneWidget);
+      expect(find.text('World task 1'), findsOneWidget);
+      expect(find.text('World task 2'), findsNothing);
+
+      // Clear focus by tapping the same bar again.
+      await tester.scrollUntilVisible(
+        chartFinder,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      final clearBarTap = await executor.execute(
+        CockpitCommand(
+          commandId: 'clear-chart-urgent',
+          commandType: CockpitCommandType.tap,
+          locator: const CockpitLocator(
+            role: 'chartbar',
+            text: 'urgent priority bar',
+          ),
+        ),
+      );
+      expect(clearBarTap.success, isTrue, reason: clearBarTap.error?.message);
+      await tester.pump();
+      await tester.scrollUntilVisible(
+        find.text('World task 2').first,
+        -250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      expect(find.text('Priority focus: urgent'), findsNothing);
+      expect(find.text('World task 2'), findsWidgets);
 
       // 5. Navigation Adapter (typed args preview + invalid params rejection)
       final routes = registry.describeExtensions()['routes'] as List<Object?>;
@@ -353,6 +430,42 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
     },
   );
+
+  testWidgets(
+    'TodoProgressChartWidgetAdapter returns targetDisabled when callback is absent',
+    (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(body: TodoProgressChart(tasks: [])),
+        ),
+      );
+      const adapter = TodoProgressChartWidgetAdapter();
+      final result = await adapter.perform(
+        tester.element(find.byType(TodoProgressChart)),
+        CockpitCommand(
+          commandId: 'tap-disabled-chart',
+          commandType: CockpitCommandType.tap,
+          locator: const CockpitLocator(
+            cockpitId: 'todo-progress-chart-bar-urgent',
+          ),
+        ),
+        CockpitWidgetAdapterContext(events: const _NoopEventSink()),
+      );
+      expect(result?.handled, isTrue);
+      expect(result?.success, isFalse);
+      expect(result?.errorCode, 'targetDisabled');
+    },
+  );
+}
+
+final class _NoopEventSink implements CockpitEventSink {
+  const _NoopEventSink();
+
+  @override
+  void emit(
+    String name, [
+    Map<String, Object?> payload = const <String, Object?>{},
+  ]) {}
 }
 
 final class _GatedSyncGateway implements TodoSyncGatewayClient {

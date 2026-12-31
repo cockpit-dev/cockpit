@@ -553,6 +553,7 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
             expected,
             matchMode,
           ) ||
+          _matchesMetaText(element.widget, expected, matchMode) ||
           _matchesTextSignal(
             _ownTooltipForElement(element.widget),
             expected,
@@ -575,7 +576,26 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
     if (widget is Semantics) {
       return _normalizeText(widget.properties.tooltip);
     }
+    if (widget is CockpitTargetMeta) {
+      return _normalizeText(widget.hint);
+    }
     return null;
+  }
+
+  bool _matchesMetaText(
+    Widget widget,
+    String expected,
+    CockpitTextMatchMode matchMode,
+  ) {
+    if (widget is! CockpitTargetMeta) {
+      return false;
+    }
+    return <String?>[
+      widget.label,
+      widget.value?.toString(),
+      widget.hint,
+      widget.id,
+    ].any((value) => _matchesTextSignal(value, expected, matchMode));
   }
 
   bool _isAncestorScopeBoundary(Widget widget) =>
@@ -593,6 +613,9 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
     CockpitLocator locator,
     CockpitCommandType? requiredCommand,
   ) {
+    if (widget.extensionRegistry?.widgetAdapters.isNotEmpty == true) {
+      return false;
+    }
     if (requiredCommand != null ||
         locator.text == null ||
         locator.signalMap.length != 1 ||
@@ -1114,7 +1137,7 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
           CockpitSelector.parse(query),
           includeHidden: true,
         );
-        return matches.isEmpty ? mountedRegistry.visibleTargets : matches;
+        return matches.isEmpty ? const <CockpitTarget>[] : matches;
       } on FormatException catch (error) {
         throw CockpitInvalidSelector(
           'Invalid selector "$query": ${error.message}',
@@ -1126,7 +1149,7 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
     final matches = mountedTargets
         .where((target) => _targetMatchesQuery(target, normalized))
         .toList(growable: false);
-    return matches.isEmpty ? mountedRegistry.visibleTargets : matches;
+    return matches.isEmpty ? const <CockpitTarget>[] : matches;
   }
 
   /// Every mounted target for orientation snapshots, including rows clipped
@@ -2238,6 +2261,12 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
           adapterInspection?.value ??
           adapterInspection?.label ??
           _elementTextSignal(element),
+      textParts: <String>{
+        if (adapterInspection?.label case final label? when label.isNotEmpty)
+          label,
+        if (adapterInspection?.value case final value? when value.isNotEmpty)
+          value,
+      },
       tooltip: adapterInspection?.hint ?? _elementTooltipSignal(element),
       typeName: element.widget.runtimeType.toString(),
       role: adapterInspection?.role,
@@ -2614,27 +2643,26 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
       CockpitLocatorKind.ref => false,
       CockpitLocatorKind.cockpitId =>
         _stableKeyValue(element.widget.key) == value ||
+            _elementMetaId(element) == value ||
             _matchesTextSignal(
               _elementSemanticSignal(element),
               value,
               CockpitTextMatchMode.exact,
             ),
-      CockpitLocatorKind.semanticId => _matchesTextSignal(
-        _elementSemanticSignal(element),
-        value,
-        matchMode,
-      ),
+      CockpitLocatorKind.semanticId =>
+        _matchesTextSignal(_elementSemanticSignal(element), value, matchMode) ||
+            _matchesTextSignal(_elementMetaId(element), value, matchMode),
       CockpitLocatorKind.key => _stableKeyValue(element.widget.key) == value,
-      CockpitLocatorKind.text => _matchesTextSignal(
-        _elementTextSignal(element),
-        value,
-        matchMode,
-      ),
-      CockpitLocatorKind.tooltip => _matchesTextSignal(
-        _elementTooltipSignal(element),
-        value,
-        matchMode,
-      ),
+      CockpitLocatorKind.text =>
+        _matchesMetaText(element.widget, value, matchMode) ||
+            _matchesTextSignal(_elementTextSignal(element), value, matchMode),
+      CockpitLocatorKind.tooltip =>
+        _matchesTextSignal(_elementTooltipSignal(element), value, matchMode) ||
+            _matchesTextSignal(
+              _ownTooltipForElement(element.widget),
+              value,
+              matchMode,
+            ),
       CockpitLocatorKind.type => _matchesTypeSignal(
         element.widget.runtimeType.toString(),
         value,
@@ -2659,6 +2687,14 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
 
   String? _elementTextSignal(Element element) {
     return _textPreviewForAncestor(element);
+  }
+
+  String? _elementMetaId(Element element) {
+    final widget = element.widget;
+    if (widget is CockpitTargetMeta) {
+      return _normalizeText(widget.id);
+    }
+    return null;
   }
 
   String? _elementSemanticSignal(Element element) {
@@ -3468,6 +3504,11 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
         widget.properties.label ??
             widget.properties.value ??
             widget.properties.hint,
+      );
+    }
+    if (widget is CockpitTargetMeta) {
+      return _normalizeText(
+        widget.label ?? widget.value?.toString() ?? widget.hint ?? widget.id,
       );
     }
     return null;

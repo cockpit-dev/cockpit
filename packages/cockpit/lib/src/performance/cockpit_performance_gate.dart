@@ -158,7 +158,7 @@ final class CockpitPerformanceViolation {
 
   /// Either `'absolute'` or `'regression'`.
   final String rule;
-  final double actual;
+  final double? actual;
   final double? baseline;
   final double limit;
   final String message;
@@ -166,7 +166,7 @@ final class CockpitPerformanceViolation {
   Map<String, Object?> toJson() => <String, Object?>{
     'metric': metric,
     'rule': rule,
-    'actual': _round4(actual),
+    if (actual != null) 'actual': _round4(actual!),
     if (baseline != null) 'baseline': _round4(baseline!),
     'limit': _round4(limit),
     'message': message,
@@ -335,60 +335,113 @@ CockpitPerformanceComparisonResult compareCockpitPerformanceReports({
         ? (currentValue - baselineValue) / baselineValue
         : null;
     var passed = true;
-    if (absoluteLimit != null &&
-        currentValue != null &&
-        currentValue > absoluteLimit + _floatEpsilon) {
-      passed = false;
-      violations.add(
-        CockpitPerformanceViolation(
-          metric: name,
-          rule: 'absolute',
-          actual: currentValue,
-          baseline: baselineValue,
-          limit: absoluteLimit,
-          message:
-              '$name ${_fmtMetric(currentValue, unit)} exceeds limit '
-              '${_fmtMetric(absoluteLimit, unit)}.',
-        ),
-      );
+    if (absoluteLimit != null) {
+      if (currentValue == null) {
+        passed = false;
+        violations.add(
+          CockpitPerformanceViolation(
+            metric: name,
+            rule: 'absolute',
+            actual: null,
+            baseline: baselineValue,
+            limit: absoluteLimit,
+            message:
+                '$name is missing from current report; cannot enforce limit '
+                '${_fmtMetric(absoluteLimit, unit)}.',
+          ),
+        );
+      } else if (currentValue > absoluteLimit + _floatEpsilon) {
+        passed = false;
+        violations.add(
+          CockpitPerformanceViolation(
+            metric: name,
+            rule: 'absolute',
+            actual: currentValue,
+            baseline: baselineValue,
+            limit: absoluteLimit,
+            message:
+                '$name ${_fmtMetric(currentValue, unit)} exceeds limit '
+                '${_fmtMetric(absoluteLimit, unit)}.',
+          ),
+        );
+      }
     }
-    if (maxRegressionRatio != null &&
-        regressionRatio != null &&
-        regressionRatio > maxRegressionRatio + _floatEpsilon) {
-      passed = false;
-      violations.add(
-        CockpitPerformanceViolation(
-          metric: name,
-          rule: 'regression',
-          actual: regressionRatio,
-          baseline: baselineValue,
-          limit: maxRegressionRatio,
-          message:
-              '$name regressed by ${_fmtSignedPercent(regressionRatio)} '
-              '(${_fmtMetric(baselineValue!, unit)} -> '
-              '${_fmtMetric(currentValue!, unit)}), exceeding '
-              '+${(maxRegressionRatio * 100).toStringAsFixed(1)}%.',
-        ),
-      );
+    if (maxRegressionRatio != null) {
+      if (baselineValue == null || currentValue == null) {
+        passed = false;
+        final missing = baselineValue == null && currentValue == null
+            ? 'baseline and current reports'
+            : baselineValue == null
+            ? 'baseline report'
+            : 'current report';
+        violations.add(
+          CockpitPerformanceViolation(
+            metric: name,
+            rule: 'regression',
+            actual: null,
+            baseline: baselineValue,
+            limit: maxRegressionRatio,
+            message:
+                '$name is missing from $missing; cannot enforce regression '
+                'limit +${(maxRegressionRatio * 100).toStringAsFixed(1)}%.',
+          ),
+        );
+      } else if (regressionRatio != null &&
+          regressionRatio > maxRegressionRatio + _floatEpsilon) {
+        passed = false;
+        violations.add(
+          CockpitPerformanceViolation(
+            metric: name,
+            rule: 'regression',
+            actual: regressionRatio,
+            baseline: baselineValue,
+            limit: maxRegressionRatio,
+            message:
+                '$name regressed by ${_fmtSignedPercent(regressionRatio)} '
+                '(${_fmtMetric(baselineValue, unit)} -> '
+                '${_fmtMetric(currentValue, unit)}), exceeding '
+                '+${(maxRegressionRatio * 100).toStringAsFixed(1)}%.',
+          ),
+        );
+      }
     }
-    if (maxAbsoluteDelta != null &&
-        delta != null &&
-        delta > maxAbsoluteDelta + _floatEpsilon) {
-      passed = false;
-      violations.add(
-        CockpitPerformanceViolation(
-          metric: name,
-          rule: 'regression',
-          actual: delta,
-          baseline: baselineValue,
-          limit: maxAbsoluteDelta,
-          message:
-              '$name regressed by ${_fmtSignedMetric(delta, unit)} '
-              '(${_fmtMetric(baselineValue!, unit)} -> '
-              '${_fmtMetric(currentValue!, unit)}), exceeding '
-              '+${_fmtMetric(maxAbsoluteDelta, unit)}.',
-        ),
-      );
+    if (maxAbsoluteDelta != null) {
+      if (baselineValue == null || currentValue == null) {
+        passed = false;
+        final missing = baselineValue == null && currentValue == null
+            ? 'baseline and current reports'
+            : baselineValue == null
+            ? 'baseline report'
+            : 'current report';
+        violations.add(
+          CockpitPerformanceViolation(
+            metric: name,
+            rule: 'regression',
+            actual: null,
+            baseline: baselineValue,
+            limit: maxAbsoluteDelta,
+            message:
+                '$name is missing from $missing; cannot enforce regression '
+                'limit +${_fmtMetric(maxAbsoluteDelta, unit)}.',
+          ),
+        );
+      } else if (delta! > maxAbsoluteDelta + _floatEpsilon) {
+        passed = false;
+        violations.add(
+          CockpitPerformanceViolation(
+            metric: name,
+            rule: 'regression',
+            actual: delta,
+            baseline: baselineValue,
+            limit: maxAbsoluteDelta,
+            message:
+                '$name regressed by ${_fmtSignedMetric(delta, unit)} '
+                '(${_fmtMetric(baselineValue, unit)} -> '
+                '${_fmtMetric(currentValue, unit)}), exceeding '
+                '+${_fmtMetric(maxAbsoluteDelta, unit)}.',
+          ),
+        );
+      }
     }
     metrics.add(
       CockpitPerformanceMetricComparison(

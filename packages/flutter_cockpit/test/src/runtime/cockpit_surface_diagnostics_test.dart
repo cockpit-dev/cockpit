@@ -379,8 +379,7 @@ void main() {
     );
     expect(byText.visibleTargets.single.text, 'gesture:longPress');
     expect(byKey.visibleTargets.single.keyValue, 'gesture-status');
-    expect(missing.visibleTargets, isNotEmpty);
-    expect(missing.visibleTargets.every((target) => target.visible), isTrue);
+    expect(missing.visibleTargets, isEmpty);
   });
 
   testWidgets(

@@ -503,8 +503,16 @@ void main() {
         permissionHardener: const _NoopPermissionHardener(),
         directorySyncer: const _NoopDirectorySyncer(),
       );
+      final coordinator = CockpitHostCoordinator(
+        file: File(p.join(runtimeRoot.path, 'leases', 'coord.json')),
+        processIdentityProbe: _FakeProcessIdentityProbe(<int, String>{
+          pid: 'self-id',
+        }),
+        currentPid: pid,
+      );
       final runtime = CockpitWorkerDevelopmentSessionRuntime(
         appTempStore: _appTempStore(runtimeRoot),
+        hostCoordinator: coordinator,
         networkProfiler: networkProfiler,
         sessionLogStore: sessionLogStore,
         machineClientAttacher: (handle, environment) async {
@@ -628,6 +636,13 @@ void main() {
       addTearDown(() => runtimeRoot.delete(recursive: true));
       final runtime = CockpitWorkerDevelopmentSessionRuntime(
         appTempStore: _appTempStore(runtimeRoot),
+        hostCoordinator: CockpitHostCoordinator(
+          file: File(p.join(runtimeRoot.path, 'leases', 'coord.json')),
+          processIdentityProbe: _FakeProcessIdentityProbe(<int, String>{
+            pid: 'self-id',
+          }),
+          currentPid: pid,
+        ),
         machineClientAttacher: (handle, _) async {
           stdoutController.add(
             '[{"event":"app.start","params":{"appId":"attached-app"}}]',
@@ -770,6 +785,115 @@ void main() {
       );
       expect(
         await runtimeCoordinator.inspectResource('device:macos:macos-1'),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'recovery re-acquires device lease best-effort and releases it on dispose',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        request.response.headers.contentType = ContentType.json;
+        if (request.uri.path == '/ping') {
+          request.response.write('{"ok":true}');
+        } else if (request.uri.path == '/ready') {
+          request.response.write('{"ready":true}');
+        } else {
+          request.response.statusCode = HttpStatus.notFound;
+        }
+        await request.response.close();
+      });
+
+      final runtimeRoot = await Directory.systemTemp.createTemp(
+        'cockpit-worker-recovery-lease-',
+      );
+      addTearDown(() => runtimeRoot.delete(recursive: true));
+      final leaseFile = File(p.join(runtimeRoot.path, 'leases', 'coord.json'));
+      final coordinator = CockpitHostCoordinator(
+        file: leaseFile,
+        processIdentityProbe: _FakeProcessIdentityProbe(<int, String>{
+          pid: 'self-id',
+        }),
+        currentPid: pid,
+      );
+      final runtime = CockpitWorkerDevelopmentSessionRuntime(
+        appTempStore: _appTempStore(runtimeRoot),
+        hostCoordinator: coordinator,
+      );
+      final handle = _persistedHandle(port: server.port);
+      await runtime.query(handle);
+      final lease = await coordinator.inspectResource('device:macos:macos');
+      expect(lease, isNotNull);
+      expect(lease!.sessionLabel, handle.developmentSessionId);
+
+      await runtime.dispose();
+      expect(await coordinator.inspectResource('device:macos:macos'), isNull);
+    },
+  );
+
+  test(
+    'launch renews device lease during long launch and cancels renewal on failure',
+    () async {
+      final project = await Directory.systemTemp.createTemp(
+        'cockpit-worker-launch-renew-',
+      );
+      addTearDown(() => project.delete(recursive: true));
+      final entrypoint = File(p.join(project.path, 'cockpit', 'main.dart'));
+      await entrypoint.parent.create(recursive: true);
+      await entrypoint.writeAsString('void main() {}');
+
+      final leaseFile = File(p.join(project.path, 'leases', 'coord.json'));
+      final coordinator = CockpitHostCoordinator(
+        file: leaseFile,
+        processIdentityProbe: _FakeProcessIdentityProbe(<int, String>{
+          pid: 'self-id',
+        }),
+        currentPid: pid,
+      );
+      DateTime? initialHeartbeat;
+      DateTime? renewedHeartbeat;
+
+      final runtime = CockpitWorkerDevelopmentSessionRuntime(
+        appTempStore: _appTempStore(project),
+        hostCoordinator: coordinator,
+        deviceLeaseTtl: const Duration(milliseconds: 120),
+        flutterVersionReader: (_) async {
+          final first = await coordinator.inspectResource(
+            'device:macos:macos-renew',
+          );
+          initialHeartbeat = first?.heartbeatAtUtc;
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          final second = await coordinator.inspectResource(
+            'device:macos:macos-renew',
+          );
+          renewedHeartbeat = second?.heartbeatAtUtc;
+          throw StateError('abort-after-renewal');
+        },
+      );
+      addTearDown(runtime.dispose);
+
+      await expectLater(
+        runtime.launch(
+          CockpitLaunchDevelopmentSessionRequest(
+            projectDir: project.path,
+            target: 'cockpit/main.dart',
+            platform: 'macos',
+            deviceId: 'macos-renew',
+            sessionPort: 47331,
+            launchTimeout: const Duration(seconds: 5),
+          ),
+        ),
+        throwsA(isA<CockpitApplicationServiceException>()),
+      );
+
+      expect(initialHeartbeat, isNotNull);
+      expect(renewedHeartbeat, isNotNull);
+      expect(renewedHeartbeat!.isAfter(initialHeartbeat!), isTrue);
+      expect(
+        await coordinator.inspectResource('device:macos:macos-renew'),
         isNull,
       );
     },

@@ -235,8 +235,12 @@ final class CockpitRecordingFramePump {
   bool _disposed = false;
   bool _capturing = false;
   int _lastTimestampMs = -1;
+  int _acceptedFrameCount = 0;
+  int _droppedFrameCount = 0;
 
   bool get isActive => _started && !_stopped && !_disposed;
+  int get acceptedFrameCount => _acceptedFrameCount;
+  int get droppedFrameCount => _droppedFrameCount;
 
   void start() {
     if (_started || _stopped || _disposed) {
@@ -357,12 +361,17 @@ final class CockpitRecordingFramePump {
         timestampMs = _lastTimestampMs + 1;
       }
       _lastTimestampMs = timestampMs;
-      await _onFrame(
+      final accepted = await _onFrame(
         bytes: bytes,
         width: width,
         height: height,
         timestampMs: timestampMs,
       );
+      if (accepted) {
+        _acceptedFrameCount += 1;
+      } else {
+        _droppedFrameCount += 1;
+      }
     } on MissingPluginException {
       cancel();
     } on PlatformException catch (error) {

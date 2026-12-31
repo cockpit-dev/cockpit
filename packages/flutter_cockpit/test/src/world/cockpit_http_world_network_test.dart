@@ -928,6 +928,44 @@ void main() {
       expect(unhandledErrors, isEmpty);
     },
   );
+
+  test(
+    'rejects malformed JSONPath in patch mode and invokes answered after delayMs',
+    () async {
+      expect(
+        () => CockpitWorldHttpPatch(
+          set: const <String, Object?>{r'$.items[abc].name': 'x'},
+        ),
+        throwsA(isA<FormatException>()),
+      );
+
+      var answeredCount = 0;
+      final delayedRule = CockpitWorldHttpRule(
+        id: 'delayed',
+        path: '/delayed',
+        body: 'late',
+        delayMs: 40,
+      );
+      final delayedReq = CockpitHttpWorldRequest(
+        method: 'GET',
+        uri: Uri.parse('http://example.test/delayed'),
+        worldName: 'timing',
+        routed: CockpitRoutedHttpRule(delayedRule),
+        assets: CockpitWorldAssetStore(),
+        delegate: _StubHttpClient(
+          onOpenUrl: (_, _) => throw UnimplementedError(),
+        ),
+        openHop: (_, _, _, _) => throw UnimplementedError(),
+        answered: (_, _, _) => answeredCount += 1,
+      );
+      final responseFuture = delayedReq.close();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(answeredCount, 0);
+      final response = await responseFuture;
+      expect(answeredCount, 1);
+      expect(await _body(response), 'late');
+    },
+  );
 }
 
 final class _StubHttpClient implements HttpClient {

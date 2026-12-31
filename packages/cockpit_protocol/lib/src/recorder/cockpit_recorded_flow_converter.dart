@@ -32,6 +32,13 @@ CockpitTestTemplateValue? _string(String? value) => value == null
         expectedType: CockpitTestValueType.string,
       );
 
+CockpitTestTemplateValue? _int(int? value) => value == null
+    ? null
+    : CockpitTestTemplateValue.literal(
+        value,
+        expectedType: CockpitTestValueType.integer,
+      );
+
 /// Converts recorded interaction steps into a schema-valid
 /// [CockpitTestCase], built exclusively through the `lib/src/test/`
 /// templates so the document is valid by construction.
@@ -367,17 +374,24 @@ final class CockpitRecordedFlowConverter {
       role: primary.role,
       type: primary.type,
       path: primary.path,
+      index: primary.index,
+      ancestor: primary.ancestor,
       fallbacks: mapped.skip(1).toList(growable: false),
     );
   }
 
-  /// Maps one candidate selector to a locator template. Selectors recorded
-  /// by the matcher are always single-signal `CockpitSelector.format`
-  /// output, so the parsed locator maps to exactly one template field.
-  /// Signals without a document slot (`semanticId` and other runtime-only
-  /// kinds) yield `null`.
-  CockpitTestLocatorTemplate? _locatorFromSelector(String selector) {
-    final locator = CockpitSelector.parse(selector);
+  /// Maps one candidate selector to a locator template, preserving `index` and
+  /// recursively converting `ancestor`. Signals without a document slot
+  /// (`semanticId` and other runtime-only kinds) yield `null` when nothing
+  /// remains, or drop the candidate when present on an ancestor so narrowing
+  /// constraints are never silently widened.
+  CockpitTestLocatorTemplate? _locatorFromSelector(String selector) =>
+      _locatorFromLocator(CockpitSelector.parse(selector));
+
+  CockpitTestLocatorTemplate? _locatorFromLocator(
+    CockpitLocator locator, {
+    bool isAncestor = false,
+  }) {
     String? text;
     String? label;
     String? nativeId;
@@ -417,11 +431,21 @@ final class CockpitRecordedFlowConverter {
             CockpitLocatorKind.registrationId ||
             CockpitLocatorKind.coordinate ||
             CockpitLocatorKind.visual:
+          if (isAncestor) {
+            return null;
+          }
           break;
       }
     }
     if (!representable) {
       return null;
+    }
+    CockpitTestLocatorTemplate? ancestor;
+    if (locator.ancestor != null) {
+      ancestor = _locatorFromLocator(locator.ancestor!, isAncestor: true);
+      if (ancestor == null) {
+        return null;
+      }
     }
     return CockpitTestLocatorTemplate(
       text: _string(text),
@@ -431,6 +455,8 @@ final class CockpitRecordedFlowConverter {
       role: _string(role),
       type: _string(type),
       path: _string(path),
+      index: _int(locator.index),
+      ancestor: ancestor,
     );
   }
 }

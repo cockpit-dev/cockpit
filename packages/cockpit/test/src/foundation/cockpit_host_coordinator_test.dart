@@ -749,6 +749,38 @@ void main() {
       ),
     );
   });
+
+  test(
+    'withLease renews held lease periodically and cancels in finally',
+    () async {
+      final coordinator = _fakeCoordinator(
+        leaseFile,
+        probe: _FakeProcessIdentityProbe(<int, String>{101: 'start-101'}),
+        pid: 101,
+      );
+      DateTime? initialHeartbeat;
+      DateTime? renewedHeartbeat;
+
+      await coordinator.withLease(
+        resourceKey: 'device:macos:renew-test',
+        workspacePath: p.join(root, 'wt-renew'),
+        sessionLabel: 'verify',
+        ttl: const Duration(milliseconds: 120),
+        action: (handle) async {
+          initialHeartbeat = handle.lease.heartbeatAtUtc;
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          renewedHeartbeat = handle.lease.heartbeatAtUtc;
+        },
+      );
+
+      expect(renewedHeartbeat, isNotNull);
+      expect(renewedHeartbeat!.isAfter(initialHeartbeat!), isTrue);
+      expect(
+        await coordinator.inspectResource('device:macos:renew-test'),
+        isNull,
+      );
+    },
+  );
 }
 
 CockpitHostCoordinator _fakeCoordinator(

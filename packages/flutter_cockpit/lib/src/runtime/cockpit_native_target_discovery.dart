@@ -37,6 +37,7 @@ const Set<String> _containerMetaRoles = <String>{
 };
 const Set<String> _controlMetaRoles = <String>{
   'button',
+  'input',
   'switch',
   'checkbox',
   'radio',
@@ -210,7 +211,12 @@ final class CockpitNativeTargetDiscovery {
       final inViewport =
           includeClippedTargets ||
           _overlapsClippedViewport(element, effectiveViewport, session);
-      final baseCandidate = explicitTarget == null && isRenderable && inViewport
+      final absorbedByMeta = session.absorbedMetaElements.contains(element);
+      final baseCandidate =
+          !absorbedByMeta &&
+              explicitTarget == null &&
+              isRenderable &&
+              inViewport
           ? _buildTarget(
               element,
               routeName: targetRouteName,
@@ -223,7 +229,8 @@ final class CockpitNativeTargetDiscovery {
             )
           : null;
       final inspection =
-          explicitTarget == null &&
+          !absorbedByMeta &&
+              explicitTarget == null &&
               isRenderable &&
               inViewport &&
               widgetAdapters.isNotEmpty &&
@@ -257,10 +264,14 @@ final class CockpitNativeTargetDiscovery {
             session: session,
           );
       final createsActionableScope =
-          candidate != null &&
-          hasMeaningfulViewportExposure &&
-          (_hasOwnedInteraction(candidate.supportedCommands) ||
-              _controlOwnsSubtree(element.widget, candidate.control));
+          absorbedByMeta ||
+          (candidate != null &&
+              hasMeaningfulViewportExposure &&
+              _ownsDescendantScope(
+                element.widget,
+                candidate.supportedCommands,
+                candidate.control,
+              ));
       if (candidate != null &&
           (includeClippedTargets || hasMeaningfulViewportExposure)) {
         discoveredTargets.add(
@@ -279,16 +290,18 @@ final class CockpitNativeTargetDiscovery {
           parent: parent,
         );
         for (final virtualTarget in inspection.virtualTargets) {
-          discoveredTargets.add(
-            _buildVirtualTarget(
-              element,
-              virtualTarget: virtualTarget,
-              routeName: targetRouteName,
-              path: path,
-              coveredByOverlay: coveredByOverlay,
-              ancestors: ancestors,
-            ),
+          final target = _buildVirtualTarget(
+            element,
+            virtualTarget: virtualTarget,
+            routeName: targetRouteName,
+            path: path,
+            coveredByOverlay: coveredByOverlay,
+            effectiveViewport: effectiveViewport,
+            ancestors: ancestors,
           );
+          if (includeClippedTargets || target.isVisible) {
+            discoveredTargets.add(target);
+          }
         }
       }
       if (policy.stopsTraversal(element)) {
@@ -433,8 +446,11 @@ final class CockpitNativeTargetDiscovery {
       final createsActionableScope =
           candidate != null &&
           hasMeaningfulViewportExposure &&
-          (_hasOwnedInteraction(candidate.supportedCommands) ||
-              _controlOwnsSubtree(element.widget, candidate.control));
+          _ownsDescendantScope(
+            element.widget,
+            candidate.supportedCommands,
+            candidate.control,
+          );
       if (candidate != null && hasMeaningfulViewportExposure) {
         found = true;
         return;
@@ -859,6 +875,17 @@ final class CockpitNativeTargetDiscovery {
         rightKey != null &&
         rightKey.isNotEmpty &&
         leftKey != rightKey &&
+        left.typeName != 'Semantics' &&
+        right.typeName != 'Semantics') {
+      return false;
+    }
+    final leftCockpitId = left.cockpitId;
+    final rightCockpitId = right.cockpitId;
+    if (leftCockpitId != null &&
+        leftCockpitId.isNotEmpty &&
+        rightCockpitId != null &&
+        rightCockpitId.isNotEmpty &&
+        leftCockpitId != rightCockpitId &&
         left.typeName != 'Semantics' &&
         right.typeName != 'Semantics') {
       return false;
@@ -1454,7 +1481,30 @@ final class CockpitNativeTargetDiscovery {
         textInputHandler != null ||
         gestureTapFallback ||
         gestureCommands.isNotEmpty;
-    if (semantics == null &&
+    final isDragOnlyGestureWrapper =
+        (widget is GestureDetector || widget is RawGestureDetector) &&
+        tapHandler == null &&
+        longPressHandler == null &&
+        doubleTapHandler == null &&
+        gestureCommands.isNotEmpty &&
+        !_hasPrimaryNonDragCommand(gestureCommands);
+    if (isDragOnlyGestureWrapper) {
+      // A drag/swipe-only GestureDetector shares its child's RenderObject, so
+      // debugSemantics with inheritedFromAncestor == false can reflect a
+      // descendant Checkbox/InkWell rather than this wrapper. Only accept
+      // semantics explicitly inherited from an enclosing Semantics wrapper
+      // (such as BrandSlider).
+      semantics =
+          resolvedSemantics != null &&
+              resolvedSemantics.inheritedFromAncestor &&
+              !resolvedSemantics.isRouteScope &&
+              resolvedSemantics.tightlyWraps(
+                element,
+                elementBounds: _globalBoundsFor(element, session),
+              )
+          ? resolvedSemantics
+          : null;
+    } else if (semantics == null &&
         resolvedSemantics != null &&
         resolvedSemantics.inheritedFromAncestor &&
         rawDirectHandlers &&
@@ -1591,10 +1641,21 @@ final class CockpitNativeTargetDiscovery {
           !_hasAnyMetadata(metadata)) {
         return null;
       }
-      final promotedOwner = _promoteCustomWidgetOwner(element, session);
+      final promotedOwner = _promoteCustomWidgetOwner(
+        element,
+        session,
+        supportedCommands: supportedCommands,
+        control: control,
+      );
       final keyValue = metadata.keyValue ?? promotedOwner?.keyValue;
       final semanticId = metadata.semanticId ?? promotedOwner?.semanticId;
-      final explicitRole = semantics?.inferredRole ?? promotedOwner?.role;
+      final explicitRole =
+          semantics?.inferredRole ??
+          promotedOwner?.role ??
+          (supportedCommands.contains(CockpitCommandType.tap) &&
+                  _wrapsTabItem(element)
+              ? 'tab'
+              : null);
       final textParts = <String>{
         ..._locatorTextParts(element, primaryText: metadata.text),
         if (metadata.externalLabel != null &&
@@ -1796,17 +1857,29 @@ final class CockpitNativeTargetDiscovery {
       return null;
     }
 
-    final enabled = meta.enabled ?? true;
+    final wrappedControl =
+        !isContainerMeta &&
+            (isControlMetaRole || role == null) &&
+            !hasMetaHandlers
+        ? _singleWrappedControlTarget(
+            element,
+            routeName: routeName,
+            path: path,
+            pointerBlocked: pointerBlocked,
+            coveredByOverlay: coveredByOverlay,
+            session: session,
+          )
+        : null;
+    final wrapped = wrappedControl?.target;
+    final childEnabled = wrapped?.control?.enabled ?? true;
+    final enabled = hasMetaHandlers
+        ? (meta.enabled ?? true)
+        : (meta.enabled ?? true) && childEnabled;
     final allowActions = enabled && !pointerBlocked;
     final supportedCommands = <CockpitCommandType>{
       if (allowActions) ...meta.supportedCommands,
-      if (allowActions &&
-          (meta.onTap != null ||
-              (!isContainerMeta &&
-                  isControlMetaRole &&
-                  !hasMetaHandlers &&
-                  meta.supportedCommands.isEmpty)))
-        CockpitCommandType.tap,
+      if (allowActions && wrapped != null) ...wrapped.supportedCommands,
+      if (allowActions && meta.onTap != null) CockpitCommandType.tap,
       if (allowActions && meta.onLongPress != null)
         CockpitCommandType.longPress,
       if (allowActions && meta.onDoubleTap != null)
@@ -1818,24 +1891,48 @@ final class CockpitNativeTargetDiscovery {
 
     if (actionableOwner != null &&
         (pointerBlocked ||
-            (supportedCommands.isEmpty && !hasMetaControlState))) {
+            (supportedCommands.isEmpty &&
+                !hasMetaControlState &&
+                wrapped?.control == null))) {
       return null;
     }
 
-    final control =
-        hasMetaControlState ||
-            (!isContainerMeta && supportedCommands.isNotEmpty)
+    if (wrappedControl != null) {
+      session.absorbedMetaElements.add(wrappedControl.element);
+    }
+
+    final mergedControl = hasMetaControlState || wrapped?.control != null
         ? CockpitControlState(
             enabled: enabled,
-            selected: meta.selected,
-            checked: meta.checked,
-            value: meta.value,
+            selected: meta.selected ?? wrapped?.control?.selected,
+            checked: meta.checked ?? wrapped?.control?.checked,
+            focused: wrapped?.control?.focused ?? false,
+            readOnly: wrapped?.control?.readOnly ?? false,
+            obscured: wrapped?.control?.obscured ?? false,
+            value: meta.value ?? wrapped?.control?.value,
           )
+        : (!isContainerMeta && supportedCommands.isNotEmpty)
+        ? CockpitControlState(enabled: enabled)
         : null;
-    final semanticId = _firstNonEmpty(<String?>[metaId, keyValue]);
-    final text = _firstNonEmpty(<String?>[label, valueText]);
+    final effectiveKeyValue = _firstNonEmpty(<String?>[
+      keyValue,
+      wrapped?.keyValue,
+    ]);
+    final cockpitId = _firstNonEmpty(<String?>[
+      metaId,
+      wrapped?.cockpitId,
+      effectiveKeyValue,
+    ]);
+    final semanticId = _firstNonEmpty(<String?>[
+      metaId,
+      wrapped?.semanticId,
+      effectiveKeyValue,
+    ]);
+    final text = _firstNonEmpty(<String?>[label, valueText, wrapped?.text]);
     final textParts = <String>{
       if (valueText != null && valueText != text) valueText,
+      if (wrapped?.text != null && wrapped!.text != text) wrapped.text!,
+      if (wrapped != null) ...wrapped.textParts.where((part) => part != text),
       if (!isContainerMeta) ..._locatorTextParts(element, primaryText: text),
     };
     final typeName = _typeNameFor(element, session);
@@ -1848,42 +1945,121 @@ final class CockpitNativeTargetDiscovery {
         bestLabel: _firstNonEmpty(<String?>[
           metaId,
           label,
-          keyValue,
+          effectiveKeyValue,
           valueText,
+          wrapped?.displayLabel,
         ]),
       ),
-      cockpitId: _firstNonEmpty(<String?>[metaId, keyValue]),
+      cockpitId: cockpitId,
       semanticId: semanticId,
-      keyValue: keyValue,
+      keyValue: effectiveKeyValue,
       text: text,
       textParts: textParts,
-      tooltip: hint,
+      tooltip: _firstNonEmpty(<String?>[hint, wrapped?.tooltip]),
       typeName: typeName,
-      role: role,
+      role: role ?? wrapped?.role,
       path: _locatorPathForElement(element, session),
-      scrollablePath: scrollableMetadata.path,
-      scrollableKeyValue: scrollableMetadata.keyValue,
-      scrollableTypeName: scrollableMetadata.typeName,
+      scrollablePath: scrollableMetadata.path ?? wrapped?.scrollablePath,
+      scrollableKeyValue:
+          scrollableMetadata.keyValue ?? wrapped?.scrollableKeyValue,
+      scrollableTypeName:
+          scrollableMetadata.typeName ?? wrapped?.scrollableTypeName,
       routeName: routeName ?? '',
       coveredByOverlay: coveredByOverlay,
       supportedCommands: supportedCommands,
-      control: control,
+      control: mergedControl,
       locatorAncestors: _extractLocatorAncestors(
         element,
         routeName: routeName,
         session: session,
         parent: parent,
       ),
-      onTap: allowActions ? meta.onTap : null,
-      onLongPress: allowActions ? meta.onLongPress : null,
-      onDoubleTap: allowActions ? meta.onDoubleTap : null,
-      onSemanticIncrease: allowActions ? meta.onIncrease : null,
-      onSemanticDecrease: allowActions ? meta.onDecrease : null,
-      onSemanticDismiss: allowActions ? meta.onDismiss : null,
-      diagnosticNodeProvider: () => element,
-      geometryProvider: () =>
-          CockpitTargetGeometryResolver.maybeFromElement(element),
+      onTap: allowActions ? (meta.onTap ?? wrapped?.onTap) : null,
+      onLongPress: allowActions
+          ? (meta.onLongPress ?? wrapped?.onLongPress)
+          : null,
+      onDoubleTap: allowActions
+          ? (meta.onDoubleTap ?? wrapped?.onDoubleTap)
+          : null,
+      onEnterText: allowActions ? wrapped?.onEnterText : null,
+      onTextInput: allowActions ? wrapped?.onTextInput : null,
+      onSemanticTap: allowActions ? wrapped?.onSemanticTap : null,
+      onSemanticLongPress: allowActions ? wrapped?.onSemanticLongPress : null,
+      onSemanticEnterText: allowActions ? wrapped?.onSemanticEnterText : null,
+      onSemanticTextInput: allowActions ? wrapped?.onSemanticTextInput : null,
+      onSemanticShowOnScreen: wrapped?.onSemanticShowOnScreen,
+      onSemanticIncrease: allowActions
+          ? (meta.onIncrease ?? wrapped?.onSemanticIncrease)
+          : null,
+      onSemanticDecrease: allowActions
+          ? (meta.onDecrease ?? wrapped?.onSemanticDecrease)
+          : null,
+      onSemanticDismiss: allowActions
+          ? (meta.onDismiss ?? wrapped?.onSemanticDismiss)
+          : null,
+      diagnosticNodeProvider:
+          wrapped?.diagnosticNodeProvider ?? (() => element),
+      geometryProvider:
+          wrapped?.geometryProvider ??
+          (() => CockpitTargetGeometryResolver.maybeFromElement(element)),
     );
+  }
+
+  ({Element element, CockpitTarget target})? _singleWrappedControlTarget(
+    Element metaElement, {
+    required String? routeName,
+    required String path,
+    required bool pointerBlocked,
+    required bool coveredByOverlay,
+    required _DiscoverySession session,
+  }) {
+    const maxVisited = 64;
+    var visited = 0;
+    ({Element element, CockpitTarget target})? found;
+    var aborted = false;
+
+    void visit(Element node, Element parent, String nodePath) {
+      if (aborted || visited >= maxVisited || !node.mounted) {
+        return;
+      }
+      visited += 1;
+      if (node.widget is CockpitTargetMeta) {
+        aborted = true;
+        return;
+      }
+      final candidate = _buildTarget(
+        node,
+        routeName: routeName,
+        path: nodePath,
+        parent: parent,
+        actionableOwner: null,
+        pointerBlocked: pointerBlocked,
+        coveredByOverlay: coveredByOverlay,
+        session: session,
+      );
+      if (candidate != null &&
+          (candidate.supportedCommands.isNotEmpty ||
+              candidate.control != null)) {
+        if (found != null) {
+          aborted = true;
+          return;
+        }
+        found = (element: node, target: candidate);
+        return;
+      }
+      var childIndex = 0;
+      node.visitChildElements((child) {
+        visit(child, node, '$nodePath.$childIndex');
+        childIndex += 1;
+      });
+    }
+
+    var childIndex = 0;
+    metaElement.visitChildElements((child) {
+      visit(child, metaElement, '$path.$childIndex');
+      childIndex += 1;
+    });
+    return aborted ? null : found;
   }
 
   CockpitTarget _copyWithVisibility(
@@ -2081,10 +2257,39 @@ final class CockpitNativeTargetDiscovery {
     required String? routeName,
     required String path,
     required bool coveredByOverlay,
+    required Rect? effectiveViewport,
     required List<CockpitSnapshotAncestor> ancestors,
   }) {
     final typeName = virtualTarget.role ?? 'virtualTarget';
     final textValue = virtualTarget.value ?? virtualTarget.label;
+    final control = virtualTarget.control != null
+        ? CockpitControlState(
+            enabled: virtualTarget.enabled ?? virtualTarget.control!.enabled,
+            selected: virtualTarget.selected ?? virtualTarget.control!.selected,
+            checked: virtualTarget.control!.checked,
+            focused: virtualTarget.control!.focused,
+            readOnly: virtualTarget.control!.readOnly,
+            obscured: virtualTarget.control!.obscured,
+            value: virtualTarget.value ?? virtualTarget.control!.value,
+          )
+        : (virtualTarget.value != null ||
+              virtualTarget.enabled != null ||
+              virtualTarget.selected != null)
+        ? CockpitControlState(
+            enabled: virtualTarget.enabled ?? true,
+            selected: virtualTarget.selected,
+            value: virtualTarget.value,
+          )
+        : null;
+    final rect = virtualTarget.bounds;
+    final isVisible = effectiveViewport == null
+        ? true
+        : _rectHasMeaningfulExposure(
+            rect,
+            effectiveViewport,
+            strictVisibility:
+                virtualTarget.supportedCommands.isEmpty && control == null,
+          );
     return CockpitTarget(
       registrationId: _registrationId(
         routeName: routeName,
@@ -2105,16 +2310,14 @@ final class CockpitNativeTargetDiscovery {
       role: virtualTarget.role,
       path: '$path.virtual.${virtualTarget.id}',
       routeName: routeName ?? '',
+      isVisible: isVisible,
       coveredByOverlay: coveredByOverlay,
       supportedCommands: virtualTarget.supportedCommands,
-      control: virtualTarget.value == null
-          ? null
-          : CockpitControlState(value: virtualTarget.value),
+      control: control,
       locatorAncestors: ancestors,
       diagnosticNodeProvider: () => element,
       geometryProvider: () {
         final owner = CockpitTargetGeometryResolver.maybeFromElement(element);
-        final rect = virtualTarget.bounds;
         if (owner == null) {
           return null;
         }
@@ -2131,6 +2334,24 @@ final class CockpitNativeTargetDiscovery {
         );
       },
     );
+  }
+
+  bool _rectHasMeaningfulExposure(
+    Rect bounds,
+    Rect effectiveViewport, {
+    required bool strictVisibility,
+  }) {
+    if (bounds.isEmpty || !bounds.overlaps(effectiveViewport)) {
+      return false;
+    }
+    final intersection = bounds.intersect(effectiveViewport);
+    if (intersection.isEmpty) {
+      return false;
+    }
+    final widthRatio = intersection.width / bounds.width;
+    final heightRatio = intersection.height / bounds.height;
+    final requiredHeightRatio = strictVisibility ? 0.8 : 0.5;
+    return widthRatio >= 0.5 && heightRatio >= requiredHeightRatio;
   }
 
   bool _isControlTarget(CockpitTarget? target) =>
@@ -2150,6 +2371,42 @@ final class CockpitNativeTargetDiscovery {
       return false;
     }
     return _passiveTextForElement(element)?.isNotEmpty == true;
+  }
+
+  bool _hasPrimaryNonDragCommand(Set<CockpitCommandType> commands) =>
+      commands.any(
+        const <CockpitCommandType>{
+          CockpitCommandType.tap,
+          CockpitCommandType.longPress,
+          CockpitCommandType.doubleTap,
+          CockpitCommandType.enterText,
+          CockpitCommandType.focusTextInput,
+          CockpitCommandType.setTextEditingValue,
+          CockpitCommandType.sendTextInputAction,
+          CockpitCommandType.increase,
+          CockpitCommandType.decrease,
+          CockpitCommandType.dismiss,
+        }.contains,
+      );
+
+  bool _ownsDescendantScope(
+    Widget widget,
+    Set<CockpitCommandType> commands,
+    CockpitControlState? control,
+  ) {
+    if (_controlOwnsSubtree(widget, control)) {
+      return true;
+    }
+    if (!_hasOwnedInteraction(commands)) {
+      return false;
+    }
+    // A swipe/drag-only gesture wrapper (such as a swipe-to-delete row) does
+    // not own nested tap/text/control descendants; its own internal
+    // RawGestureDetector and Listener are already suppressed as plumbing.
+    if (widget is GestureDetector || widget is RawGestureDetector) {
+      return _hasPrimaryNonDragCommand(commands);
+    }
+    return true;
   }
 
   bool _hasOwnedInteraction(Set<CockpitCommandType> commands) => commands.any(
@@ -3365,17 +3622,11 @@ final class CockpitNativeTargetDiscovery {
     if (bounds == null) {
       return false;
     }
-    if (!bounds.overlaps(effectiveViewport)) {
-      return false;
-    }
-    final intersection = bounds.intersect(effectiveViewport);
-    if (intersection.isEmpty) {
-      return false;
-    }
-    final widthRatio = intersection.width / bounds.width;
-    final heightRatio = intersection.height / bounds.height;
-    final requiredHeightRatio = strictVisibility ? 0.8 : 0.5;
-    return widthRatio >= 0.5 && heightRatio >= requiredHeightRatio;
+    return _rectHasMeaningfulExposure(
+      bounds,
+      effectiveViewport,
+      strictVisibility: strictVisibility,
+    );
   }
 
   bool _marksViewportBoundary(Element element) {
@@ -3669,34 +3920,6 @@ final class CockpitNativeTargetDiscovery {
     return false;
   }
 
-  /// Whether any strict ancestor of [element] is a Scrollable. Memoized with
-  /// backfill like the semantic-id walk: every member between [element] and
-  /// the resolving ancestor shares the answer, so the chain is paid once per
-  /// session instead of once per gesture candidate.
-  bool _hasScrollableAncestor(Element element, _DiscoverySession session) {
-    final memo = session.scrollableAncestors;
-    if (memo.containsKey(element)) {
-      return memo[element]!;
-    }
-    final pending = <Element>[element];
-    var resolved = false;
-    for (final ancestor in _ancestorChainFor(element)) {
-      if (memo.containsKey(ancestor)) {
-        resolved = memo[ancestor]!;
-        break;
-      }
-      if (ancestor.widget is Scrollable) {
-        resolved = true;
-        break;
-      }
-      pending.add(ancestor);
-    }
-    for (final candidate in pending) {
-      memo[candidate] = resolved;
-    }
-    return resolved;
-  }
-
   /// Infers pointer capabilities from public Flutter widget contracts.
   ///
   /// Custom controls commonly use a GestureDetector/RawGestureDetector or a
@@ -3721,17 +3944,10 @@ final class CockpitNativeTargetDiscovery {
       final hasTap =
           widget.onTapDown != null ||
           widget.onTapUp != null ||
-          widget.onSecondaryTap != null ||
-          widget.onSecondaryTapUp != null ||
           (includeInferredInteraction &&
               (widget.onTap != null ||
                   widget.onTapMove != null ||
-                  widget.onTapCancel != null ||
-                  widget.onSecondaryTapDown != null ||
-                  widget.onSecondaryTapCancel != null ||
-                  widget.onTertiaryTapDown != null ||
-                  widget.onTertiaryTapUp != null ||
-                  widget.onTertiaryTapCancel != null));
+                  widget.onTapCancel != null));
       if (hasTap) commands.add(CockpitCommandType.tap);
 
       final hasDoubleTap =
@@ -3792,8 +4008,7 @@ final class CockpitNativeTargetDiscovery {
     } else if (widget is RawGestureDetector) {
       // Scrollable and standard gesture wrappers build private/internal
       // RawGestureDetector nodes that are not user controls.
-      if (_hasScrollableAncestor(element, session) ||
-          _isFrameworkPlumbingRawGestureDetector(element, session)) {
+      if (_isFrameworkPlumbingRawGestureDetector(element, session)) {
         return commands;
       }
       for (final type in widget.gestures.keys) {
@@ -3822,7 +4037,8 @@ final class CockpitNativeTargetDiscovery {
         }
       }
     } else if (widget is Listener) {
-      if (widget.onPointerUp != null &&
+      if (widget.onPointerDown != null &&
+          widget.onPointerUp != null &&
           !_isFrameworkPlumbingListener(element, session) &&
           _hasListenerAddressableSignal(element, session)) {
         commands.add(CockpitCommandType.tap);
@@ -4232,7 +4448,8 @@ final class CockpitNativeTargetDiscovery {
     for (final ancestor in _ancestorChainFor(element)) {
       if (depth >= 6) break;
       final widget = ancestor.widget;
-      if (widget is GestureDetector ||
+      if (widget is Scrollable ||
+          widget is GestureDetector ||
           widget is EditableText ||
           widget is TextField ||
           widget is TextFormField ||
@@ -4248,7 +4465,9 @@ final class CockpitNativeTargetDiscovery {
         return true;
       }
       final typeName = _typeNameFor(ancestor, session);
-      if (typeName == 'TextSelectionGestureDetector' ||
+      if (typeName == '_ScrollableScope' ||
+          typeName == '_ScrollSemantics' ||
+          typeName == 'TextSelectionGestureDetector' ||
           typeName == 'MaterialApp' ||
           typeName == 'WidgetsApp' ||
           typeName == 'Overlay' ||
@@ -4256,6 +4475,16 @@ final class CockpitNativeTargetDiscovery {
           typeName == 'Scrollbar' ||
           typeName == 'RawTooltip') {
         return true;
+      }
+      // Scrollable wraps its internal RawGestureDetector directly in a
+      // wheel-only Listener inside _ScrollableScope.
+      if (widget is Listener &&
+          depth == 0 &&
+          widget.onPointerSignal != null &&
+          widget.onPointerDown == null &&
+          widget.onPointerUp == null) {
+        depth += 1;
+        continue;
       }
       if (widget is RenderObjectWidget &&
           !_isTransparentPlumbingWrapper(widget, typeName)) {
@@ -4283,10 +4512,12 @@ final class CockpitNativeTargetDiscovery {
     Element element,
     _DiscoverySession session,
   ) {
+    if (_hasMultipleInteractiveDescendants(element)) {
+      return false;
+    }
     if (_keyValueForElement(element) != null ||
         _semanticIdForElement(element, session) != null ||
-        _tooltipForElement(element, session) != null ||
-        _collectDescendantText(element)?.isNotEmpty == true) {
+        _tooltipForElement(element, session) != null) {
       return true;
     }
     final resolved = cockpitResolveSemanticsTargetInfo(element);
@@ -4315,11 +4546,143 @@ final class CockpitNativeTargetDiscovery {
         break;
       }
     }
-    return false;
+    return _hasConciseListenerSubtreeText(element);
+  }
+
+  bool _hasMultipleInteractiveDescendants(Element root) {
+    var count = 0;
+    void visit(Element node) {
+      if (count >= 2 || !node.mounted) return;
+      final widget = node.widget;
+      final isInteractive =
+          widget is ButtonStyleButton ||
+          widget is IconButton ||
+          widget is FloatingActionButton ||
+          widget is CupertinoButton ||
+          widget is ListTile ||
+          widget is CheckboxListTile ||
+          widget is SwitchListTile ||
+          widget is RadioListTile ||
+          widget is Checkbox ||
+          widget is Switch ||
+          widget is Radio ||
+          widget is Slider ||
+          widget is RangeSlider ||
+          widget is CupertinoSlider ||
+          widget is CupertinoSwitch ||
+          widget is CupertinoCheckbox ||
+          widget is CupertinoRadio ||
+          widget is TextField ||
+          widget is TextFormField ||
+          widget is CupertinoTextField ||
+          widget is CupertinoSearchTextField ||
+          widget is EditableText ||
+          widget is PopupMenuButton ||
+          widget is DropdownButton ||
+          widget is ChoiceChip ||
+          widget is FilterChip ||
+          widget is ActionChip ||
+          widget is InputChip ||
+          (widget is GestureDetector &&
+              (widget.onTap != null ||
+                  widget.onTapUp != null ||
+                  widget.onTapDown != null ||
+                  widget.onLongPress != null ||
+                  widget.onDoubleTap != null)) ||
+          (widget is RawGestureDetector && widget.gestures.isNotEmpty) ||
+          (widget is InkResponse &&
+              (widget.onTap != null ||
+                  widget.onLongPress != null ||
+                  widget.onDoubleTap != null)) ||
+          (widget is Listener &&
+              widget.onPointerDown != null &&
+              widget.onPointerUp != null);
+      if (isInteractive) {
+        count += 1;
+        return;
+      }
+      node.visitChildElements(visit);
+    }
+
+    root.visitChildElements(visit);
+    return count >= 2;
+  }
+
+  bool _hasConciseListenerSubtreeText(Element root) {
+    var textWidgetCount = 0;
+    var hasText = false;
+    void visit(Element node) {
+      if (textWidgetCount > 3 || !node.mounted) return;
+      final widget = node.widget;
+      if (widget is Text || widget is RichText) {
+        final text = _textFromWidget(widget);
+        if (text != null && text.isNotEmpty) {
+          hasText = true;
+          textWidgetCount += 1;
+        }
+        return;
+      }
+      node.visitChildElements(visit);
+    }
+
+    root.visitChildElements(visit);
+    return hasText && textWidgetCount <= 3;
+  }
+
+  bool _wrapsTabItem(Element element) {
+    if (element.widget is! InkWell &&
+        element.widget is! InkResponse &&
+        element.widget is! GestureDetector) {
+      return false;
+    }
+    var insideTabBar = false;
+    for (final ancestor in _ancestorChainFor(element)) {
+      final widget = ancestor.widget;
+      if (widget is TabBar) {
+        insideTabBar = true;
+        break;
+      }
+      if (widget is TabBarView ||
+          widget is Scaffold ||
+          widget is Navigator ||
+          widget is Overlay) {
+        break;
+      }
+    }
+    if (!insideTabBar) {
+      return false;
+    }
+    var found = false;
+    var visited = 0;
+    void visit(Element node) {
+      if (found || visited >= 128 || !node.mounted) return;
+      visited += 1;
+      final widget = node.widget;
+      if (widget is Tab) {
+        found = true;
+        return;
+      }
+      if (widget is TabBar ||
+          widget is TabBarView ||
+          widget is Scaffold ||
+          widget is Navigator ||
+          widget is Overlay) {
+        return;
+      }
+      node.visitChildElements(visit);
+    }
+
+    element.visitChildElements(visit);
+    return found;
   }
 
   ({String? keyValue, String? semanticId, String? role})?
-  _promoteCustomWidgetOwner(Element element, _DiscoverySession session) {
+  _promoteCustomWidgetOwner(
+    Element element,
+    _DiscoverySession session, {
+    required Set<CockpitCommandType> supportedCommands,
+    required CockpitControlState? control,
+  }) {
     final widget = element.widget;
     final isGenericInteractive =
         widget is GestureDetector ||
@@ -4364,7 +4727,11 @@ final class CockpitNativeTargetDiscovery {
           !_frameworkWrapperTypeNames.contains(typeName)) {
         keyValue ??= _keyValueForElement(ancestor);
         semanticId ??= _semanticIdFromWidget(ancestorWidget);
-        role ??= cockpitInferTargetRole(typeName: typeName);
+        role ??= cockpitInferTargetRole(
+          typeName: typeName,
+          supportedCommands: supportedCommands,
+          control: control,
+        );
         if (keyValue != null && role != null) {
           break;
         }
@@ -4400,7 +4767,14 @@ final class CockpitNativeTargetDiscovery {
           widget is Dialog ||
           widget is AlertDialog ||
           widget is SimpleDialog ||
-          widget is CupertinoAlertDialog) {
+          widget is CupertinoAlertDialog ||
+          widget is Card ||
+          widget is ExpansionTile ||
+          widget is BottomSheet ||
+          widget is TabBarView ||
+          widget is PageView ||
+          widget is CockpitTargetMeta ||
+          widget is FormField) {
         break;
       }
       if (widget is Flex) {
@@ -4412,7 +4786,11 @@ final class CockpitNativeTargetDiscovery {
         ancestor.visitChildElements(children.add);
         final index = children.indexOf(previous);
         if (index > 0) {
-          final label = _extractConciseLabelText(children[index - 1]);
+          var labelIndex = index - 1;
+          if (labelIndex > 0 && _isPureSpacerSizedBox(children[labelIndex])) {
+            labelIndex -= 1;
+          }
+          final label = _extractConciseLabelText(children[labelIndex]);
           if (label != null) {
             return label;
           }
@@ -4421,6 +4799,11 @@ final class CockpitNativeTargetDiscovery {
       previous = ancestor;
     }
     return null;
+  }
+
+  bool _isPureSpacerSizedBox(Element element) {
+    final widget = element.widget;
+    return widget is SizedBox && widget.child == null;
   }
 
   bool _hasMultipleEditableTexts(Element root) {
@@ -4448,8 +4831,19 @@ final class CockpitNativeTargetDiscovery {
       if (widget is EditableText ||
           widget is ButtonStyleButton ||
           widget is IconButton ||
+          widget is CupertinoButton ||
+          widget is ListTile ||
+          widget is ChoiceChip ||
+          widget is FilterChip ||
+          widget is ActionChip ||
+          widget is CheckboxListTile ||
+          widget is SwitchListTile ||
           widget is GestureDetector ||
-          widget is InkResponse) {
+          widget is RawGestureDetector ||
+          widget is Listener ||
+          widget is InkResponse ||
+          widget is PopupMenuButton ||
+          widget is DropdownButton) {
         aborted = true;
         return;
       }
@@ -4490,7 +4884,7 @@ final class CockpitNativeTargetDiscovery {
   }) {
     final obscured = isTextInput && _isObscuredTextInput(element);
     final inputLabel = _inputLabelForElement(element, session);
-    final externalInputLabel = isTextInput
+    final externalInputLabel = isTextInput && inputLabel == null
         ? _externalSiblingInputLabel(element)
         : null;
     final inputError = _inputErrorForElement(element, session);
@@ -5569,8 +5963,9 @@ final class _DiscoverySession {
   final Map<Element, Element?> nearestScrollables =
       Map<Element, Element?>.identity();
 
-  /// Whether any strict ancestor is a Scrollable, per element.
-  final Map<Element, bool> scrollableAncestors = Map<Element, bool>.identity();
+  /// Child control elements already absorbed into an enclosing
+  /// [CockpitTargetMeta] target so they are not emitted twice.
+  final Set<Element> absorbedMetaElements = Set<Element>.identity();
 
   /// First non-empty key on a scrollable or its ancestors, per element.
   final Map<Element, String?> scrollableKeyValues =

@@ -11,7 +11,11 @@ void main() {
       var filledTapped = 0;
       var textTapped = 0;
       var iconTapped = 0;
+      var driftOpened = 0;
+      var briefOpened = 0;
       var navIndex = 0;
+      final searchController = TextEditingController();
+      addTearDown(searchController.dispose);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -37,9 +41,10 @@ void main() {
                 ),
                 body: ListView(
                   children: [
-                    const TextField(
-                      key: ValueKey('search-field'),
-                      decoration: InputDecoration(labelText: 'Search'),
+                    TextField(
+                      key: const ValueKey('search-field'),
+                      controller: searchController,
+                      decoration: const InputDecoration(labelText: 'Search'),
                     ),
                     FilledButton(
                       key: const ValueKey('save-filled'),
@@ -78,7 +83,7 @@ void main() {
                             const Text('Verify Drift world seed'),
                             FilledButton(
                               key: const ValueKey('drift-open'),
-                              onPressed: () {},
+                              onPressed: () => driftOpened += 1,
                               child: const Text('Open'),
                             ),
                           ],
@@ -93,7 +98,7 @@ void main() {
                             const Text('Queue brief summary'),
                             FilledButton(
                               key: const ValueKey('brief-open'),
-                              onPressed: () {},
+                              onPressed: () => briefOpened += 1,
                               child: const Text('Open'),
                             ),
                           ],
@@ -112,14 +117,22 @@ void main() {
       final surface = tester.state<CockpitSurfaceState>(
         find.byType(CockpitSurface),
       );
-
-      final filled = surface.probeVisibleLocator(
-        CockpitSelector.parse('btn["Save changes"]'),
-        requiredCommand: CockpitCommandType.tap,
+      final executor = InAppCockpitCommandExecutor(
+        registry: surface.registry,
+        snapshotProvider: surface.snapshot,
+        locatorProbe: surface.probeVisibleLocator,
+        waitTickHandler: tester.pump,
+        postActionSettler: tester.pumpAndSettle,
       );
-      expect(filled.isSuccess, isTrue, reason: '${filled.error?.details}');
-      expect(filled.target?.keyValue, 'save-filled');
-      filled.target!.onTap?.call();
+
+      final filled = await executor.execute(
+        CockpitCommand(
+          commandId: 'tap-filled',
+          commandType: CockpitCommandType.tap,
+          locator: CockpitSelector.parse('btn["Save changes"]'),
+        ),
+      );
+      expect(filled.success, isTrue, reason: '${filled.error?.details}');
       expect(filledTapped, 1);
 
       final containsBtn = surface.probeVisibleLocator(
@@ -154,30 +167,36 @@ void main() {
       );
       expect(containsText.target?.text, contains('Queue brief'));
 
-      final textBtn = surface.probeVisibleLocator(
-        CockpitSelector.parse('btn["Cancel"]'),
-        requiredCommand: CockpitCommandType.tap,
+      final textBtn = await executor.execute(
+        CockpitCommand(
+          commandId: 'tap-cancel',
+          commandType: CockpitCommandType.tap,
+          locator: CockpitSelector.parse('btn["Cancel"]'),
+        ),
       );
-      expect(textBtn.isSuccess, isTrue, reason: '${textBtn.error?.details}');
-      expect(textBtn.target?.keyValue, 'cancel-btn');
-      textBtn.target!.onTap?.call();
+      expect(textBtn.success, isTrue, reason: '${textBtn.error?.details}');
       expect(textTapped, 1);
 
-      final iconBtn = surface.probeVisibleLocator(
-        CockpitSelector.parse('btn["Delete item"]'),
-        requiredCommand: CockpitCommandType.tap,
+      final iconBtn = await executor.execute(
+        CockpitCommand(
+          commandId: 'tap-delete',
+          commandType: CockpitCommandType.tap,
+          locator: CockpitSelector.parse('btn["Delete item"]'),
+        ),
       );
-      expect(iconBtn.isSuccess, isTrue, reason: '${iconBtn.error?.details}');
-      expect(iconBtn.target?.keyValue, 'delete-icon');
-      iconBtn.target!.onTap?.call();
+      expect(iconBtn.success, isTrue, reason: '${iconBtn.error?.details}');
       expect(iconTapped, 1);
 
-      final search = surface.probeVisibleLocator(
-        CockpitSelector.parse('input["Search"]'),
-        requiredCommand: CockpitCommandType.enterText,
+      final search = await executor.execute(
+        CockpitCommand(
+          commandId: 'type-search',
+          commandType: CockpitCommandType.enterText,
+          locator: CockpitSelector.parse('input["Search"]'),
+          parameters: const <String, Object?>{'text': 'audit'},
+        ),
       );
-      expect(search.isSuccess, isTrue, reason: '${search.error?.details}');
-      expect(search.target?.keyValue, 'search-field');
+      expect(search.success, isTrue, reason: '${search.error?.details}');
+      expect(searchController.text, 'audit');
 
       final inboxTab = surface.probeVisibleLocator(
         CockpitSelector.parse('tab["Inbox"]'),
@@ -189,39 +208,51 @@ void main() {
         contains(CockpitCommandType.tap),
       );
 
-      final doneTab = surface.probeVisibleLocator(
-        CockpitSelector.parse('tab["Done"]'),
-        requiredCommand: CockpitCommandType.tap,
+      final doneTab = await executor.execute(
+        CockpitCommand(
+          commandId: 'tap-done-tab',
+          commandType: CockpitCommandType.tap,
+          locator: CockpitSelector.parse('tab["Done"]'),
+        ),
       );
-      expect(doneTab.isSuccess, isTrue, reason: '${doneTab.error?.details}');
-      doneTab.target!.onTap?.call();
-      await tester.pumpAndSettle();
+      expect(doneTab.success, isTrue, reason: '${doneTab.error?.details}');
       expect(navIndex, 1);
 
-      final check = surface.probeVisibleLocator(
-        CockpitSelector.parse('check["High priority"]'),
-        requiredCommand: CockpitCommandType.tap,
+      final check = await executor.execute(
+        CockpitCommand(
+          commandId: 'toggle-check',
+          commandType: CockpitCommandType.tap,
+          locator: CockpitSelector.parse('check["High priority"]'),
+        ),
       );
-      expect(check.isSuccess, isTrue, reason: '${check.error?.details}');
-      expect(check.target?.keyValue, 'high-check');
+      expect(check.success, isTrue, reason: '${check.error?.details}');
+      expect(checked, isTrue);
 
-      final toggle = surface.probeVisibleLocator(
-        CockpitSelector.parse('switch["Compact mode"]'),
-        requiredCommand: CockpitCommandType.tap,
+      final toggle = await executor.execute(
+        CockpitCommand(
+          commandId: 'toggle-switch',
+          commandType: CockpitCommandType.tap,
+          locator: CockpitSelector.parse('switch["Compact mode"]'),
+        ),
       );
-      expect(toggle.isSuccess, isTrue, reason: '${toggle.error?.details}');
-      expect(toggle.target?.keyValue, 'compact-switch');
+      expect(toggle.success, isTrue, reason: '${toggle.error?.details}');
+      expect(switched, isTrue);
 
-      final driftOpenBtn = surface.probeVisibleLocator(
-        CockpitSelector.parse('"Verify Drift world seed" >> btn["Open"]'),
-        requiredCommand: CockpitCommandType.tap,
+      final driftOpenBtn = await executor.execute(
+        CockpitCommand(
+          commandId: 'tap-drift-open',
+          commandType: CockpitCommandType.tap,
+          locator: CockpitSelector.parse(
+            '"Verify Drift world seed" >> btn["Open"]',
+          ),
+        ),
       );
       expect(
-        driftOpenBtn.isSuccess,
+        driftOpenBtn.success,
         isTrue,
         reason: '${driftOpenBtn.error?.details}',
       );
-      expect(driftOpenBtn.target?.keyValue, 'drift-open');
+      expect(driftOpened, 1);
 
       final driftOpenText = surface.probeVisibleLocator(
         CockpitSelector.parse('"Verify Drift world seed" >> "Open"'),
@@ -233,16 +264,15 @@ void main() {
       );
       expect(driftOpenText.target?.keyValue, 'drift-open');
 
-      final briefOpen = surface.probeVisibleLocator(
-        CockpitSelector.parse('*"Queue brief" >> btn["Open"]'),
-        requiredCommand: CockpitCommandType.tap,
+      final briefOpen = await executor.execute(
+        CockpitCommand(
+          commandId: 'tap-brief-open',
+          commandType: CockpitCommandType.tap,
+          locator: CockpitSelector.parse('*"Queue brief" >> btn["Open"]'),
+        ),
       );
-      expect(
-        briefOpen.isSuccess,
-        isTrue,
-        reason: '${briefOpen.error?.details}',
-      );
-      expect(briefOpen.target?.keyValue, 'brief-open');
+      expect(briefOpen.success, isTrue, reason: '${briefOpen.error?.details}');
+      expect(briefOpened, 1);
     },
   );
 
@@ -319,6 +349,8 @@ void main() {
     var selectedTab = 0;
     var radioValue = 'daily';
     var volume = 0.5;
+    var firstOpened = 0;
+    var secondOpened = 0;
 
     await tester.pumpWidget(
       MaterialApp(
@@ -371,7 +403,7 @@ void main() {
                           const Text('Shared title'),
                           FilledButton(
                             key: const ValueKey('first-open'),
-                            onPressed: () {},
+                            onPressed: () => firstOpened += 1,
                             child: const Text('Open'),
                           ),
                         ],
@@ -383,7 +415,7 @@ void main() {
                           const Text('Shared title'),
                           FilledButton(
                             key: const ValueKey('second-open'),
-                            onPressed: () {},
+                            onPressed: () => secondOpened += 1,
                             child: const Text('Open'),
                           ),
                         ],
@@ -402,46 +434,57 @@ void main() {
     final surface = tester.state<CockpitSurfaceState>(
       find.byType(CockpitSurface),
     );
+    final executor = InAppCockpitCommandExecutor(
+      registry: surface.registry,
+      snapshotProvider: surface.snapshot,
+      locatorProbe: surface.probeVisibleLocator,
+      waitTickHandler: tester.pump,
+      postActionSettler: tester.pumpAndSettle,
+    );
 
-    final detailsTab = surface.probeVisibleLocator(
-      CockpitSelector.parse('tab["Details"]'),
-      requiredCommand: CockpitCommandType.tap,
+    final detailsTab = await executor.execute(
+      CockpitCommand(
+        commandId: 'tap-details-tab',
+        commandType: CockpitCommandType.tap,
+        locator: CockpitSelector.parse('tab["Details"]'),
+      ),
     );
-    expect(
-      detailsTab.isSuccess,
-      isTrue,
-      reason: '${detailsTab.error?.details}',
-    );
-    detailsTab.target!.onTap?.call();
-    await tester.pumpAndSettle();
+    expect(detailsTab.success, isTrue, reason: '${detailsTab.error?.details}');
     expect(selectedTab, 1);
 
-    final weeklyRadio = surface.probeVisibleLocator(
-      CockpitSelector.parse('radio["Weekly"]'),
-      requiredCommand: CockpitCommandType.tap,
+    final weeklyRadio = await executor.execute(
+      CockpitCommand(
+        commandId: 'tap-weekly-radio',
+        commandType: CockpitCommandType.tap,
+        locator: CockpitSelector.parse('radio["Weekly"]'),
+      ),
     );
     expect(
-      weeklyRadio.isSuccess,
+      weeklyRadio.success,
       isTrue,
       reason: '${weeklyRadio.error?.details}',
     );
-    expect(weeklyRadio.target?.keyValue, 'radio-weekly');
+    expect(radioValue, 'weekly');
 
-    final slider = surface.probeVisibleLocator(
-      CockpitSelector.parse('slider@volume-slider'),
+    final slider = await executor.execute(
+      CockpitCommand(
+        commandId: 'increase-volume',
+        commandType: CockpitCommandType.increase,
+        locator: CockpitSelector.parse('slider@volume-slider'),
+      ),
     );
-    expect(slider.isSuccess, isTrue, reason: '${slider.error?.details}');
-    expect(slider.target?.keyValue, 'volume-slider');
+    expect(slider.success, isTrue, reason: '${slider.error?.details}');
+    expect(volume, greaterThan(0.5));
 
-    final secondOpen = surface.probeVisibleLocator(
-      CockpitSelector.parse('"Shared title" >> btn["Open"]:nth(2)'),
-      requiredCommand: CockpitCommandType.tap,
+    final secondOpen = await executor.execute(
+      CockpitCommand(
+        commandId: 'tap-second-open',
+        commandType: CockpitCommandType.tap,
+        locator: CockpitSelector.parse('"Shared title" >> btn["Open"]:nth(2)'),
+      ),
     );
-    expect(
-      secondOpen.isSuccess,
-      isTrue,
-      reason: '${secondOpen.error?.details}',
-    );
-    expect(secondOpen.target?.keyValue, 'second-open');
+    expect(secondOpen.success, isTrue, reason: '${secondOpen.error?.details}');
+    expect(firstOpened, 0);
+    expect(secondOpened, 1);
   });
 }

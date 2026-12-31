@@ -1005,10 +1005,6 @@ final class CockpitTargetRegistry {
       return false;
     }
     for (final ancestor in target.locatorAncestors) {
-      if (ancestor.role != null &&
-          cockpitCanonicalRole(ancestor.role!) == 'tab') {
-        return true;
-      }
       final typeName = ancestor.typeName;
       final genericIndex = typeName.indexOf('<');
       final base =
@@ -1017,6 +1013,10 @@ final class CockpitTargetRegistry {
               .toLowerCase();
       if (_tabAncestorBoundaries.contains(base)) {
         return false;
+      }
+      if (ancestor.role != null &&
+          cockpitCanonicalRole(ancestor.role!) == 'tab') {
+        return true;
       }
       if (_tabAncestorTypes.contains(base)) {
         return true;
@@ -1051,14 +1051,10 @@ final class CockpitTargetRegistry {
 
   static const Set<String> _tabAncestorTypes = <String>{
     'tab',
-    'tabbar',
     'navigationdestination',
-    'navigationbar',
     'navigationraildestination',
     'navigationdrawerdestination',
     'bottomnavigationbaritem',
-    'bottomnavigationbar',
-    'cupertinotabbar',
   };
 
   static const Set<String> _tabAncestorBoundaries = <String>{

@@ -387,10 +387,21 @@ final class CockpitProjectLayoutResolver {
       );
     } else {
       final candidate = context.join(projectRoot, cockpitDefaultConfigFileName);
+      final shellCandidate = context.join(
+        projectRoot,
+        cockpitDefaultShellDirectory,
+        cockpitDefaultConfigFileName,
+      );
       if (fileSystem.file(candidate).existsSync()) {
         resolvedConfigPath = candidate;
         loadedConfig ??= CockpitProjectConfig.loadFile(
           candidate,
+          fileSystem: fileSystem,
+        );
+      } else if (fileSystem.file(shellCandidate).existsSync()) {
+        resolvedConfigPath = shellCandidate;
+        loadedConfig ??= CockpitProjectConfig.loadFile(
+          shellCandidate,
           fileSystem: fileSystem,
         );
       }

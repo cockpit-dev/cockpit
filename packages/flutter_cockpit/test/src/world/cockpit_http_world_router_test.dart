@@ -145,6 +145,62 @@ void main() {
         CockpitWorldMismatchField.method,
       );
     });
+
+    test('/**/ matches zero or more intermediate segments', () {
+      final router = CockpitHttpWorldRouter(
+        worldName: 'glob-zero',
+        unmatchedPolicy: CockpitWorldUnmatchedPolicy.passthrough,
+        rules: <CockpitWorldHttpRule>[
+          _rule('items', '/api/**/items'),
+          _rule('chained', '/v1/**/a/**/b'),
+          _rule('leading', '/**/health'),
+        ],
+      );
+
+      String? hit(String path) =>
+          switch (router.evaluateHead('GET', Uri.parse('http://a.test$path'))) {
+            CockpitHttpRouteMatched(:final routed) => routed.rule.id,
+            _ => null,
+          };
+
+      expect(hit('/api/items'), 'items');
+      expect(hit('/api/v1/items'), 'items');
+      expect(hit('/api/v1/v2/items'), 'items');
+      expect(hit('/apiitems'), isNull);
+      expect(hit('/api/xitems'), isNull);
+      expect(hit('/v1/a/b'), 'chained');
+      expect(hit('/v1/x/a/b'), 'chained');
+      expect(hit('/v1/a/y/b'), 'chained');
+      expect(hit('/v1/ab'), isNull);
+      expect(hit('/health'), 'leading');
+      expect(hit('/ops/health'), 'leading');
+    });
+
+    test('normalizes default http/https port when uri.port is 0', () {
+      final router = CockpitHttpWorldRouter(
+        worldName: 'ports',
+        unmatchedPolicy: CockpitWorldUnmatchedPolicy.passthrough,
+        rules: <CockpitWorldHttpRule>[
+          _rule('http80', '/plain', host: 'api.test:80'),
+          _rule('https443', '/secure', host: 'api.test:443'),
+        ],
+      );
+
+      expect(
+        router.evaluateHead(
+          'GET',
+          Uri(scheme: 'http', host: 'api.test', port: 0, path: '/plain'),
+        ),
+        isA<CockpitHttpRouteMatched>(),
+      );
+      expect(
+        router.evaluateHead(
+          'GET',
+          Uri(scheme: 'https', host: 'api.test', port: 0, path: '/secure'),
+        ),
+        isA<CockpitHttpRouteMatched>(),
+      );
+    });
   });
 
   group('CockpitHttpWorldHeaders', () {

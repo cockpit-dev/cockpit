@@ -449,14 +449,11 @@ Future<CockpitReportMergeResult> _mergeCanonicalReports(
   }
 
   final merged = merger.merge(reports);
-  final seenAttempts = <String>{};
-  final matchingExecutions = <CockpitTestReportExecution>[
-    for (final execution in executions)
-      if (execution.result.context.runId == merged.runId &&
-          execution.result.context.workspaceId == merged.workspaceId &&
-          seenAttempts.add(execution.result.context.attemptId))
-        execution,
-  ];
+  final matchingExecutions = merger.mergeExecutions(
+    reports,
+    executions,
+    mergedRunId: merged.runId,
+  );
   final mergedBundle = CockpitTestReportBundle(
     generatedAt: merged.finishedAt.toUtc(),
     report: merged,

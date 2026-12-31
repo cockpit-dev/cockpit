@@ -291,7 +291,7 @@ steps:
     action:
       type: appAction
       action: setCompactMode
-      arguments: {enabled: false}
+      arguments: {enabled: true}
   - stepId: describeAppAfterQuickActions
     timeoutMs: 12000
     action: {type: describeApp}
@@ -301,6 +301,35 @@ steps:
       type: captureScreenshot
       artifactName: command-semantic-coverage
       captureOptions: {reason: acceptance, includeSnapshot: true, attachToStep: true, allowFallback: true}
+  - stepId: returnToSettingsForCompactCheck
+    timeoutMs: 12000
+    action: {type: back}
+  - stepId: waitForSettingsForCompactCheck
+    timeoutMs: 12000
+    action:
+      type: waitFor
+      condition: {type: route, route: /settings}
+  - stepId: returnToInboxForCompactCheck
+    timeoutMs: 12000
+    action: {type: back}
+  - stepId: waitForInboxForCompactCheck
+    timeoutMs: 12000
+    action:
+      type: waitFor
+      condition: {type: route, route: /inbox}
+  - stepId: revealCompactModeBadge
+    timeoutMs: 30000
+    action:
+      type: scrollUntilVisible
+      locator: {text: Compact}
+      direction: down
+      maxScrolls: 15
+      durationMs: 200
+      revealAlignment: center
+  - stepId: verifyCompactModeVisible
+    action:
+      type: assertVisible
+      locator: {text: Compact}
 finally:
   - stepId: leaveCommandLab
     timeoutMs: 12000
@@ -327,9 +356,15 @@ finally:
     action:
       type: waitFor
       condition: {type: route, route: /inbox}
+  - stepId: restoreCompactModeQuickAction
+    timeoutMs: 12000
+    action:
+      type: appAction
+      action: setCompactMode
+      arguments: {enabled: false}
   - stepId: restoreThemeModeQuickAction
     timeoutMs: 12000
     action:
       type: appAction
       action: setThemeMode
-      arguments: {mode: light}
+      arguments: {mode: system}

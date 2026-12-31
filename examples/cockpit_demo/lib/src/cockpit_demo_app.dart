@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
@@ -52,6 +53,45 @@ final class CockpitDemoApp extends StatefulWidget {
   /// as the development shell can surface app state and wire extensions.
   final void Function(TodoAppService service)? onServiceReady;
 
+  static const Set<String> _deepLinkRoutes = <String>{
+    '/inbox',
+    '/today',
+    '/completed',
+    '/settings',
+    '/command-lab',
+  };
+
+  /// Normalizes a route string or custom-scheme deep link URI into an app path.
+  static String normalizeRouteName(String? raw) {
+    if (raw == null || raw.isEmpty) {
+      return '/inbox';
+    }
+    final uri = Uri.tryParse(raw);
+    if (uri == null || !uri.hasScheme) {
+      return raw.startsWith('/') ? raw : '/$raw';
+    }
+    final String rawPath;
+    if (uri.host == 'app') {
+      rawPath = uri.path.isEmpty || uri.path == '/' ? '/inbox' : uri.path;
+    } else {
+      rawPath = uri.host.isEmpty ? uri.path : '/${uri.host}${uri.path}';
+    }
+    final normalizedPath = rawPath.isEmpty
+        ? '/inbox'
+        : (rawPath.startsWith('/') ? rawPath : '/$rawPath');
+    return uri.hasQuery ? '$normalizedPath?${uri.query}' : normalizedPath;
+  }
+
+  /// Resolves a deep-link URL to a supported route, or `null` if unknown.
+  static String? resolveDeepLinkRoute(String? raw) {
+    if (raw == null || raw.isEmpty) {
+      return null;
+    }
+    final normalized = normalizeRouteName(raw);
+    final path = Uri.tryParse(normalized)?.path ?? normalized;
+    return _deepLinkRoutes.contains(path) ? normalized : null;
+  }
+
   @override
   State<CockpitDemoApp> createState() => _CockpitDemoAppState();
 }
@@ -76,6 +116,20 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
     syncGateway: _syncGateway,
     clock: widget.nowProvider,
   );
+  late final _CockpitDemoRouteInformationProvider _routeInformationProvider =
+      _CockpitDemoRouteInformationProvider(
+        initialRouteName: widget.initialRouteName,
+        navigatorKeyResolver: () => _navigatorKey,
+      );
+  late final _CockpitDemoRouterDelegate _routerDelegate =
+      _CockpitDemoRouterDelegate(
+        navigatorKeyResolver: () => _navigatorKey,
+        observersResolver: () => widget.navigatorObservers,
+        initialRouteResolver: () => widget.initialRouteName,
+        onGenerateRoute: _buildRoute,
+      );
+  static const _CockpitDemoRouteInformationParser _routeInformationParser =
+      _CockpitDemoRouteInformationParser();
 
   GlobalKey<NavigatorState> get _navigatorKey =>
       widget.navigatorKey ?? _internalNavigatorKey;
@@ -100,6 +154,8 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
 
   @override
   void dispose() {
+    _routeInformationProvider.dispose();
+    _routerDelegate.dispose();
     _service.dispose();
     unawaited(_syncGateway.close());
     if (widget.database == null) {
@@ -113,9 +169,8 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
     return AnimatedBuilder(
       animation: _service,
       builder: (context, _) {
-        return MaterialApp(
+        return MaterialApp.router(
           title: 'Super Cockpit',
-          navigatorKey: _navigatorKey,
           locale: widget.locale,
           supportedLocales: TodoStrings.supportedLocales,
           localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
@@ -129,20 +184,16 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
           themeMode:
               widget.themeModeOverride ??
               _themeModeFor(_service.settingsState.settings),
-          navigatorObservers: widget.navigatorObservers,
-          onGenerateInitialRoutes: (initialRoute) {
-            return <Route<dynamic>>[
-              _buildRoute(RouteSettings(name: widget.initialRouteName)),
-            ];
-          },
-          onGenerateRoute: _buildRoute,
+          routeInformationProvider: _routeInformationProvider,
+          routeInformationParser: _routeInformationParser,
+          routerDelegate: _routerDelegate,
         );
       },
     );
   }
 
   Route<dynamic> _buildRoute(RouteSettings settings) {
-    final normalizedName = _normalizeRouteName(settings.name);
+    final normalizedName = CockpitDemoApp.normalizeRouteName(settings.name);
     final normalizedSettings = normalizedName == settings.name
         ? settings
         : RouteSettings(name: normalizedName, arguments: settings.arguments);
@@ -299,21 +350,6 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
     };
   }
 
-  String _normalizeRouteName(String? raw) {
-    if (raw == null || raw.isEmpty) {
-      return '/inbox';
-    }
-    final uri = Uri.tryParse(raw);
-    if (uri == null || !uri.hasScheme) {
-      return raw.startsWith('/') ? raw : '/$raw';
-    }
-    final rawPath = uri.host.isEmpty ? uri.path : '/${uri.host}${uri.path}';
-    final normalizedPath = rawPath.isEmpty
-        ? '/inbox'
-        : (rawPath.startsWith('/') ? rawPath : '/$rawPath');
-    return uri.hasQuery ? '$normalizedPath?${uri.query}' : normalizedPath;
-  }
-
   Widget _fallbackScreen() {
     return const Scaffold(
       body: Center(child: Text('Unable to load the requested task.')),
@@ -330,5 +366,90 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp> {
       TodoThemePreference.light => ThemeMode.light,
       TodoThemePreference.dark => ThemeMode.dark,
     };
+  }
+}
+
+final class _CockpitDemoRouteInformationProvider
+    extends PlatformRouteInformationProvider {
+  _CockpitDemoRouteInformationProvider({
+    required String initialRouteName,
+    required GlobalKey<NavigatorState> Function() navigatorKeyResolver,
+  }) : _navigatorKeyResolver = navigatorKeyResolver,
+       super(
+         initialRouteInformation: RouteInformation(
+           uri: Uri.parse(initialRouteName),
+         ),
+       );
+
+  final GlobalKey<NavigatorState> Function() _navigatorKeyResolver;
+
+  @override
+  Future<bool> didPushRouteInformation(RouteInformation routeInformation) {
+    return SynchronousFuture<bool>(
+      _handleRoute(routeInformation.uri.toString()),
+    );
+  }
+
+  @override
+  Future<bool> didPushRoute(String route) {
+    return SynchronousFuture<bool>(_handleRoute(route));
+  }
+
+  bool _handleRoute(String raw) {
+    final resolved = CockpitDemoApp.resolveDeepLinkRoute(raw);
+    final navigator = _navigatorKeyResolver().currentState;
+    if (resolved == null || navigator == null) {
+      return false;
+    }
+    unawaited(navigator.pushNamed(resolved));
+    return true;
+  }
+}
+
+final class _CockpitDemoRouteInformationParser
+    extends RouteInformationParser<String> {
+  const _CockpitDemoRouteInformationParser();
+
+  @override
+  Future<String> parseRouteInformation(RouteInformation routeInformation) {
+    return SynchronousFuture<String>(routeInformation.uri.toString());
+  }
+}
+
+final class _CockpitDemoRouterDelegate extends RouterDelegate<String>
+    with ChangeNotifier, PopNavigatorRouterDelegateMixin<String> {
+  _CockpitDemoRouterDelegate({
+    required GlobalKey<NavigatorState> Function() navigatorKeyResolver,
+    required List<NavigatorObserver> Function() observersResolver,
+    required String Function() initialRouteResolver,
+    required Route<dynamic> Function(RouteSettings settings) onGenerateRoute,
+  }) : _navigatorKeyResolver = navigatorKeyResolver,
+       _observersResolver = observersResolver,
+       _initialRouteResolver = initialRouteResolver,
+       _onGenerateRoute = onGenerateRoute;
+
+  final GlobalKey<NavigatorState> Function() _navigatorKeyResolver;
+  final List<NavigatorObserver> Function() _observersResolver;
+  final String Function() _initialRouteResolver;
+  final Route<dynamic> Function(RouteSettings settings) _onGenerateRoute;
+
+  @override
+  GlobalKey<NavigatorState> get navigatorKey => _navigatorKeyResolver();
+
+  @override
+  Widget build(BuildContext context) {
+    return Navigator(
+      key: navigatorKey,
+      observers: _observersResolver(),
+      onGenerateInitialRoutes: (_, _) => <Route<dynamic>>[
+        _onGenerateRoute(RouteSettings(name: _initialRouteResolver())),
+      ],
+      onGenerateRoute: _onGenerateRoute,
+    );
+  }
+
+  @override
+  Future<void> setNewRoutePath(String configuration) {
+    return SynchronousFuture<void>(null);
   }
 }

@@ -1572,6 +1572,318 @@ profiles:
       );
     },
   );
+
+  test(
+    'preflight validates profile and case world files and blocks empty unsharded or zero-match sharded selections',
+    () async {
+      File(
+          p.join(tempDir.path, 'cockpit', 'e2e', 'worlds', 'broken.world.yaml'),
+        )
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('schemaVersion: cockpit.world/v99\nworld: bad\n');
+      File(
+          p.join(
+            tempDir.path,
+            'cockpit',
+            'e2e',
+            'cases',
+            'world_ref.case.yaml',
+          ),
+        )
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('''
+schemaVersion: cockpit.test/v2
+kind: case
+id: worldRefCase
+tags: [smoke]
+target:
+  platform: macos
+  targetKind: flutterApp
+  plane: semantic
+steps:
+  - stepId: loadWorld
+    world:
+      file: cockpit/e2e/worlds/broken.world.yaml
+''');
+      File(p.join(tempDir.path, 'bad_profile_world.yaml')).writeAsStringSync('''
+schemaVersion: cockpit.config/v1
+profiles:
+  bad:
+    world: missing-world
+    cases: [cockpit/e2e/cases/world_ref.case.yaml]
+''');
+
+      final profileOut = StringBuffer();
+      final profileCode = await runVerify(
+        const <String>[
+          'verify',
+          '--config',
+          'bad_profile_world.yaml',
+          '--profile',
+          'bad',
+          '--preflight',
+          '--format',
+          'json',
+          '--view',
+          'full',
+        ],
+        stdout: profileOut,
+        stderr: StringBuffer(),
+      );
+      expect(profileCode, cockpitVerifyBlockedExitCode);
+      expect(profileOut.toString(), contains('invalidWorld'));
+
+      final caseOut = StringBuffer();
+      final caseCode = await runVerify(
+        const <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/world_ref.case.yaml',
+          '--preflight',
+          '--format',
+          'json',
+          '--view',
+          'full',
+        ],
+        stdout: caseOut,
+        stderr: StringBuffer(),
+      );
+      expect(caseCode, cockpitVerifyBlockedExitCode);
+      expect(caseOut.toString(), contains('broken.world.yaml'));
+
+      writeCase('plain.case.yaml', 'plainCase', tags: const <String>['smoke']);
+      final emptyUnshardedOut = StringBuffer();
+      final emptyUnshardedCode = await runVerify(
+        const <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/plain.case.yaml',
+          '--tag',
+          'nonexistent',
+          '--preflight',
+          '--format',
+          'json',
+          '--view',
+          'full',
+        ],
+        stdout: emptyUnshardedOut,
+        stderr: StringBuffer(),
+      );
+      expect(emptyUnshardedCode, cockpitVerifyBlockedExitCode);
+      expect(emptyUnshardedOut.toString(), contains('emptySelection'));
+
+      final emptyShardedZeroPreShardCode = await runVerify(
+        const <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/plain.case.yaml',
+          '--tag',
+          'nonexistent',
+          '--shard',
+          '1/2',
+          '--preflight',
+          '--format',
+          'json',
+          '--view',
+          'full',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+      );
+      expect(emptyShardedZeroPreShardCode, cockpitVerifyBlockedExitCode);
+
+      final realEmptyCode = await runVerify(
+        const <String>[
+          'verify',
+          '--case',
+          'cockpit/e2e/cases/plain.case.yaml',
+          '--tag',
+          'nonexistent',
+          '--isolated',
+          '--format',
+          'json',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+        sessionLauncher:
+            ({
+              required request,
+              required platform,
+              required deviceId,
+              required world,
+              required timeout,
+            }) async => throw StateError('Must not launch for empty selection'),
+      );
+      expect(realEmptyCode, cockpitVerifyBlockedExitCode);
+    },
+  );
+
+  test(
+    'verify merges referenced case tags when filtering suites and fails missing or regression-only performance budgets',
+    () async {
+      writeCase(
+        'suite_tagged.case.yaml',
+        'suiteTaggedCase',
+        tags: const <String>['smoke'],
+      );
+      File(
+          p.join(tempDir.path, 'cockpit', 'e2e', 'suites', 'tagged.suite.yaml'),
+        )
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('''
+schemaVersion: cockpit.test/v2
+kind: suite
+id: taggedSuite
+cases:
+  - id: entryOne
+    source:
+      kind: file
+      relativePath: cockpit/e2e/cases/suite_tagged.case.yaml
+      caseId: suiteTaggedCase
+''');
+
+      final tagOut = StringBuffer();
+      final tagCode = await runVerify(
+        const <String>[
+          'verify',
+          '--suite',
+          'cockpit/e2e/suites/tagged.suite.yaml',
+          '--tag',
+          'smoke',
+          '--preflight',
+          '--format',
+          'json',
+          '--view',
+          'full',
+        ],
+        stdout: tagOut,
+        stderr: StringBuffer(),
+      );
+      expect(tagCode, cockpitVerifyPassedExitCode);
+      final tagPayload = jsonDecode(tagOut.toString()) as Map<String, Object?>;
+      expect(tagPayload['selectedCases'], <String>['taggedSuite:entryOne']);
+
+      // Missing performance report fails configured budget.
+      File(p.join(tempDir.path, 'missing_perf.yaml')).writeAsStringSync('''
+schemaVersion: cockpit.config/v1
+profiles:
+  perf:
+    platform: macos
+    device: macos
+    cases: [cockpit/e2e/cases/suite_tagged.case.yaml]
+    performanceBudget:
+      maxP95FrameMs: 16
+''');
+      final missingPerfOut = p.join(tempDir.path, 'missing_perf_out');
+      final missingPerfCode = await runVerify(
+        <String>[
+          'verify',
+          '--config',
+          'missing_perf.yaml',
+          '--profile',
+          'perf',
+          '--isolated',
+          '--output-dir',
+          missingPerfOut,
+          '--format',
+          'json',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+        sessionLauncher:
+            ({
+              required request,
+              required platform,
+              required deviceId,
+              required world,
+              required timeout,
+            }) async => CockpitVerifyLaunchedSession(
+              session: CockpitWorkerHealthySession(
+                sessionId: 's_no_perf',
+                targetId: '${platform}_$deviceId',
+                deviceResourceId: 'device:$platform:$deviceId',
+                resourceId: 'session:no_perf',
+                environment: CockpitTestTargetEnvironment.test,
+                automationAdapter: RecordingAutomationAdapter(),
+                healthCheck: () async => true,
+              ),
+              close: () async {},
+            ),
+      );
+      expect(missingPerfCode, cockpitVerifyFailedExitCode);
+      expect(
+        File(p.join(missingPerfOut, 'handoff.json')).readAsStringSync(),
+        contains('no performance report was captured'),
+      );
+
+      // Relative regression rule without external baseline fails explicitly.
+      File(p.join(tempDir.path, 'regression_perf.yaml')).writeAsStringSync('''
+schemaVersion: cockpit.config/v1
+profiles:
+  perf:
+    platform: macos
+    device: macos
+    cases: [cockpit/e2e/cases/suite_tagged.case.yaml]
+    performanceBudget:
+      maxP95RegressionRatio: 0.1
+''');
+      final regPerfOut = p.join(tempDir.path, 'reg_perf_out');
+      final regPerfCode = await runVerify(
+        <String>[
+          'verify',
+          '--config',
+          'regression_perf.yaml',
+          '--profile',
+          'perf',
+          '--isolated',
+          '--output-dir',
+          regPerfOut,
+          '--format',
+          'json',
+        ],
+        stdout: StringBuffer(),
+        stderr: StringBuffer(),
+        sessionLauncher:
+            ({
+              required request,
+              required platform,
+              required deviceId,
+              required world,
+              required timeout,
+            }) async => CockpitVerifyLaunchedSession(
+              performanceReports: <Map<String, Object?>>[
+                <String, Object?>{
+                  'schema': 'cockpit.performance/v2',
+                  'summary': const <String, Object?>{
+                    'frames': 10,
+                    'jank': 0,
+                    'total': <String, Object?>{
+                      'n': 10,
+                      'p90': 8000,
+                      'p99': 10000,
+                    },
+                  },
+                },
+              ],
+              session: CockpitWorkerHealthySession(
+                sessionId: 's_reg_perf',
+                targetId: '${platform}_$deviceId',
+                deviceResourceId: 'device:$platform:$deviceId',
+                resourceId: 'session:reg_perf',
+                environment: CockpitTestTargetEnvironment.test,
+                automationAdapter: RecordingAutomationAdapter(),
+                healthCheck: () async => true,
+              ),
+              close: () async {},
+            ),
+      );
+      expect(regPerfCode, cockpitVerifyFailedExitCode);
+      expect(
+        File(p.join(regPerfOut, 'handoff.json')).readAsStringSync(),
+        contains('maxP95RegressionRatio'),
+      );
+    },
+  );
 }
 
 final class _FakeProcessIdentityProbe implements CockpitProcessIdentityProbe {

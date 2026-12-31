@@ -205,6 +205,8 @@ final class CockpitCoordinatorLeaseHandle {
 
   CockpitCoordinatorLease get lease => _lease;
 
+  Duration get defaultTtl => _defaultTtl;
+
   bool get isReleased => _released;
 
   Future<CockpitCoordinatorLease> renew({Duration? ttl}) async {
@@ -305,6 +307,18 @@ final class CockpitHostCoordinator {
   static const Duration defaultInitialPollInterval = Duration(milliseconds: 25);
   static const Duration defaultMaxPollInterval = Duration(milliseconds: 250);
   static const String _isolatedProcessIdentity = 'isolated';
+
+  static Duration renewalIntervalFor(Duration ttl) {
+    final third = Duration(microseconds: ttl.inMicroseconds ~/ 3);
+    if (ttl >= const Duration(seconds: 3)) {
+      return third < const Duration(seconds: 1)
+          ? const Duration(seconds: 1)
+          : third;
+    }
+    return third < const Duration(milliseconds: 10)
+        ? const Duration(milliseconds: 10)
+        : third;
+  }
 
   final CockpitLockedJsonStore<Map<String, CockpitCoordinatorLease>> _store;
   final CockpitProcessIdentityProbe _processIdentityProbe;
@@ -547,9 +561,26 @@ final class CockpitHostCoordinator {
       cancellation: cancellation,
       onReclaim: onReclaim,
     );
+    Timer? renewTimer;
+    Future<void>? inFlightRenew;
+    var cancelled = false;
+    if (!isolated) {
+      renewTimer = Timer.periodic(renewalIntervalFor(ttl), (_) {
+        if (cancelled || handle.isReleased || inFlightRenew != null) return;
+        inFlightRenew = handle
+            .renew(ttl: ttl)
+            .then<void>((_) {}, onError: (Object _) {})
+            .whenComplete(() => inFlightRenew = null);
+      });
+    }
     try {
       return await action(handle);
     } finally {
+      cancelled = true;
+      renewTimer?.cancel();
+      if (inFlightRenew != null) {
+        await inFlightRenew;
+      }
       await handle.release();
     }
   }

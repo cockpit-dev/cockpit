@@ -276,8 +276,6 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
   }
 
   Future<HttpClientResponse> _respond() async {
-    _answered(worldName, rule.id, rule.mode.name);
-
     final delayMs = rule.delayMs;
     if (delayMs > 0) {
       await _waitCancellableDelay(Duration(milliseconds: delayMs));
@@ -286,13 +284,16 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
 
     switch (rule.mode) {
       case CockpitWorldHttpMode.abort:
+        _answered(worldName, rule.id, rule.mode.name);
         throw SocketException(
           'Connection ${delayMs > 0 ? 'timed out' : 'refused'} by world '
           'rule "${rule.id}"',
           port: uri.hasPort ? uri.port : null,
         );
       case CockpitWorldHttpMode.patch:
-        return _executePatch();
+        final response = await _executePatch();
+        _answered(worldName, rule.id, rule.mode.name);
+        return response;
       case CockpitWorldHttpMode.sse:
         final headers = buildWorldRuleResponseHeaders(rule, bodyLength: null);
         final response = CockpitHttpWorldResponse.sse(
@@ -304,6 +305,7 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
           follow: _follow,
         );
         _activeResponse = response;
+        _answered(worldName, rule.id, rule.mode.name);
         return response;
       case CockpitWorldHttpMode.respond:
         final status = rule.status ?? CockpitWorldHttpRule.defaultStatus;
@@ -318,6 +320,7 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
         } else {
           bodyBytes = routed.preEncodedBody ?? Uint8List(0);
         }
+        _answered(worldName, rule.id, rule.mode.name);
         final responseHeaders = buildWorldRuleResponseHeaders(
           rule,
           bodyLength: isNoBody ? null : bodyBytes.length,
@@ -930,11 +933,17 @@ Object? _applyJsonPatch(Object? root, CockpitWorldHttpPatch patch) {
   return root;
 }
 
+final RegExp _fullJsonPathPattern = RegExp(
+  r'^\$(?:\.[A-Za-z_][A-Za-z0-9_-]*|\[(?:0|[1-9][0-9]*)\])+$',
+);
 final RegExp _jsonPathSegmentPattern = RegExp(
   r'\.([A-Za-z_][A-Za-z0-9_-]*)|\[((?:0|[1-9][0-9]*))\]',
 );
 
 List<Object> _parseJsonPath(String path) {
+  if (!_fullJsonPathPattern.hasMatch(path)) {
+    throw FormatException('Invalid JSONPath "$path".');
+  }
   final segments = <Object>[];
   for (final match in _jsonPathSegmentPattern.allMatches(path)) {
     final key = match.group(1);
@@ -943,9 +952,6 @@ List<Object> _parseJsonPath(String path) {
     } else {
       segments.add(int.parse(match.group(2)!));
     }
-  }
-  if (segments.isEmpty) {
-    throw FormatException('Invalid JSONPath "$path".');
   }
   return segments;
 }

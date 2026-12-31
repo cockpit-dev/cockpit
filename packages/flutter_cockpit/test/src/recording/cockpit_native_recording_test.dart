@@ -624,4 +624,53 @@ void main() {
       expect(calls, 1);
     },
   );
+
+  testWidgets(
+    'CockpitRecordingFramePump tracks accepted and dropped frame counts',
+    (tester) async {
+      final boundaryKey = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: RepaintBoundary(
+              key: boundaryKey,
+              child: const ColoredBox(
+                color: Color(0xFF00AA88),
+                child: SizedBox(width: 8, height: 8),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      var calls = 0;
+      final pump = CockpitRecordingFramePump(
+        repaintBoundaryKey: boundaryKey,
+        frameInterval: const Duration(milliseconds: 100),
+        onFrame:
+            ({
+              required Uint8List bytes,
+              required int width,
+              required int height,
+              required int timestampMs,
+            }) async {
+              calls += 1;
+              return calls.isOdd;
+            },
+      );
+      addTearDown(pump.cancel);
+
+      await tester.runAsync(() async {
+        pump.start();
+        await Future<void>.delayed(const Duration(milliseconds: 140));
+        await pump.stop();
+      });
+
+      expect(calls, greaterThanOrEqualTo(2));
+      expect(pump.acceptedFrameCount + pump.droppedFrameCount, calls);
+      expect(pump.acceptedFrameCount, greaterThanOrEqualTo(1));
+      expect(pump.droppedFrameCount, greaterThanOrEqualTo(1));
+    },
+  );
 }

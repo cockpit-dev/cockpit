@@ -129,6 +129,13 @@ cases:
       kind: file
       relativePath: e2e/cases/showcase_v5_web.case.yaml
       caseId: demoShowcaseV5Web
+  - id: customControlsSelector2
+    fixtures: [suiteBaseline]
+    tags: [acceptance]
+    source:
+      kind: file
+      relativePath: e2e/cases/custom_controls_selector2.case.yaml
+      caseId: demoCustomControlsSelector2
   # Keep command semantic coverage declared last: it is the only case that
   # drives the platform text-input keyboard, and on iOS the Flutter engine
   # (3.47.x) tears down the exposed accessibility tree a few seconds after a

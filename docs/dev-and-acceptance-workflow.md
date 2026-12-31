@@ -76,7 +76,7 @@ cockpit dev inspect
 cockpit dev routes
 cockpit dev actions
 cockpit dev goto /settings
-# 或：cockpit dev app-action tasks.seed --args '{"count":3}'
+# 或：cockpit dev app-action tasks.seed '{"tasks":[{"title":"Demo"}]}'
 ```
 
 ### Step 3：零重试一次交互 + 条件等待

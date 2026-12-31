@@ -560,6 +560,15 @@ Map<String, Object?> _compactDevStatus(
   final sessionStatusMap = sessionStatus is Map<Object?, Object?>
       ? sessionStatus
       : null;
+  final connection = state['connection'];
+  final compactConnection = connection is Map<Object?, Object?>
+      ? _pick(connection, const <String>[
+          'app',
+          'bridge',
+          'generation',
+          'reloadOk',
+        ])
+      : const <String, Object?>{};
   final errorCount = errors == null ? 0 : _devErrorCount(errors);
   final networkFailureCount = network == null
       ? 0
@@ -590,6 +599,7 @@ Map<String, Object?> _compactDevStatus(
       if (sessionStatusMap['remoteSessionReachable'] is bool)
         'remoteSessionReachable': sessionStatusMap['remoteSessionReachable'],
     },
+    if (compactConnection.isNotEmpty) 'connection': compactConnection,
     if (more || errorCount > 0) 'errorCount': errorCount,
     if (more || networkFailureCount > 0)
       'networkFailureCount': networkFailureCount,

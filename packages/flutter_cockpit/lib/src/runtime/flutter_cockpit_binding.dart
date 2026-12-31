@@ -872,7 +872,19 @@ final class FlutterCockpitBinding {
       if (session.state == CockpitRecordingState.recording) {
         _activeRecordingSession = session;
         final activeBoundaryKey = _repaintBoundaryKeyProvider?.call();
-        if (started.usesFlutterFramePush && activeBoundaryKey != null) {
+        if (started.usesFlutterFramePush) {
+          if (activeBoundaryKey == null) {
+            try {
+              await nativeRecording.stopRecording(session: session);
+            } on Object {
+              // Best-effort cleanup before surfacing the missing boundary error.
+            }
+            _activeRecordingSession = null;
+            throw StateError(
+              'Recording selected flutterPush mode, but no active repaint '
+              'boundary key is available.',
+            );
+          }
           final pump = CockpitRecordingFramePump(
             repaintBoundaryKey: activeBoundaryKey,
             onFrame: nativeRecording.appendFrame,

@@ -93,6 +93,9 @@ final class CockpitWidgetVirtualTarget {
     this.label,
     this.role,
     this.value,
+    this.enabled,
+    this.selected,
+    this.control,
     Set<CockpitCommandType> supportedCommands = const <CockpitCommandType>{},
     Map<String, Object?> properties = const <String, Object?>{},
   }) : supportedCommands = Set<CockpitCommandType>.unmodifiable(
@@ -105,6 +108,9 @@ final class CockpitWidgetVirtualTarget {
   final String? label;
   final String? role;
   final String? value;
+  final bool? enabled;
+  final bool? selected;
+  final CockpitControlState? control;
   final Set<CockpitCommandType> supportedCommands;
   final Map<String, Object?> properties;
 }

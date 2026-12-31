@@ -639,6 +639,44 @@ void main() {
             as Map<Object?, Object?>;
 
     expect(value['route'], '/inbox');
+    expect(value['connection'], <Object?, Object?>{
+      'app': true,
+      'bridge': true,
+    });
+  });
+
+  test('dev status brief keeps generation and reloadOk in connection', () {
+    const renderer = CockpitCliOutputRenderer();
+
+    final value =
+        lon.decode(
+              renderer.renderAi(
+                command: 'dev.status',
+                data: const <String, Object?>{
+                  'ok': true,
+                  'action': 'status',
+                  'session': '1',
+                  'state': <String, Object?>{
+                    'lifecycle': 'ready',
+                    'connection': <String, Object?>{
+                      'app': true,
+                      'bridge': false,
+                      'generation': 4,
+                      'reloadOk': false,
+                    },
+                  },
+                },
+                view: CockpitCliOutputView.brief,
+              ),
+            )!
+            as Map<Object?, Object?>;
+
+    expect(value['connection'], <Object?, Object?>{
+      'app': true,
+      'bridge': false,
+      'generation': 4,
+      'reloadOk': false,
+    });
   });
 
   test('dev more status reports diagnostic zeroes when collected', () {

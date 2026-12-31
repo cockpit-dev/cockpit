@@ -999,7 +999,7 @@ jobs:
           python3 - <<'PY'
           src = open('packages/flutter_cockpit/linux/flutter_cockpit_plugin.cc', encoding='utf-8').read()
           start = src.index('std::optional<std::filesystem::path> BuildTemporaryArtifactPath(')
-          end = src.index('\nbool HasUsableRecordingEncoder', start) if '\nbool HasUsableRecordingEncoder' in src[start:] else src.index('\n}\n', start) + 3
+          end = src.index('\n}\n', start) + 3
           snippet = src[start:end]
           harness = f'''
           #include <cassert>
@@ -1150,7 +1150,18 @@ jobs:
               os.path.join(os.environ['RUNNER_TEMP'], 'stateless-console-reports'),
           ]
           merged_junit = os.path.join(roots[0], 'merged', 'junit.xml')
-          ET.parse(merged_junit)
+          tree = ET.parse(merged_junit)
+          junit_root = tree.getroot()
+          suites = [junit_root] if junit_root.tag == 'testsuite' else list(junit_root.findall('testsuite'))
+          if not suites:
+              raise SystemExit(f'No <testsuite> elements found in {merged_junit}')
+          total_tests = sum(int(suite.attrib.get('tests', '0')) for suite in suites)
+          failures = sum(int(suite.attrib.get('failures', '0')) for suite in suites)
+          errors = sum(int(suite.attrib.get('errors', '0')) for suite in suites)
+          if total_tests <= 0:
+              raise SystemExit(f'Merged JUnit XML has no tests (tests={total_tests}) in {merged_junit}')
+          if failures != 0 or errors != 0:
+              raise SystemExit(f'Merged JUnit XML reported failures={failures}, errors={errors} in {merged_junit}')
 
           for root in roots:
               for dirpath, _, filenames in os.walk(root):

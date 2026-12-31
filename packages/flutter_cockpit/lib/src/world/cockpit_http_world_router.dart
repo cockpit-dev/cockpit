@@ -107,6 +107,7 @@ final class CockpitHttpWorldRouter {
     final upperMethod = method.toUpperCase();
     final path = uri.path.isEmpty ? '/' : uri.path;
     final uriHost = _normalizeUriHost(uri.host);
+    final uriPort = _effectivePort(uri);
     Map<String, List<String>>? parsedQuery;
     var queryParseFailed = false;
 
@@ -119,7 +120,7 @@ final class CockpitHttpWorldRouter {
         rule.host,
         rule.port,
         uriHost,
-        uri.port,
+        uriPort,
       );
       final pathMatches = routed._matcher.matches(path);
       final methodMatches = rule.method == null || rule.method == upperMethod;
@@ -358,6 +359,17 @@ final class CockpitHttpWorldRouter {
         for (final routed in _rules) routed.toState(),
       ]);
 
+  static int _effectivePort(Uri uri) {
+    if (uri.port != 0) {
+      return uri.port;
+    }
+    return switch (uri.scheme.toLowerCase()) {
+      'http' || 'ws' => 80,
+      'https' || 'wss' => 443,
+      _ => 0,
+    };
+  }
+
   static String _normalizeUriHost(String rawHost) =>
       normalizeWorldUriHost(rawHost);
 
@@ -595,14 +607,22 @@ final class CockpitWorldGlobMatcher {
     if (firstEnd == -1) {
       return false;
     }
-    // Last chunk must match ending at path.length with the latest start >= firstEnd.
-    final lastStart = _matchChunkSuffix(chunks.last, path, firstEnd);
+    final lastCanShareLeadingSlash =
+        chunks.length == 2 && _sharesBoundarySlash(chunks.first, chunks.last);
+    final lastMinStart = lastCanShareLeadingSlash ? firstEnd - 1 : firstEnd;
+    // Last chunk must match ending at path.length with the latest start >= lastMinStart.
+    final lastStart = _matchChunkSuffix(chunks.last, path, lastMinStart);
     if (lastStart == -1) {
       return false;
     }
     var pos = firstEnd;
     for (var i = 1; i < chunks.length - 1; i += 1) {
-      final nextEnd = _findMiddleChunk(chunks[i], path, pos, lastStart);
+      final chunk = chunks[i];
+      final from = _sharesBoundarySlash(chunks[i - 1], chunk) ? pos - 1 : pos;
+      final limit = _sharesBoundarySlash(chunk, chunks[i + 1])
+          ? lastStart + 1
+          : lastStart;
+      final nextEnd = _findMiddleChunk(chunk, path, from, limit);
       if (nextEnd == -1) {
         return false;
       }
@@ -610,6 +630,12 @@ final class CockpitWorldGlobMatcher {
     }
     return true;
   }
+
+  static bool _sharesBoundarySlash(List<String> left, List<String> right) =>
+      left.length > 1 &&
+      left.last.isEmpty &&
+      right.length > 1 &&
+      right.first.isEmpty;
 
   static bool _matchExactSegments(List<String> segs, String path) {
     var start = 0;

@@ -187,6 +187,81 @@ void main() {
       expect(locator.fallbacks[1].label!.value, 'Saves');
       expect(locator.fallbacks[2].type!.value, 'CustomZone');
     });
+
+    test('preserves nested ancestor and index across primary candidates', () {
+      final testCase = convert(<CockpitInteractionStep>[
+        _step(
+          's1',
+          CockpitInteractionStepKind.tap,
+          candidates: <CockpitLocatorCandidate>[
+            _candidate(
+              'text',
+              const CockpitLocator(
+                role: 'button',
+                text: 'Open',
+                index: 1,
+                ancestor: CockpitLocator(
+                  text: 'Card',
+                  ancestor: CockpitLocator(key: 'list-section'),
+                ),
+              ),
+              4,
+            ),
+            _candidate('text', const CockpitLocator(text: 'Open'), 2),
+          ],
+        ),
+      ]);
+
+      final locator = _action(testCase.steps.first).locator!;
+      expect(locator.role!.value, 'button');
+      expect(locator.text!.value, 'Open');
+      expect(locator.index!.value, 1);
+      expect(locator.ancestor, isNotNull);
+      expect(locator.ancestor!.text!.value, 'Card');
+      expect(locator.ancestor!.ancestor!.testId!.value, 'list-section');
+      expect(locator.fallbacks, hasLength(1));
+      expect(locator.fallbacks.single.text!.value, 'Open');
+    });
+
+    test(
+      'drops candidates whose ancestor contains unrepresentable signals',
+      () {
+        final testCase = convert(<CockpitInteractionStep>[
+          _step(
+            's1',
+            CockpitInteractionStepKind.tap,
+            candidates: <CockpitLocatorCandidate>[
+              _candidate(
+                'text',
+                const CockpitLocator(
+                  role: 'button',
+                  text: 'Open',
+                  ancestor: CockpitLocator(semanticId: 'card-sem'),
+                ),
+                5,
+              ),
+              _candidate(
+                'text',
+                const CockpitLocator(
+                  role: 'button',
+                  text: 'Open',
+                  ancestor: CockpitLocator(
+                    text: 'Card',
+                    semanticId: 'card-sem',
+                  ),
+                ),
+                4,
+              ),
+              _candidate('key', const CockpitLocator(key: 'open-btn'), 3),
+            ],
+          ),
+        ]);
+
+        final locator = _action(testCase.steps.first).locator!;
+        expect(locator.testId!.value, 'open-btn');
+        expect(locator.fallbacks, isEmpty);
+      },
+    );
   });
 
   group('action mapping', () {

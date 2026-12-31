@@ -238,9 +238,53 @@ profiles:
         startDirectory: consoleDir,
       );
       expect(demo.layout.mode, CockpitProjectLayoutMode.module);
+      expect(demo.config, isNotNull);
+      expect(
+        demo.layout.configPath,
+        p.join(demoDir, 'cockpit', 'cockpit.yaml'),
+      );
       expect(demo.layout.discoverSuites(), isNotEmpty);
       expect(console.layout.mode, CockpitProjectLayoutMode.direct);
       expect(console.layout.discoverSuites(), isNotEmpty);
     });
+
+    test(
+      'auto-discovers cockpit/cockpit.yaml when root cockpit.yaml is absent',
+      () {
+        final projectRoot = Directory(p.join(tempDir.path, 'shell_config'))
+          ..createSync();
+        File(p.join(projectRoot.path, 'cockpit', 'pubspec.yaml'))
+          ..parent.createSync(recursive: true)
+          ..writeAsStringSync('name: shell_cockpit\n');
+        final shellConfig =
+            File(p.join(projectRoot.path, 'cockpit', 'cockpit.yaml'))
+              ..writeAsStringSync('''
+schemaVersion: cockpit.config/v1
+project:
+  name: shell_config
+profiles:
+  smoke:
+    tags: [smoke]
+''');
+
+        final resolved = const CockpitProjectLayoutResolver().resolve(
+          startDirectory: projectRoot.path,
+        );
+        expect(resolved.layout.configPath, shellConfig.path);
+        expect(resolved.config?.project?.name, 'shell_config');
+
+        final rootConfig = File(p.join(projectRoot.path, 'cockpit.yaml'))
+          ..writeAsStringSync('''
+schemaVersion: cockpit.config/v1
+project:
+  name: root_override
+''');
+        final overridden = const CockpitProjectLayoutResolver().resolve(
+          startDirectory: projectRoot.path,
+        );
+        expect(overridden.layout.configPath, rootConfig.path);
+        expect(overridden.config?.project?.name, 'root_override');
+      },
+    );
   });
 }

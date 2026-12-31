@@ -214,7 +214,7 @@ List<_DevTarget> _matchingSelectorTargets(
     registry.register(target.toTarget());
   }
   return registry
-      .matchingVisibleTargets(selector)
+      .matchingTargets(selector, includeHidden: true)
       .map((target) => byRegistrationId[target.registrationId])
       .nonNulls
       .toList(growable: false);
@@ -282,6 +282,7 @@ final class _DevTarget {
     path: path,
     scrollablePath: scrollablePath,
     routeName: route ?? '',
+    isVisible: visible && !covered,
     coveredByOverlay: covered,
     supportedCommands: commands.toSet(),
     control: control,

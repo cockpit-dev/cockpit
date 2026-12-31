@@ -125,7 +125,8 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
         _searchController.text.trim().isEmpty &&
         !_highPriorityOnly &&
         !_conflictsOnly &&
-        _selectedTagIds.isEmpty;
+        _selectedTagIds.isEmpty &&
+        _selectedChartPriority == null;
   }
 
   Future<void> _refreshCurrentFilter() {
@@ -595,6 +596,11 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
         final listState = widget.service.listState;
         final settingsState = widget.service.settingsState;
         final tasks = listState.tasks;
+        final displayedTasks = _selectedChartPriority == null
+            ? tasks
+            : tasks
+                  .where((task) => task.priority == _selectedChartPriority)
+                  .toList(growable: false);
         final selectedTasks = _selectedTasks(tasks);
         final selectionCount = selectedTasks.length;
         final allVisibleSelected = _allFilteredTasksSelected(tasks);
@@ -1127,7 +1133,7 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
                                 ),
                                 const Spacer(),
                                 Text(
-                                  '${tasks.length} visible',
+                                  '${displayedTasks.length} visible',
                                   style: theme.textTheme.bodyMedium?.copyWith(
                                     color: colorScheme.onSurfaceVariant,
                                     letterSpacing: 0.2,
@@ -1136,10 +1142,47 @@ final class _TodoCollectionScreenState extends State<TodoCollectionScreen> {
                               ],
                             ),
                           ),
-                          _buildTaskList(
-                            tasks: tasks,
-                            settings: settingsState.settings,
-                          ),
+                          if (_selectedChartPriority != null)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 12),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: InputChip(
+                                  key: const ValueKey<String>(
+                                    'chart-priority-focus-chip',
+                                  ),
+                                  label: Text(
+                                    'Priority focus: ${_selectedChartPriority!.name}',
+                                  ),
+                                  onPressed: () {
+                                    setState(() {
+                                      _selectedChartPriority = null;
+                                    });
+                                  },
+                                  onDeleted: () {
+                                    setState(() {
+                                      _selectedChartPriority = null;
+                                    });
+                                  },
+                                ),
+                              ),
+                            ),
+                          if (displayedTasks.isEmpty &&
+                              _selectedChartPriority != null)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 12),
+                              child: Text(
+                                'No ${_selectedChartPriority!.name} priority tasks in this view.',
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            )
+                          else
+                            _buildTaskList(
+                              tasks: displayedTasks,
+                              settings: settingsState.settings,
+                            ),
                           const SizedBox(height: 18),
                           CollectionOverviewCard(
                             eyebrow: _eyebrowForRoute(strings),

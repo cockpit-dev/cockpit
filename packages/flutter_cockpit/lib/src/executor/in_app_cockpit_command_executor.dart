@@ -4186,59 +4186,67 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       }
       final snapshot = _liveSnapshot();
       final runtimeEventName = _expectedRuntimeEventName(command);
-      if (runtimeEventName != null) {
-        final matches = _flutterRuntimeObserver?.emittedEventsMatching(
-          name: runtimeEventName,
-          where: _expectedRuntimeEventWhere(command),
-        );
-        if (matches != null && matches.isNotEmpty) {
-          return _successExecution(
-            command: command,
-            durationMs: stopwatch.elapsedMilliseconds,
-            snapshot: snapshot.toJson(),
-            actionResult: <String, Object?>{'event': matches.last.toJson()},
-          );
-        }
-      }
+      final hasRuntimeEvent = runtimeEventName != null;
+      final matchedEvents = hasRuntimeEvent
+          ? _flutterRuntimeObserver?.emittedEventsMatching(
+              name: runtimeEventName,
+              where: _expectedRuntimeEventWhere(command),
+            )
+          : null;
+      final runtimeEventReady =
+          !hasRuntimeEvent ||
+          (matchedEvents != null && matchedEvents.isNotEmpty);
+
       final routeName = _expectedRouteName(command);
-      if (routeName != null &&
-          snapshot.routeName == routeName &&
-          _hasEnoughVisibleTargets(minVisibleTargets)) {
-        return _successExecution(
-          command: command,
-          durationMs: stopwatch.elapsedMilliseconds,
-          locatorResolution: CockpitLocatorResolution(
-            matchedKind: CockpitLocatorKind.route,
-            matchedValue: routeName,
-          ),
-          snapshot: snapshot.toJson(),
-        );
-      }
+      final hasRouteCondition = routeName != null;
+      final routeReady =
+          !hasRouteCondition ||
+          (snapshot.routeName == routeName &&
+              _hasEnoughVisibleTargets(minVisibleTargets));
 
       final locator = command.locator;
       final expectedText = _expectedText(command);
-      if (expectedText != null &&
+      final hasTextCondition =
+          expectedText != null &&
           (locator == null ||
-              _isSimpleLocatorFor(locator, CockpitLocatorKind.text)) &&
+              _isSimpleLocatorFor(locator, CockpitLocatorKind.text));
+      final textReady =
+          !hasTextCondition ||
           _visibleTargetsContainText(
             _registry.visibleTargets,
             expectedText,
             matchMode: locator?.matchMode ?? _textMatchModeParameter(command),
-          )) {
-        return _successExecution(
-          command: command,
-          durationMs: stopwatch.elapsedMilliseconds,
-          locatorResolution: CockpitLocatorResolution(
-            matchedKind: CockpitLocatorKind.text,
-            matchedValue: expectedText,
-          ),
-          snapshot: snapshot.toJson(),
-        );
-      }
+          );
 
-      if (locator != null &&
+      final hasLocatorCondition =
+          locator != null &&
           !_isSimpleLocatorFor(locator, CockpitLocatorKind.route) &&
-          !_isSimpleLocatorFor(locator, CockpitLocatorKind.text)) {
+          !_isSimpleLocatorFor(locator, CockpitLocatorKind.text);
+
+      if (runtimeEventReady && routeReady && textReady) {
+        final eventActionResult = hasRuntimeEvent
+            ? <String, Object?>{'event': matchedEvents!.last.toJson()}
+            : null;
+        if (!hasLocatorCondition) {
+          final locatorResolution = hasTextCondition
+              ? CockpitLocatorResolution(
+                  matchedKind: CockpitLocatorKind.text,
+                  matchedValue: expectedText,
+                )
+              : hasRouteCondition
+              ? CockpitLocatorResolution(
+                  matchedKind: CockpitLocatorKind.route,
+                  matchedValue: routeName,
+                )
+              : null;
+          return _successExecution(
+            command: command,
+            durationMs: stopwatch.elapsedMilliseconds,
+            locatorResolution: locatorResolution,
+            snapshot: snapshot.toJson(),
+            actionResult: eventActionResult,
+          );
+        }
         final resolution = _resolve(command);
         if (resolution.isSuccess) {
           return _successExecution(
@@ -4246,6 +4254,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
             durationMs: stopwatch.elapsedMilliseconds,
             locatorResolution: resolution.locatorResolution,
             snapshot: snapshot.toJson(),
+            actionResult: eventActionResult,
           );
         }
         if (resolution.error?.code == CockpitCommandError.ambiguousTargetCode) {
@@ -4487,7 +4496,9 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
         final resolution = locatorProbe(
           locator ?? CockpitLocator(text: expectedText, matchMode: matchMode),
         );
-        matched = resolution.isSuccess;
+        matched =
+            resolution.isSuccess ||
+            resolution.error?.code == CockpitCommandError.ambiguousTargetCode;
         locatorResolution = resolution.locatorResolution;
         resolutionError = resolution.error;
       } else {
@@ -4506,7 +4517,9 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       }
     } else if (locator != null) {
       final resolution = _resolveProbe(command);
-      matched = resolution.isSuccess;
+      matched =
+          resolution.isSuccess ||
+          resolution.error?.code == CockpitCommandError.ambiguousTargetCode;
       locatorResolution = resolution.locatorResolution;
       resolutionError = resolution.error;
     }
@@ -5065,6 +5078,17 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       );
     }
 
+    final beforeActionFingerprint = _actionCommitFingerprint();
+    final interactedTarget = resolution?.target;
+    final beforeTargetState = interactedTarget == null
+        ? null
+        : _targetInteractionState(interactedTarget);
+    final commit = _ActionCommitResult(
+      beforeActionFingerprint: beforeActionFingerprint,
+      interactedTarget: interactedTarget,
+      beforeTargetInteractionState: beforeTargetState,
+    );
+
     try {
       await gestureHandler(action);
     } on ArgumentError catch (error) {
@@ -5122,6 +5146,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       command: command,
       resolution: resolution,
       durationMs: stopwatch.elapsedMilliseconds,
+      changed: _changedSince(commit),
       degradationReason: preflight?.degradationReason,
       warnings: <Map<String, Object?>>[
         ...warnings,
@@ -5713,6 +5738,52 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
         if (!adapter.matches(node)) {
           continue;
         }
+        if (target.coveredByOverlay) {
+          return _failureExecution(
+            command: command,
+            durationMs: stopwatch.elapsedMilliseconds,
+            locatorResolution: resolution.locatorResolution,
+            error: CockpitCommandError.targetNotHittable(
+              message:
+                  'The resolved widget adapter target is covered by an overlay.',
+              details: <String, Object?>{
+                'adapterId': adapter.id,
+                'target': target.registrationId,
+                'routeName': target.routeName,
+              },
+            ),
+          );
+        }
+        if (target.control?.enabled == false) {
+          return _failureExecution(
+            command: command,
+            durationMs: stopwatch.elapsedMilliseconds,
+            locatorResolution: resolution.locatorResolution,
+            error: CockpitCommandError(
+              code: 'targetDisabled',
+              message: 'The resolved widget adapter target is disabled.',
+              details: <String, Object?>{
+                'adapterId': adapter.id,
+                'target': target.registrationId,
+                'routeName': target.routeName,
+              },
+            ),
+          );
+        }
+        final preflight = _preflightTargetHitTest(
+          command: command,
+          commandType: command.commandType,
+          target: target,
+        );
+        if (preflight?.error != null) {
+          return _failureExecution(
+            command: command,
+            durationMs: stopwatch.elapsedMilliseconds,
+            locatorResolution: resolution.locatorResolution,
+            snapshot: _liveSnapshot().toJson(),
+            error: preflight!.error!,
+          );
+        }
         final result = await adapter.perform(
           node,
           effectiveCommand,
@@ -5747,6 +5818,9 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
           durationMs: stopwatch.elapsedMilliseconds,
           changed: result.changed,
           actionResult: result.data,
+          warnings: <Map<String, Object?>>[
+            if (preflight?.warning != null) preflight!.warning!,
+          ],
         );
       } on Object catch (error) {
         registry.events.emit('extension.error', <String, Object?>{
@@ -6331,10 +6405,20 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
         }
       },
     );
-    awaitingReply = false;
+    final remainingMs =
+        ((command.timeoutMs ?? 5000) - stopwatch.elapsedMilliseconds).clamp(
+          0,
+          5000,
+        );
     final bool handled;
     try {
-      handled = completer.isCompleted ? await completer.future : false;
+      handled = await completer.future.timeout(
+        Duration(milliseconds: remainingMs),
+        onTimeout: () {
+          awaitingReply = false;
+          return false;
+        },
+      );
     } on Object catch (error) {
       return _failureExecution(
         command: command,
@@ -6344,11 +6428,24 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
           message: 'openDeepLink platform reply failed: $error',
         ),
       );
+    } finally {
+      awaitingReply = false;
     }
     try {
       await _context.postActionSettler();
     } on Object {
       // Best-effort settling after dispatching deep link.
+    }
+    if (!handled) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        error: CockpitCommandError(
+          code: 'deepLinkNotHandled',
+          message: 'Deep link "$url" was not handled by the application.',
+          details: <String, Object?>{'url': url, 'handled': false},
+        ),
+      );
     }
     return _successExecution(
       command: command,
@@ -7182,6 +7279,9 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
   /// observable surface untouched, and `null` when there is no baseline to
   /// compare against (the action never produced a before-fingerprint).
   bool? _changedSince(_ActionCommitResult commit) {
+    if (commit.routeCommitted) {
+      return true;
+    }
     final before = commit.beforeActionFingerprint;
     if (before == null) {
       return null;
@@ -7553,7 +7653,8 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     CockpitTargetResolutionResult? resolution,
   }) {
     final routeNameAfterAction = _currentRouteName();
-    final afterActionFingerprint = _actionCommitFingerprint();
+    final uiFingerprintChanged =
+        routeCommitted || _actionCommitFingerprint() != beforeActionFingerprint;
     return <String, Object?>{
       'activation': activationPath.name,
       'previousRouteName': ?previousRouteName,
@@ -7563,7 +7664,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
           previousRouteName != null &&
           routeNameAfterAction != previousRouteName,
       'routeCommitted': routeCommitted,
-      'uiFingerprintChanged': afterActionFingerprint != beforeActionFingerprint,
+      'uiFingerprintChanged': uiFingerprintChanged,
       'actionReturnedFuture': actionReturnedFuture,
       'actionCompleted': actionCompleted,
       'commitOutcome': commitOutcome.name,
@@ -7670,24 +7771,34 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
   }
 
   String _actionCommitFingerprint() {
-    final targets =
-        _registry.registeredTargets
-            .where(_isRouteReadyTarget)
-            .map(
-              (target) => <String?>[
-                target.routeName,
-                target.registrationId,
-                target.cockpitId,
-                target.semanticId,
-                target.keyValue,
-                target.text,
-                target.tooltip,
-                target.typeName,
-                target.path,
-              ].whereType<String>().join('\u001f'),
-            )
-            .toList(growable: false)
-          ..sort();
+    String serializeTarget(CockpitTarget target) {
+      final control = target.control;
+      final controlKey = control == null
+          ? null
+          : 'e:${control.enabled}|s:${control.selected}|'
+                'c:${control.checked?.jsonValue}|f:${control.focused}|'
+                'r:${control.readOnly}|'
+                'v:${control.obscured ? '<obscured>' : control.value}';
+      return <String?>[
+        target.routeName,
+        target.registrationId,
+        target.cockpitId,
+        target.semanticId,
+        target.keyValue,
+        target.text,
+        target.tooltip,
+        target.typeName,
+        target.path,
+        controlKey,
+      ].whereType<String>().join('\u001f');
+    }
+
+    final targets = <String>{
+      for (final target in _registry.registeredTargets)
+        if (_isRouteReadyTarget(target)) serializeTarget(target),
+      for (final target in _registry.routeReadyVisibleTargets)
+        serializeTarget(target),
+    }.toList(growable: false)..sort();
     return <String?>[
       _currentRouteName(),
       targets.join('\u001e'),
@@ -7899,15 +8010,11 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
             );
       }
 
-      if (directProbe != null &&
-          directProbe.error?.code != CockpitCommandError.ambiguousTargetCode) {
-        return null;
-      }
-
       // Scroll's postcondition is visibility, not unique mutability. A field
-      // and its rendered label may both match the same exact text, so an
-      // ambiguous Element probe must still fall through to the visible target
-      // set. Action commands continue to require one unambiguous target.
+      // and its rendered label may both match the same exact text, and custom
+      // widgets backed by CockpitWidgetAdapter or CockpitTargetMeta may only
+      // appear in discovered targets, so fall through to the visible target set
+      // whenever the direct Element probe does not satisfy visibility.
       _liveSnapshot();
       if (_visibleTargetsContainMeaningfullyVisibleText(
         _registry.visibleTargets,
@@ -8476,7 +8583,12 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     String expectedText, {
     CockpitTextMatchMode matchMode = CockpitTextMatchMode.contains,
   }) {
-    return <String?>[target.text, target.tooltip, target.displayLabel].any(
+    return <String?>[
+      target.text,
+      ...target.textParts,
+      target.tooltip,
+      target.displayLabel,
+    ].any(
       (candidate) => _textSignalMatches(candidate, expectedText, matchMode),
     );
   }

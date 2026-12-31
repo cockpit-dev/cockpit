@@ -1044,6 +1044,236 @@ cases:
     );
 
     test(
+      'CockpitSuiteReportMerger preserves artifacts and executions from all shards',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'cockpit_merge_artifacts_',
+        );
+        addTearDown(() => tempDir.delete(recursive: true));
+        final now = DateTime.utc(2026, 12, 30, 12, 0, 0);
+        final suite = CockpitTestSuite(
+          id: 'artifactSuite',
+          cases: <CockpitTestSuiteEntry>[
+            CockpitTestSuiteEntry(id: 'c1', source: _source('c1Doc')),
+            CockpitTestSuiteEntry(id: 'c2', source: _source('c2Doc')),
+          ],
+        );
+
+        CockpitTestReportBundle buildShardBundle({
+          required int shardIndex,
+          required String runId,
+          required String entryId,
+          required String caseId,
+          required String attemptId,
+          required String artifactId,
+          required String sha,
+          required String resourceId,
+          required String relativePath,
+        }) {
+          final report = CockpitTestSuiteReport(
+            projectId: 'proj_1',
+            workspaceId: 'ws_1',
+            runId: runId,
+            suiteId: suite.id,
+            definition: suite,
+            sourceSha256: 'e' * 64,
+            outcome: CockpitRunOutcome.passed,
+            stability: CockpitRunStability.stable,
+            startedAt: now,
+            finishedAt: now.add(const Duration(seconds: 1)),
+            durationMs: 1000,
+            execution: suite.execution,
+            reportPolicy: suite.report,
+            shard: CockpitTestReportShard(index: shardIndex, total: 2),
+            cases: <CockpitTestCaseReport>[
+              CockpitTestCaseReport(
+                entryId: entryId,
+                caseId: caseId,
+                definition: _testCase(caseId),
+                sourceSha256: sha,
+                outcome: CockpitRunOutcome.passed,
+                stability: CockpitRunStability.stable,
+                targetId: 't1',
+                attempts: <CockpitTestAttemptReport>[_attempt(attemptId, 1)],
+              ),
+            ],
+            artifacts: <CockpitArtifactReference>[
+              CockpitArtifactReference(
+                artifactId: artifactId,
+                runId: runId,
+                sha256: sha,
+              ),
+            ],
+          );
+          final execution = CockpitTestReportExecution(
+            role: CockpitTestReportExecutionRole.testCase,
+            entryId: entryId,
+            attemptNumber: 1,
+            result: CockpitTestAttemptResult(
+              context: CockpitTestRunContext(
+                projectId: 'proj_1',
+                workspaceId: 'ws_1',
+                runId: runId,
+                caseId: caseId,
+                attemptId: attemptId,
+                engineVersion: '5.0.0',
+              ),
+              lifecycle: CockpitTestLifecycle.completed,
+              outcome: CockpitTestOutcome.passed,
+              stability: CockpitTestStability.stable,
+              startedAt: now,
+              finishedAt: now,
+              durationMs: 0,
+              targetId: 't1',
+              platform: 'macos',
+              requestedPlane: CockpitTestPlane.semantic,
+              steps: const <CockpitTestStepResult>[],
+            ),
+            artifacts: <CockpitTestReportArtifact>[
+              CockpitTestReportArtifact(
+                evidenceId: 'ev_$shardIndex',
+                resourceId: resourceId,
+                attemptId: attemptId,
+                kind: 'screenshot',
+                relativePath: relativePath,
+                mediaType: 'image/png',
+                sizeBytes: 12,
+                sha256: sha,
+                createdAt: now,
+              ),
+            ],
+          );
+          return CockpitTestReportBundle(
+            generatedAt: now,
+            report: report,
+            executions: <CockpitTestReportExecution>[execution],
+          );
+        }
+
+        final b1 = buildShardBundle(
+          shardIndex: 1,
+          runId: 'run_s1',
+          entryId: 'c1',
+          caseId: 'c1Doc',
+          attemptId: 'at_1',
+          artifactId: 'art_shared',
+          sha: '1' * 64,
+          resourceId: 'res_1',
+          relativePath: 'cases/c1/shot.png',
+        );
+        final b2 = buildShardBundle(
+          shardIndex: 2,
+          runId: 'run_s2',
+          entryId: 'c2',
+          caseId: 'c2Doc',
+          attemptId: 'at_2',
+          artifactId: 'art_shared',
+          sha: '2' * 64,
+          resourceId: 'res_2',
+          relativePath: 'cases/c2/shot.png',
+        );
+
+        final dir1 = Directory(p.join(tempDir.path, 's1'))..createSync();
+        final dir2 = Directory(p.join(tempDir.path, 's2'))..createSync();
+        final outDir = Directory(p.join(tempDir.path, 'out'));
+        File(
+          p.join(dir1.path, 'report.json'),
+        ).writeAsStringSync(jsonEncode(b1.toJson()));
+        File(
+          p.join(dir2.path, 'report.json'),
+        ).writeAsStringSync(jsonEncode(b2.toJson()));
+
+        final merged = await const CockpitSuiteReportMerger().mergeDirectories(
+          <Directory>[dir1, dir2],
+          outDir,
+          runId: 'run_merged',
+        );
+        expect(merged.artifacts, hasLength(2));
+        expect(merged.artifacts.every((a) => a.runId == 'run_merged'), isTrue);
+        expect(merged.artifacts.map((a) => a.sha256).toSet(), <String>{
+          '1' * 64,
+          '2' * 64,
+        });
+        final bundle = CockpitTestReportBundle.fromJson(
+          jsonDecode(
+            File(p.join(outDir.path, 'report.json')).readAsStringSync(),
+          ),
+        );
+        expect(bundle.executions, hasLength(2));
+        expect(
+          bundle.executions.map((e) => e.result.context.attemptId).toSet(),
+          <String>{'at_1', 'at_2'},
+        );
+        expect(
+          bundle.executions.every(
+            (e) => e.result.context.runId == 'run_merged',
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'CockpitSuiteCompiler merges referenced testCase tags with entry tags',
+      () async {
+        final taggedCase = CockpitTestCase(
+          id: 'taggedDoc',
+          tags: const <String>['smoke'],
+          target: CockpitTestTargetRequirements(
+            platform: 'macos',
+            targetKind: 'flutterApp',
+            plane: CockpitTestPlane.semantic,
+          ),
+          steps: <CockpitTestStepTemplate>[
+            CockpitTestStepTemplate(
+              stepId: 'idle',
+              operation: CockpitTestActionOperationTemplate(
+                CockpitTestActionTemplate(
+                  kind: CockpitTestActionKind.waitForUiIdle,
+                ),
+              ),
+            ),
+          ],
+        );
+        final excludedCase = CockpitTestCase(
+          id: 'slowDoc',
+          tags: const <String>['smoke', 'slow'],
+          target: taggedCase.target,
+          steps: taggedCase.steps,
+        );
+        final suite = CockpitTestSuite(
+          id: 'tagMergeSuite',
+          includeTags: const <String>['smoke'],
+          excludeTags: const <String>['slow'],
+          cases: <CockpitTestSuiteEntry>[
+            CockpitTestSuiteEntry(
+              id: 'keepMe',
+              source: CockpitTestSuiteInlineCaseSource(testCase: taggedCase),
+            ),
+            CockpitTestSuiteEntry(
+              id: 'dropMe',
+              source: CockpitTestSuiteInlineCaseSource(testCase: excludedCase),
+            ),
+          ],
+        );
+
+        final plan = await const CockpitSuiteCompiler().compile(
+          compiledSuite: CockpitCompiledTestSuite(
+            suite: suite,
+            sourceSha256: 'f' * 64,
+            sourceMap: const <String, CockpitTestSourceLocation>{},
+          ),
+          resolver: const _NoFileResolver(),
+        );
+        final selectedIds = plan.caseNodes
+            .where((node) => node.selected)
+            .map((node) => node.entryId)
+            .toList();
+        expect(selectedIds, const <String>['keepMe']);
+      },
+    );
+
+    test(
       'CockpitHandoffBuilder emits redacted handoff.lon and handoff.json',
       () async {
         final tempDir = await Directory.systemTemp.createTemp(

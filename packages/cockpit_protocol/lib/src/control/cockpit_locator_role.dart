@@ -123,9 +123,6 @@ const Set<String> _listTypes = <String>{
 const Set<String> _buttonTypes = <String>{
   'floatingactionbutton',
   'cupertinobutton',
-  'inkwell',
-  'inkresponse',
-  'gesturedetector',
   'actionchip',
   'chip',
   'filterchip',
@@ -133,6 +130,40 @@ const Set<String> _buttonTypes = <String>{
   'inputchip',
   'iconbutton',
   'popupmenubutton',
+};
+
+const Set<String> _gestureButtonPrimitiveTypes = <String>{
+  'gesturedetector',
+  'inkwell',
+  'inkresponse',
+};
+
+const Set<String> _excludedButtonSuffixes = <String>{
+  'theme',
+  'bar',
+  'listener',
+  'hideunderline',
+  'group',
+  'row',
+  'label',
+  'icon',
+  'badge',
+};
+
+const Set<String> _excludedButtonTypes = <String>{'segmentedbutton'};
+
+const Set<String> _excludedSheetTypes = <String>{
+  'spreadsheet',
+  'stylesheet',
+  'worksheet',
+  'datasheet',
+  'balancesheet',
+};
+
+const Set<String> _excludedSliderTypes = <String>{
+  'imageslider',
+  'carouselslider',
+  'bannerslider',
 };
 
 const Set<String> _textTypes = <String>{
@@ -187,8 +218,9 @@ String? cockpitInferTargetRole({
     return 'input';
   }
   if (_switchTypes.contains(baseType) ||
-      baseType.endsWith('switch') ||
-      baseType.endsWith('toggle')) {
+      ((baseType.endsWith('switch') || baseType.endsWith('toggle')) &&
+          !baseType.endsWith('theme') &&
+          (supportedCommands.isNotEmpty || control != null))) {
     return 'switch';
   }
   if (_radioTypes.contains(baseType) || baseType.endsWith('radio')) {
@@ -200,14 +232,17 @@ String? cockpitInferTargetRole({
     return 'checkbox';
   }
   if (_sliderTypes.contains(baseType) ||
-      baseType.endsWith('slider') ||
+      (baseType.endsWith('slider') &&
+          !_excludedSliderTypes.contains(baseType) &&
+          !baseType.endsWith('theme')) ||
       supportedCommands.contains(CockpitCommandType.increase) ||
       supportedCommands.contains(CockpitCommandType.decrease)) {
     return 'slider';
   }
   if (_tabTypes.contains(baseType) ||
       ((baseType.endsWith('tab') || baseType.endsWith('tabitem')) &&
-          !_excludedTabTypes.contains(baseType))) {
+          !_excludedTabTypes.contains(baseType) &&
+          supportedCommands.contains(CockpitCommandType.tap))) {
     return 'tab';
   }
   if (_dialogTypes.contains(baseType) ||
@@ -215,7 +250,8 @@ String? cockpitInferTargetRole({
           !_excludedModalTypes.contains(baseType))) {
     return 'dialog';
   }
-  if (_sheetTypes.contains(baseType) || baseType.endsWith('sheet')) {
+  if (_sheetTypes.contains(baseType) ||
+      (baseType.endsWith('sheet') && !_excludedSheetTypes.contains(baseType))) {
     return 'sheet';
   }
   if (_menuTypes.contains(baseType)) return 'menu';
@@ -257,6 +293,7 @@ bool cockpitTargetMatchesRole(
     if (!_canonicalRolePrefixes.containsKey(expected)) {
       return baseType == expected || typeName?.trim().toLowerCase() == expected;
     }
+    return false;
   }
 
   if (_canonicalRolePrefixes.containsKey(expected)) {
@@ -298,7 +335,15 @@ const Set<String> _excludedModalTypes = <String>{
 
 bool _isButtonType(String baseType, Set<CockpitCommandType> supportedCommands) {
   if (baseType.isEmpty) return false;
-  if (_buttonTypes.contains(baseType) || baseType.contains('button')) {
+  if (_gestureButtonPrimitiveTypes.contains(baseType)) {
+    return supportedCommands.contains(CockpitCommandType.tap);
+  }
+  if (_buttonTypes.contains(baseType)) {
+    return true;
+  }
+  if (baseType.contains('button') &&
+      !_excludedButtonTypes.contains(baseType) &&
+      !_excludedButtonSuffixes.any(baseType.endsWith)) {
     return true;
   }
   return baseType == 'listtile' &&

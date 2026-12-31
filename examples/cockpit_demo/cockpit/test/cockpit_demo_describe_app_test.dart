@@ -8,11 +8,14 @@ import 'package:cockpit_demo/src/l10n/todo_strings.dart';
 import 'package:cockpit_demo/src/model/todo_priority.dart';
 import 'package:cockpit_demo/src/model/todo_task.dart';
 import 'package:cockpit_demo/src/model/todo_task_sync_status.dart';
+import 'package:cockpit_demo/src/ui/screens/inbox_screen.dart';
+import 'package:cockpit_demo/src/ui/screens/settings_screen.dart';
 import 'package:cockpit_demo/src/ui/screens/task_detail_screen.dart';
 import 'package:cockpit_demo/src/ui/screens/today_screen.dart';
 import 'package:cockpit_demo/src/ui/theme/orbit_todo_theme.dart';
 import 'package:cockpit_demo_dev/cockpit_demo_extension.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
 // ignore: depend_on_referenced_packages
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -194,6 +197,84 @@ void main() {
         tester.element(find.byType(Scaffold).last),
       );
       expect(topRoute?.settings.name, '/tasks/42?tab=history');
+    },
+  );
+
+  testWidgets(
+    'CockpitDemoApp strips app host for deep links and returns false for unknown routes',
+    (tester) async {
+      expect(
+        CockpitDemoApp.normalizeRouteName('cockpitdemo://app/settings'),
+        '/settings',
+      );
+      expect(
+        CockpitDemoApp.normalizeRouteName('cockpitdemo://app/inbox'),
+        '/inbox',
+      );
+      expect(
+        CockpitDemoApp.normalizeRouteName('cockpitdemo://app/today'),
+        '/today',
+      );
+      expect(
+        CockpitDemoApp.normalizeRouteName('cockpitdemo://app/completed'),
+        '/completed',
+      );
+      expect(
+        CockpitDemoApp.normalizeRouteName('cockpitdemo://app/command-lab'),
+        '/command-lab',
+      );
+
+      final database = CockpitDemoDatabase.inMemory();
+      final navigatorKey = GlobalKey<NavigatorState>();
+      addCockpitDemoDatabaseTearDown(tester, database);
+
+      await tester.pumpWidget(
+        CockpitDemoApp(database: database, navigatorKey: navigatorKey),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+
+      Future<bool> dispatchDeepLink(String url) async {
+        const codec = JSONMethodCodec();
+        final message = codec.encodeMethodCall(
+          MethodCall('pushRouteInformation', <String, Object?>{
+            'location': url,
+          }),
+        );
+        final completer = Completer<bool>();
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          SystemChannels.navigation.name,
+          message,
+          (ByteData? reply) {
+            completer.complete(
+              reply != null && codec.decodeEnvelope(reply) == true,
+            );
+          },
+        );
+        return completer.future;
+      }
+
+      expect(await dispatchDeepLink('cockpitdemo://app/settings'), isTrue);
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      expect(
+        ModalRoute.of(
+          tester.element(find.byType(SettingsScreen)),
+        )?.settings.name,
+        '/settings',
+      );
+
+      expect(await dispatchDeepLink('cockpitdemo://app/unknown'), isFalse);
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsScreen), findsOneWidget);
+
+      expect(await dispatchDeepLink('cockpitdemo://app/inbox'), isTrue);
+      await tester.pumpAndSettle();
+      expect(find.byType(InboxScreen), findsOneWidget);
+      expect(
+        ModalRoute.of(tester.element(find.byType(InboxScreen)))?.settings.name,
+        '/inbox',
+      );
     },
   );
 

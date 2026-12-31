@@ -285,6 +285,44 @@ maxPeakHeapRegressionRatio: 0.1
       final p95 = result.metrics.firstWhere((m) => m.name == 'p95FrameMs');
       expect(p95.current, 9.5);
     });
+
+    test('fails when budgeted absolute or regression metrics are missing', () {
+      final emptyFrames = _report(
+        platform: 'macos',
+        p90Us: 8000,
+        p99Us: 12000,
+        jank: 0,
+        frames: 0,
+      );
+      const budget = CockpitPerformanceBudget(
+        maxP95FrameMs: 16.0,
+        maxColdStartFirstFrameMs: 400,
+        maxP95RegressionRatio: 0.1,
+        maxJankRegressionDelta: 0.02,
+      );
+
+      final result = compareCockpitPerformanceReports(
+        baseline: emptyFrames,
+        current: emptyFrames,
+        budget: budget,
+      );
+
+      expect(result.passed, isFalse);
+      expect(
+        result.violations.map((v) => '${v.metric}:${v.rule}'),
+        containsAll(const <String>[
+          'p95FrameMs:absolute',
+          'p95FrameMs:regression',
+          'jankRatio:regression',
+          'coldStartFirstFrameMs:absolute',
+        ]),
+      );
+      for (final violation in result.violations) {
+        expect(violation.actual, isNull);
+        expect(violation.toJson().containsKey('actual'), isFalse);
+      }
+      expect(result.toLonSummary(), contains('missing'));
+    });
   });
 
   group('mergeCockpitPerformanceReports', () {

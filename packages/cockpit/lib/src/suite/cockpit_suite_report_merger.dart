@@ -119,11 +119,33 @@ final class CockpitSuiteReportMerger {
         ? earliestStart
         : latestFinish;
     final mergedRunId = runId ?? primary.runId;
-    final mergedArtifacts = <String, CockpitArtifactReference>{
-      for (final report in ordered)
-        for (final artifact in report.artifacts)
-          if (artifact.runId == mergedRunId) artifact.artifactId: artifact,
+    final allowedRuns = <(String, String)>{
+      for (final report in ordered) (report.workspaceId, report.runId),
     };
+    final mergedArtifacts = <String, CockpitArtifactReference>{};
+    for (final report in ordered) {
+      for (final artifact in report.artifacts) {
+        if (!allowedRuns.contains((report.workspaceId, artifact.runId))) {
+          continue;
+        }
+        var targetId = artifact.artifactId;
+        final existing = mergedArtifacts[targetId];
+        if (existing != null) {
+          if (existing.sha256 == artifact.sha256) {
+            continue;
+          }
+          targetId = '${report.runId}_$targetId';
+          if (targetId.length > 128) {
+            targetId = targetId.substring(targetId.length - 128);
+          }
+        }
+        mergedArtifacts[targetId] = CockpitArtifactReference(
+          artifactId: targetId,
+          runId: mergedRunId,
+          sha256: artifact.sha256,
+        );
+      }
+    }
 
     return CockpitTestSuiteReport(
       projectId: primary.projectId,
@@ -181,14 +203,11 @@ final class CockpitSuiteReportMerger {
       }
     }
     final merged = merge(reports, runId: runId);
-    final seenAttempts = <String>{};
-    final matchingExecutions = <CockpitTestReportExecution>[
-      for (final execution in executions)
-        if (execution.result.context.runId == merged.runId &&
-            execution.result.context.workspaceId == merged.workspaceId &&
-            seenAttempts.add(execution.result.context.attemptId))
-          execution,
-    ];
+    final matchingExecutions = mergeExecutions(
+      reports,
+      executions,
+      mergedRunId: merged.runId,
+    );
     final mergedBundle = CockpitTestReportBundle(
       generatedAt: merged.finishedAt.toUtc(),
       report: merged,
@@ -218,6 +237,48 @@ final class CockpitSuiteReportMerger {
       );
     }
     return merged;
+  }
+
+  /// Selects executions belonging to any input `(workspaceId, runId)` pair
+  /// and re-homes `result.context.runId` onto [mergedRunId] so the merged
+  /// [CockpitTestReportBundle] preserves shards 2..N while satisfying bundle
+  /// authority invariants.
+  List<CockpitTestReportExecution> mergeExecutions(
+    List<CockpitTestSuiteReport> shardReports,
+    List<CockpitTestReportExecution> executions, {
+    required String mergedRunId,
+  }) {
+    final allowedRuns = <(String, String)>{
+      for (final report in shardReports) (report.workspaceId, report.runId),
+    };
+    final seenAttempts = <String>{};
+    final result = <CockpitTestReportExecution>[];
+    for (final execution in executions) {
+      final context = execution.result.context;
+      if (!allowedRuns.contains((context.workspaceId, context.runId))) {
+        continue;
+      }
+      if (!seenAttempts.add(context.attemptId)) {
+        continue;
+      }
+      if (context.runId == mergedRunId) {
+        result.add(execution);
+        continue;
+      }
+      final json = Map<String, Object?>.from(execution.toJson());
+      final resultMap = Map<String, Object?>.from(
+        json['result']! as Map<Object?, Object?>,
+      );
+      final contextMap = Map<String, Object?>.from(
+        resultMap['context']! as Map<Object?, Object?>,
+      )..['runId'] = mergedRunId;
+      resultMap['context'] = contextMap;
+      json['result'] = resultMap;
+      result.add(
+        CockpitTestReportExecution.fromJson(json, path: r'$.executions[]'),
+      );
+    }
+    return result;
   }
 }
 

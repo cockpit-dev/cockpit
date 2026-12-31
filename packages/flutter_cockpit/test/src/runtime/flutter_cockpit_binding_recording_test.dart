@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -366,6 +367,48 @@ void main() {
       await tester.pumpAndSettle();
       expect(binding.isRouteTransitioning, isFalse);
       expect(binding.currentRouteName.value, '/never-ready');
+    },
+  );
+
+  test(
+    'startRecording fails fast and stops session when flutterPush lacks a boundary key',
+    () async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel('dev.cockpit.flutter_cockpit/recording');
+      var stopCalls = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'startRecording') {
+          return <String, Object?>{
+            'state': 'recording',
+            'frameMode': 'flutterPush',
+          };
+        }
+        if (call.method == 'stopRecording') {
+          stopCalls += 1;
+          return <String, Object?>{'state': 'failed'};
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final binding = FlutterCockpitBinding(
+        const FlutterCockpitConfiguration(),
+      );
+      addTearDown(binding.dispose);
+
+      await expectLater(
+        binding.startRecording(_request),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('flutterPush'),
+          ),
+        ),
+      );
+      expect(stopCalls, 1);
+      expect(binding.activeRecordingSession, isNull);
     },
   );
 }

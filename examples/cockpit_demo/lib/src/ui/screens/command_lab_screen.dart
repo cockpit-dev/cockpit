@@ -590,6 +590,7 @@ final class BrandToggleSwitch extends StatelessWidget {
     return Semantics(
       toggled: value,
       label: label,
+      excludeSemantics: true,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTapUp: (_) => onToggle(),
@@ -629,6 +630,7 @@ final class BrandRadioOption extends StatelessWidget {
       inMutuallyExclusiveGroup: true,
       checked: selected,
       label: label,
+      excludeSemantics: true,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onSelect,
@@ -683,32 +685,35 @@ final class FastActionPill extends StatefulWidget {
 }
 
 final class _FastActionPillState extends State<FastActionPill> {
-  bool _pointerDown = false;
+  static const double _tapSlop = 18.0;
+  Offset? _downPosition;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final pointerDown = _downPosition != null;
     return Listener(
       behavior: HitTestBehavior.opaque,
-      onPointerDown: (_) => setState(() => _pointerDown = true),
-      onPointerUp: (_) {
-        if (!_pointerDown) {
-          return;
+      onPointerDown: (event) => setState(() => _downPosition = event.position),
+      onPointerUp: (event) {
+        final downPosition = _downPosition;
+        setState(() => _downPosition = null);
+        if (downPosition != null &&
+            (event.position - downPosition).distance <= _tapSlop) {
+          widget.onPressed();
         }
-        setState(() => _pointerDown = false);
-        widget.onPressed();
       },
-      onPointerCancel: (_) => setState(() => _pointerDown = false),
+      onPointerCancel: (_) => setState(() => _downPosition = null),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
         decoration: BoxDecoration(
-          color: _pointerDown ? scheme.primary : scheme.primaryContainer,
+          color: pointerDown ? scheme.primary : scheme.primaryContainer,
           borderRadius: BorderRadius.circular(999),
         ),
         child: Text(
           widget.label,
           style: TextStyle(
-            color: _pointerDown ? scheme.onPrimary : scheme.onPrimaryContainer,
+            color: pointerDown ? scheme.onPrimary : scheme.onPrimaryContainer,
           ),
         ),
       ),

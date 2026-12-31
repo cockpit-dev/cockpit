@@ -74,6 +74,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
     )?
     machineClientAttacher,
     CockpitHostCoordinator? hostCoordinator,
+    Duration deviceLeaseTtl = CockpitHostCoordinator.defaultLeaseTtl,
     Future<String> Function(
       List<String> flutterCommand, {
       String? workingDirectory,
@@ -105,6 +106,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
            appReachabilityProbe ?? const CockpitPlatformAppReachability().probe,
        _machineClientAttacher = machineClientAttacher,
        _hostCoordinator = hostCoordinator,
+       _deviceLeaseTtl = deviceLeaseTtl,
        _flutterRootExecutableResolver = flutterRootExecutableResolver,
        _utcNow = utcNow ?? (() => DateTime.now().toUtc());
 
@@ -130,6 +132,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
   )?
   _machineClientAttacher;
   final CockpitHostCoordinator? _hostCoordinator;
+  final Duration _deviceLeaseTtl;
   final Future<String> Function(
     List<String> flutterCommand, {
     String? workingDirectory,
@@ -140,6 +143,8 @@ final class CockpitWorkerDevelopmentSessionRuntime {
       <String, CockpitDevelopmentSessionSupervisor>{};
   final Map<String, CockpitCoordinatorLeaseHandle> _deviceLeases =
       <String, CockpitCoordinatorLeaseHandle>{};
+  final Map<String, _DeviceLeaseRenewer> _deviceLeaseRenewers =
+      <String, _DeviceLeaseRenewer>{};
   final Map<String, Future<CockpitDevelopmentSessionSupervisor>> _recoveries =
       <String, Future<CockpitDevelopmentSessionSupervisor>>{};
   final Set<String> _reloadsNeedingRelaunch = <String>{};
@@ -183,10 +188,12 @@ final class CockpitWorkerDevelopmentSessionRuntime {
             resourceKey: leaseKey,
             workspacePath: projectDir,
             sessionLabel: developmentSessionId,
+            ttl: _deviceLeaseTtl,
             wait: waitDevice,
             waitTimeout: request.launchTimeout,
             isolated: isolated,
           );
+          _startDeviceLeaseRenewer(developmentSessionId, deviceLease);
         } on CockpitHostResourceBusyException catch (error) {
           throw CockpitApplicationServiceException(
             code: 'deviceBusy',
@@ -469,6 +476,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
       }
       await _releaseAppTemp(developmentSessionId);
       if (deviceLease != null) {
+        await _cancelDeviceLeaseRenewer(developmentSessionId);
         await _releaseDeviceLeaseHandle(deviceLease);
       }
       if (iosPortForwarded) {
@@ -580,8 +588,10 @@ final class CockpitWorkerDevelopmentSessionRuntime {
 
   Future<void> dispose() async {
     final supervisors = _sessions.values.toList(growable: false);
+    final renewers = _deviceLeaseRenewers.values.toList(growable: false);
     final leases = _deviceLeases.values.toList(growable: false);
     _sessions.clear();
+    _deviceLeaseRenewers.clear();
     _deviceLeases.clear();
     _recoveries.clear();
     _reloadsNeedingRelaunch.clear();
@@ -594,6 +604,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         }
       }),
     );
+    await Future.wait<void>(renewers.map((renewer) => renewer.cancel()));
     await Future.wait<void>(leases.map(_releaseDeviceLeaseHandle));
     await _iosPortForwarder.close();
     await _flushAllSessionLogs();
@@ -690,6 +701,7 @@ final class CockpitWorkerDevelopmentSessionRuntime {
         unawaited(appReachability);
       }
       final recoveredHandle = (await _snapshot(supervisor)).handle;
+      await _acquireRecoveredDeviceLease(recoveredHandle);
       unawaited(_enableNetworkProfiling(recoveredHandle));
       return supervisor;
     } on Object {
@@ -958,7 +970,74 @@ final class CockpitWorkerDevelopmentSessionRuntime {
     }
   }
 
+  Future<void> _acquireRecoveredDeviceLease(
+    CockpitDevelopmentSessionHandle handle,
+  ) async {
+    final leaseKey = _deviceLeaseKey(handle.platform, handle.deviceId);
+    if (leaseKey == null ||
+        _deviceLeases.containsKey(handle.developmentSessionId)) {
+      return;
+    }
+    try {
+      final coordinator = _hostCoordinator ?? _defaultHostCoordinator();
+      final lease = await coordinator.acquire(
+        resourceKey: leaseKey,
+        workspacePath: handle.projectDir,
+        sessionLabel: handle.developmentSessionId,
+        ttl: _deviceLeaseTtl,
+        wait: false,
+      );
+      _deviceLeases[handle.developmentSessionId] = lease;
+      _startDeviceLeaseRenewer(handle.developmentSessionId, lease);
+    } on CockpitHostResourceBusyException catch (error) {
+      await _logCleanupFailure(
+        'Device lease re-acquisition skipped during recovery: $error',
+      );
+    } on Object catch (error) {
+      await _logCleanupFailure(
+        'Device lease re-acquisition failed during recovery: $error',
+      );
+    }
+  }
+
+  void _startDeviceLeaseRenewer(
+    String developmentSessionId,
+    CockpitCoordinatorLeaseHandle lease,
+  ) {
+    final previous = _deviceLeaseRenewers.remove(developmentSessionId);
+    if (previous != null) {
+      unawaited(previous.cancel());
+    }
+    final ttl = lease.defaultTtl;
+    final renewer = _DeviceLeaseRenewer();
+    renewer.timer = Timer.periodic(
+      CockpitHostCoordinator.renewalIntervalFor(ttl),
+      (_) {
+        if (renewer.cancelled || lease.isReleased || renewer.inFlight != null) {
+          return;
+        }
+        renewer.inFlight = lease
+            .renew(ttl: ttl)
+            .then<void>(
+              (_) {},
+              onError: (Object error) =>
+                  _logCleanupFailure('Device lease renewal failed: $error'),
+            )
+            .whenComplete(() => renewer.inFlight = null);
+      },
+    );
+    _deviceLeaseRenewers[developmentSessionId] = renewer;
+  }
+
+  Future<void> _cancelDeviceLeaseRenewer(String developmentSessionId) async {
+    final renewer = _deviceLeaseRenewers.remove(developmentSessionId);
+    if (renewer != null) {
+      await renewer.cancel();
+    }
+  }
+
   Future<void> _releaseDeviceLease(String developmentSessionId) async {
+    await _cancelDeviceLeaseRenewer(developmentSessionId);
     final lease = _deviceLeases.remove(developmentSessionId);
     if (lease != null) {
       await _releaseDeviceLeaseHandle(lease);
@@ -1132,6 +1211,21 @@ final class CockpitWorkerDevelopmentSessionRuntime {
       await store.flushAll();
     } on Object catch (error) {
       await _logCleanupFailure('Development session log flush failed: $error');
+    }
+  }
+}
+
+final class _DeviceLeaseRenewer {
+  Timer? timer;
+  Future<void>? inFlight;
+  bool cancelled = false;
+
+  Future<void> cancel() async {
+    cancelled = true;
+    timer?.cancel();
+    timer = null;
+    if (inFlight != null) {
+      await inFlight;
     }
   }
 }
