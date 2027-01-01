@@ -1076,7 +1076,11 @@ def _gate_e2_management_cli(
         label="op run system.diagnostics",
     )
 
-    tmp_root_dir = output_dir / "ci-temp-root"
+    tmp_root_dir = (
+        Path.home() / f"cockpit-ci-temp-root-{os.getpid()}"
+        if os.name == "nt"
+        else output_dir / "ci-temp-root"
+    )
     tmp_root_dir.mkdir(parents=True, exist_ok=True)
     added_root_id = None
     try:
