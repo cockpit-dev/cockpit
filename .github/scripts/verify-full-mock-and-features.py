@@ -753,6 +753,527 @@ def _gate_c_device_lease(
     return {"busyExitCode": 2, "queuedExitCode": 0}
 
 
+def _gate_e1_dev_commands(
+    cockpit_bin: str,
+    demo_dir: Path,
+    platform: str,
+    env: dict[str, str],
+) -> dict:
+    """Exercise remaining dev CLI subcommands with observable UI assertions."""
+    def dev(*args: str, label: str | None = None) -> subprocess.CompletedProcess[str]:
+        return _run(
+            [cockpit_bin, "dev", *args],
+            cwd=demo_dir,
+            env=env,
+            label=label or f"dev {' '.join(args[:3])}",
+        )
+
+    dev_status = _run_json(
+        cockpit_bin, ["dev", "status"], cwd=demo_dir, env=env, label="Gate E.1: dev status"
+    )
+    if (dev_status.get("state") or {}).get("lifecycle") != "ready":
+        raise RuntimeError(f"Expected dev status lifecycle='ready', got: {dev_status}")
+    dev_use = _run_json(
+        cockpit_bin, ["dev", "use", "1"], cwd=demo_dir, env=env, label="dev use 1"
+    )
+    if dev_use.get("session") != 1:
+        raise RuntimeError(f"Expected dev use 1 session=1, got: {dev_use}")
+    dev_tree = _run_json(
+        cockpit_bin, ["dev", "tree"], cwd=demo_dir, env=env, label="dev tree"
+    )
+    if not isinstance(dev_tree, dict) or not dev_tree:
+        raise RuntimeError(f"Expected non-empty dev tree dict, got: {dev_tree}")
+    dev_net = _run_json(
+        cockpit_bin,
+        ["dev", "network", "--limit", "5"],
+        cwd=demo_dir,
+        env=env,
+        label="dev network --limit 5",
+    )
+    if not isinstance(dev_net, dict) or not any(
+        k in dev_net for k in ("summary", "route", "state")
+    ):
+        raise RuntimeError(f"Unexpected dev network payload: {dev_net}")
+    dev_watch = _run_json(
+        cockpit_bin,
+        ["dev", "watch", "--for", "300ms", "--every", "100ms"],
+        cwd=demo_dir,
+        env=env,
+        label="dev watch 300ms",
+    )
+    if not isinstance(dev_watch, dict) or not dev_watch:
+        raise RuntimeError(f"Expected non-empty dev watch dict, got: {dev_watch}")
+
+    restore_viewport = {
+        "macos": "800x600",
+        "linux": "1280x720",
+        "windows": "1028x681",
+    }[platform]
+    dev_vp = _run_json(
+        cockpit_bin,
+        ["dev", "viewport", "900x640"],
+        cwd=demo_dir,
+        env=env,
+        label="dev viewport 900x640",
+    )
+    if not isinstance(dev_vp, dict) or not dev_vp:
+        raise RuntimeError(f"Expected non-empty dev viewport dict, got: {dev_vp}")
+    dev("viewport", restore_viewport, label=f"Restore viewport {restore_viewport}")
+
+    dev("goto", "/command-lab", label="Navigate to /command-lab")
+    dev("wait", "--route", "/command-lab", label="Wait /command-lab")
+
+    dev("double", "#lab-gesture-detector", label="dev double")
+    dev("wait", "--visible", 'text["gesture:doubleTap"]', label="Wait gesture:doubleTap")
+    dev("hold", "#lab-gesture-detector", "--duration", "700ms", label="dev hold")
+    dev("wait", "--visible", 'text["gesture:longPress"]', label="Wait gesture:longPress")
+
+    dev("scroll", "#lab-pan-detector", "--align", "center", label="Reveal pan pad")
+    dev(
+        "drag",
+        "#lab-pan-detector",
+        "--dx",
+        "90",
+        "--dy",
+        "0",
+        "--duration",
+        "350ms",
+        label="dev drag",
+    )
+    dev("wait", "--visible", 'text["pan:drag-right"]', label="Wait pan:drag-right")
+    dev(
+        "fling",
+        "#lab-pan-detector",
+        "--dx",
+        "-110",
+        "--dy",
+        "0",
+        "--velocity",
+        "2400",
+        label="dev fling",
+    )
+    dev("wait", "--visible", 'text["pan:fling-left"]', label="Wait pan:fling-left")
+
+    dev("scroll", "#lab-swipe-detector", "--align", "center", label="Reveal swipe pad")
+    dev(
+        "swipe",
+        "#lab-swipe-detector",
+        "up",
+        "--distance",
+        "0.65",
+        "--duration",
+        "220ms",
+        label="dev swipe up",
+    )
+    dev("wait", "--visible", 'text["swipe:up"]', label="Wait swipe:up")
+
+    dev(
+        "scroll",
+        "#lab-transform-detector",
+        "--align",
+        "center",
+        label="Reveal transform pad",
+    )
+    dev("pinch", "#lab-transform-detector", "3.0", label="dev pinch 3.0")
+    dev("wait", "--visible", 'text["transform:scale-up"]', label="Wait transform:scale-up")
+    dev("tap", "#lab-transform-reset", label="Reset transform pad after pinch")
+    dev("wait", "--visible", 'text["transform:idle"]', label="Wait transform:idle")
+    dev("rotate", "#lab-transform-detector", "0.8", label="dev rotate 0.8")
+    dev("wait", "--visible", 'text["transform:rotated"]', label="Wait transform:rotated")
+    dev("tap", "#lab-transform-reset", label="Reset transform pad after rotate")
+    dev("wait", "--visible", 'text["transform:idle"]', label="Wait transform:idle")
+    dev(
+        "pan",
+        "#lab-transform-detector",
+        "--dx",
+        "64",
+        "--dy",
+        "0",
+        "--scale",
+        "1",
+        "--rotate",
+        "0",
+        label="dev pan",
+    )
+    dev("wait", "--visible", 'text["transform:panned"]', label="Wait transform:panned")
+
+    dev(
+        "scroll",
+        "#lab-multitouch-listener",
+        "--align",
+        "center",
+        label="Reveal multitouch pad",
+    )
+    multi_sequence = json.dumps(
+        {
+            "steps": [
+                {"pointer": 1, "phase": "down", "atMs": 0, "dx": -20, "dy": 0},
+                {"pointer": 2, "phase": "down", "atMs": 0, "dx": 20, "dy": 0},
+                {"pointer": 1, "phase": "move", "atMs": 120, "dx": -48, "dy": 0},
+                {"pointer": 2, "phase": "move", "atMs": 120, "dx": 48, "dy": 0},
+                {"pointer": 1, "phase": "up", "atMs": 220, "dx": -48, "dy": 0},
+                {"pointer": 2, "phase": "up", "atMs": 220, "dx": 48, "dy": 0},
+            ]
+        }
+    )
+    dev("multi", "#lab-multitouch-listener", "--sequence", multi_sequence, label="dev multi")
+    dev("wait", "--visible", 'text["touch:2-pointers"]', label="Wait touch:2-pointers")
+
+    dev("scroll", "#lab-hover-region", "--align", "center", label="Reveal hover pad")
+    dev("hover", "#lab-hover-region", label="dev hover")
+    dev("wait", "--visible", 'text["hover:entered"]', label="Wait hover:entered")
+
+    dev("scroll", "#lab-wheel-listener", "--align", "center", label="Reveal wheel pad")
+    dev("wheel", "#lab-wheel-listener", "--dx", "0", "--dy", "120", label="dev wheel")
+    dev("wait", "--visible", 'text["wheel:down-1"]', label="Wait wheel:down-1")
+
+    dev("scroll", "#lab-slider-semantics", "--align", "center", label="Reveal slider")
+    dev("inc", "#lab-slider-semantics", label="dev inc slider")
+    dev("wait", "--visible", 'text["slider:60"]', label="Wait slider:60")
+    dev("dec", "#lab-slider-semantics", label="dev dec slider")
+    dev("wait", "--visible", 'text["slider:50"]', label="Wait slider:50")
+
+    dev("scroll", "#lab-dismiss-card", "--align", "center", label="Reveal dismiss card")
+    dev("dismiss", "#lab-dismiss-card", label="dev dismiss")
+    dev("wait", "--visible", 'text["dismiss:done"]', label="Wait dismiss:done")
+
+    dev("scroll", "#lab-text-field", "--align", "center", label="Reveal text field")
+    dev("focus", "#lab-text-field", label="dev focus")
+    dev("wait", "--visible", 'text["focus:yes"]', label="Wait focus:yes")
+    dev("type", "CLI full sweep", "--into", "#lab-text-field", label="dev type")
+    dev("wait", "--visible", 'text["text:CLI full sweep"]', label="Wait text:CLI full sweep")
+    dev("select", "#lab-text-field", "0", "3", label="dev select 0 3")
+    dev("copy", "#lab-text-field", label="dev copy")
+    dev("clear", "#lab-text-field", label="dev clear")
+    dev("wait", "--visible", 'text["text:"]', label="Wait cleared text")
+    dev("paste", "#lab-text-field", label="dev paste")
+    dev("wait", "--visible", '*"text:CLI"', label="Wait pasted CLI text")
+
+    dev(
+        "scroll",
+        "#lab-key-pad-activator",
+        "--align",
+        "center",
+        label="Reveal key pad",
+    )
+    dev("tap", "#lab-key-pad-activator", label="Focus key pad")
+    dev("wait", "--visible", 'text["keyFocus:yes"]', label="Wait keyFocus:yes")
+    dev("press", "Arrow Right", label="dev press Arrow Right")
+    dev("wait", "--visible", '*"ArrowRight"', label="Wait ArrowRight key status")
+
+    # Note: `dev recover` invokes macOS-only resolveBlockers native focus/dialog
+    # control (requiring unattended Accessibility access), and `dev open` invokes
+    # host OS URL handlers (cockpitdemo:// is not registered on desktop CI;
+    # in-app openDeepLink is covered by showcase_v5_web/showcase_v5_coverage).
+    dev("goto", "/inbox", "--mode", "reset", label="Reset back to /inbox")
+    dev("wait", "--route", "/inbox", label="Wait /inbox after command-lab sweep")
+    dev("assert", "--route", "/inbox", "--no-errors", label="Assert /inbox clean")
+    return {"commandLabControls": "passed", "viewportRestored": restore_viewport}
+
+
+def _gate_e2_management_cli(
+    cockpit_bin: str,
+    demo_dir: Path,
+    output_dir: Path,
+    env: dict[str, str],
+) -> dict:
+    """Exercise top-level daemon, resource, document, and session CLI commands."""
+    ver = _run(
+        [cockpit_bin, "--version"],
+        cwd=demo_dir,
+        env=env,
+        label="Gate E.2: cockpit --version",
+    )
+    if not ver.stdout.strip():
+        raise RuntimeError("cockpit --version returned empty output.")
+
+    skill = _run_json(cockpit_bin, ["skill"], cwd=demo_dir, env=env, label="cockpit skill")
+    if not skill.get("prompt"):
+        raise RuntimeError(f"cockpit skill missing prompt: {skill}")
+
+    workspaces = _run_json(
+        cockpit_bin, ["workspace", "list"], cwd=demo_dir, env=env, label="workspace list"
+    )
+    if not isinstance(workspaces, list) or not workspaces:
+        raise RuntimeError(f"Expected non-empty workspace list: {workspaces}")
+    demo_ws = next(
+        (
+            ws
+            for ws in workspaces
+            if isinstance(ws, dict) and "cockpit_demo" in str(ws.get("path") or ws.get("canonicalPath", ""))
+        ),
+        workspaces[0],
+    )
+    workspace_id = demo_ws.get("workspace") or demo_ws.get("workspaceId")
+    if not workspace_id:
+        raise RuntimeError(f"Workspace entry missing id: {demo_ws}")
+
+    explained = _run_json(
+        cockpit_bin,
+        ["explain", "viewport.set", "--workspace-id", str(workspace_id)],
+        cwd=demo_dir,
+        env=env,
+        label="cockpit explain viewport.set",
+    )
+    explained_kind = explained.get("kind") or (explained.get("operation") or {}).get("kind")
+    if explained_kind != "viewport.set":
+        raise RuntimeError(f"Unexpected explain output: {explained}")
+
+    status = _run_json(
+        cockpit_bin, ["daemon", "status"], cwd=demo_dir, env=env, label="daemon status"
+    )
+    if status.get("running") is not True:
+        raise RuntimeError(f"Expected daemon running=true, got: {status}")
+    _run_json(cockpit_bin, ["daemon", "doctor"], cwd=demo_dir, env=env, label="daemon doctor")
+    logs = _run_json(
+        cockpit_bin,
+        ["daemon", "logs", "--lines", "5"],
+        cwd=demo_dir,
+        env=env,
+        label="daemon logs --lines 5",
+    )
+    if not isinstance(logs.get("lines"), list):
+        raise RuntimeError(f"Expected daemon logs list, got: {logs}")
+    _run_json(
+        cockpit_bin, ["daemon", "policy", "show"], cwd=demo_dir, env=env, label="daemon policy show"
+    )
+
+    policy_file = output_dir / "ci-policy.json"
+    shutil.copyfile(
+        demo_dir / "cockpit" / "e2e" / "authorization.ci.json",
+        policy_file,
+    )
+    _run_json(
+        cockpit_bin,
+        ["daemon", "policy", "validate", "--file", str(policy_file)],
+        cwd=demo_dir,
+        env=env,
+        label="daemon policy validate",
+    )
+
+    _run_json(cockpit_bin, ["server"], cwd=demo_dir, env=env, label="cockpit server")
+    ops = _run_json(
+        cockpit_bin,
+        ["op", "list", "--workspace-id", str(workspace_id)],
+        cwd=demo_dir,
+        env=env,
+        label="op list",
+    )
+    ops_list = (
+        ops
+        if isinstance(ops, list)
+        else (ops.get("items") or ops.get("operations") or [])
+        if isinstance(ops, dict)
+        else []
+    )
+    if not ops_list:
+        raise RuntimeError(f"Expected non-empty op list, got: {ops}")
+    _run_json(
+        cockpit_bin,
+        ["op", "run", "system.diagnostics"],
+        cwd=demo_dir,
+        env=env,
+        label="op run system.diagnostics",
+    )
+
+    tmp_root_dir = output_dir / "ci-temp-root"
+    tmp_root_dir.mkdir(parents=True, exist_ok=True)
+    added_root_id = None
+    try:
+        added_root = _run_json(
+            cockpit_bin,
+            ["root", "add", "--path", str(tmp_root_dir), "--label", "ci-temp"],
+            cwd=demo_dir,
+            env=env,
+            label="root add",
+        )
+        added_root_id = added_root.get("root") or added_root.get("rootId")
+        if not added_root_id:
+            raise RuntimeError(f"root add missing root identifier: {added_root}")
+        roots = _run_json(cockpit_bin, ["root", "list"], cwd=demo_dir, env=env, label="root list")
+        if not isinstance(roots, list) or not any(
+            (r.get("root") or r.get("rootId")) == added_root_id
+            for r in roots
+            if isinstance(r, dict)
+        ):
+            raise RuntimeError(f"Added root {added_root_id} missing from root list: {roots}")
+    finally:
+        if added_root_id:
+            _run_json(
+                cockpit_bin,
+                ["root", "remove", "--root-id", str(added_root_id)],
+                cwd=demo_dir,
+                env=env,
+                label="root remove",
+            )
+        shutil.rmtree(tmp_root_dir, ignore_errors=True)
+
+    docs = _run_json(
+        cockpit_bin,
+        ["workspace", "documents", "--workspace-id", str(workspace_id)],
+        cwd=demo_dir,
+        env=env,
+        label="workspace documents",
+    )
+    if not isinstance(docs.get("items"), list):
+        raise RuntimeError(f"Expected workspace documents items list: {docs}")
+
+    _run_json(cockpit_bin, ["target", "discover"], cwd=demo_dir, env=env, label="target discover")
+    targets = _run_json(
+        cockpit_bin,
+        ["target", "list", "--workspace-id", str(workspace_id)],
+        cwd=demo_dir,
+        env=env,
+        label="target list",
+    )
+    target_items = targets.get("items") or []
+    if target_items:
+        target_id = target_items[0].get("target") or target_items[0].get("targetId")
+        if target_id:
+            _run_json(
+                cockpit_bin,
+                ["target", "get", "--workspace-id", str(workspace_id), "--target-id", str(target_id)],
+                cwd=demo_dir,
+                env=env,
+                label="target get",
+            )
+
+    _run_json(cockpit_bin, ["session", "show", "1"], cwd=demo_dir, env=env, label="session show 1")
+    bound = _run_json(
+        cockpit_bin,
+        ["session", "bind", "--workspace-id", str(workspace_id), "--session-id", "ci-bind-probe"],
+        cwd=demo_dir,
+        env=env,
+        label="session bind probe handle",
+    )
+    bound_handle = str(bound.get("session") or bound.get("handleId") or "")
+    if not bound_handle or bound_handle == "1":
+        raise RuntimeError(f"Unexpected session bind handle: {bound}")
+    _run_json(
+        cockpit_bin,
+        ["session", "remove", "--session", bound_handle],
+        cwd=demo_dir,
+        env=env,
+        label="session remove probe handle",
+    )
+
+    _run_json(
+        cockpit_bin,
+        ["case", "list", "--workspace-id", str(workspace_id)],
+        cwd=demo_dir,
+        env=env,
+        label="case list",
+    )
+    case_val = _run_json(
+        cockpit_bin,
+        [
+            "case",
+            "validate",
+            "--workspace-id",
+            str(workspace_id),
+            "--file",
+            "cockpit/e2e/cases/settings_navigation.case.yaml",
+        ],
+        cwd=demo_dir,
+        env=env,
+        label="case validate",
+    )
+    if case_val.get("valid") is not True:
+        raise RuntimeError(f"case validate failed: {case_val}")
+
+    _run_json(
+        cockpit_bin,
+        ["suite", "list", "--workspace-id", str(workspace_id)],
+        cwd=demo_dir,
+        env=env,
+        label="suite list",
+    )
+    suite_val = _run_json(
+        cockpit_bin,
+        [
+            "suite",
+            "validate",
+            "--workspace-id",
+            str(workspace_id),
+            "--file",
+            "cockpit/e2e/suites/regression.suite.yaml",
+        ],
+        cwd=demo_dir,
+        env=env,
+        label="suite validate",
+    )
+    if suite_val.get("valid") is not True:
+        raise RuntimeError(f"suite validate failed: {suite_val}")
+
+    runs = _run_json(
+        cockpit_bin,
+        ["run", "list", "--workspace-id", str(workspace_id)],
+        cwd=demo_dir,
+        env=env,
+        label="run list",
+    )
+    run_items = runs.get("items") or []
+    if not isinstance(run_items, list):
+        raise RuntimeError(f"Expected run list items array: {runs}")
+    if run_items:
+        run_id = str(run_items[0].get("run") or run_items[0].get("runId") or "")
+        if run_id:
+            _run_json(
+                cockpit_bin, ["run", "get", "--run-id", run_id], cwd=demo_dir, env=env, label="run get"
+            )
+            _run_json(
+                cockpit_bin,
+                ["run", "events", "--run-id", run_id, "--max-events", "5"],
+                cwd=demo_dir,
+                env=env,
+                label="run events",
+            )
+            artifacts = _run_json(
+                cockpit_bin,
+                ["artifact", "list", "--run-id", run_id],
+                cwd=demo_dir,
+                env=env,
+                label="artifact list",
+            )
+            art_items = artifacts.get("items") or []
+            if art_items:
+                art_id = str(art_items[0].get("artifact") or art_items[0].get("artifactId") or "")
+                if art_id:
+                    _run(
+                        [
+                            cockpit_bin,
+                            "artifact",
+                            "read",
+                            "--run-id",
+                            run_id,
+                            "--artifact-id",
+                            art_id,
+                            "--output",
+                            str(output_dir / "artifact-read-sample"),
+                        ],
+                        cwd=demo_dir,
+                        env=env,
+                        label="artifact read",
+                    )
+
+    restarted = _run_json(
+        cockpit_bin,
+        ["daemon", "restart", "--yolo"],
+        cwd=demo_dir,
+        env=env,
+        label="daemon restart --yolo",
+    )
+    if restarted.get("running") is not True:
+        raise RuntimeError(f"Expected daemon running=true after restart, got: {restarted}")
+    post_status = _run_json(
+        cockpit_bin, ["daemon", "status"], cwd=demo_dir, env=env, label="daemon status after restart"
+    )
+    if post_status.get("running") is not True:
+        raise RuntimeError(f"Expected daemon healthy after restart, got: {post_status}")
+
+    return {"opCount": len(ops), "workspaceId": str(workspace_id), "runCount": len(run_items)}
+
+
 def _gate_d_record2(
     cockpit_bin: str,
     demo_dir: Path,
@@ -781,6 +1302,24 @@ def _gate_d_record2(
     _run([cockpit_bin, "dev", "wait", "--route", "/today"], cwd=demo_dir, env=env, label="Wait /today")
     _run([cockpit_bin, "dev", "tap", "#open-settings-action"], cwd=demo_dir, env=env, label="Open settings")
     _run([cockpit_bin, "dev", "wait", "--route", "/settings"], cwd=demo_dir, env=env, label="Wait /settings")
+    rec_status = _run_json(
+        cockpit_bin,
+        ["record", "status"],
+        cwd=demo_dir,
+        env=env,
+        label="record status (active)",
+    )
+    if rec_status.get("phase") != "recording":
+        raise RuntimeError(f"Expected active recorder phase='recording', got: {rec_status}")
+    rec_steps = _run_json(
+        cockpit_bin,
+        ["record", "steps"],
+        cwd=demo_dir,
+        env=env,
+        label="record steps",
+    )
+    if not isinstance(rec_steps.get("steps"), list) or not rec_steps["steps"]:
+        raise RuntimeError(f"Expected non-empty recorded steps, got: {rec_steps}")
     _run([cockpit_bin, "dev", "scroll", 'btn["Run check"]', "--align", "center"], cwd=demo_dir, env=env, label="Reveal Run check")
     _run([cockpit_bin, "dev", "tap", 'btn["Run check"]'], cwd=demo_dir, env=env, label="Tap Run check")
     _run([cockpit_bin, "dev", "wait", "--visible", 'text["Relay ready"]'], cwd=demo_dir, env=env, label="Wait Relay ready")
@@ -882,12 +1421,18 @@ def main() -> int:
         gate_a = _gate_a_mock_and_dev_cli(
             args.cockpit_bin, demo_dir, args.platform, args.device, output_dir, tmp_world_dir, env
         )
+        gate_e1 = _gate_e1_dev_commands(
+            args.cockpit_bin, demo_dir, args.platform, env
+        )
         gate_b = _gate_b_mcp_stdio(args.cockpit_bin, demo_dir, env)
         gate_c = _gate_c_device_lease(
             args.cockpit_bin, demo_dir, args.platform, args.device, output_dir, env
         )
         gate_d = _gate_d_record2(
             args.cockpit_bin, demo_dir, args.platform, args.device, output_dir, env
+        )
+        gate_e2 = _gate_e2_management_cli(
+            args.cockpit_bin, demo_dir, output_dir, env
         )
     finally:
         subprocess.run(
@@ -916,6 +1461,8 @@ def main() -> int:
                 "gateB": gate_b,
                 "gateC": gate_c,
                 "gateD": gate_d,
+                "gateE1": gate_e1,
+                "gateE2": gate_e2,
             },
             indent=2,
         )
