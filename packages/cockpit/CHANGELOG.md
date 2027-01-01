@@ -20,6 +20,8 @@
   `ffmpeg` recording and 16-bit PNG inspection.
 - Bumped `cockpitVersion` and the Android driver `versionName` to
   `5.0.0`, and synchronized cross-package dependencies to `^5.0.0`.
+- Upgraded `lon` to `^2.0.0` (LON v2 braced table wire syntax) and rebuilt the
+  Android black-box driver APKs (`5.0.0`).
 
 ## 4.14.4
 

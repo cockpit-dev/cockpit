@@ -26,9 +26,9 @@ not link Supervisor application services into the app process.
   `cockpit.world/v1` declarations.
 - Advertised operation discovery with exact schema-aware LON, JSON, or YAML
   inputs.
-- Dedicated Settings screen covering Supervisor connection state, daemon
-  authorization mode selection, theme/locale preferences, and optional
-  auto-attach for `cockpit serve-mcp`.
+- Dedicated Settings screen covering appearance preferences (theme, language,
+  font scale, sidebar layout), daemon authorization policy, workspace summary,
+  and ACP defaults with optional auto-attach for `cockpit serve-mcp`.
 - ACP assistant sessions with streaming conversation updates, tool calls,
   permissions, attachments, one-click `cockpit serve-mcp` attachment, and
   session lifecycle controls.

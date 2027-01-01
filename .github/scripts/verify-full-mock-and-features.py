@@ -789,6 +789,30 @@ def _gate_b_mcp_stdio(
             raise RuntimeError(
                 f"Readonly MCP tools/list leaked mutating tools: {forbidden_mutating}"
             )
+        ro_call_resp = _mcp_exchange(
+            ro_proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "dev_command",
+                    "arguments": {
+                        "workspaceId": workspace_id,
+                        "sessionId": session_id,
+                        "command": "status",
+                    },
+                },
+            },
+            expect_id=3,
+        )
+        if (
+            "error" not in ro_call_resp
+            and ro_call_resp.get("result", {}).get("isError") is not True
+        ):
+            raise RuntimeError(
+                f"Readonly MCP server did not reject forbidden tool 'dev_command': {ro_call_resp}"
+            )
     finally:
         if ro_proc.stdin:
             ro_proc.stdin.close()
@@ -1532,7 +1556,7 @@ def _gate_e2_management_cli(
         raise RuntimeError(f"Expected daemon healthy after restart, got: {post_status}")
 
     return {
-        "opCount": len(ops),
+        "opCount": len(ops_list),
         "workspaceId": str(workspace_id),
         "runCount": len(run_items),
         "runChecks": run_checks,

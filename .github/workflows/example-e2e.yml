@@ -1690,13 +1690,29 @@ jobs:
           if not suites:
               raise SystemExit(f'No <testsuite> elements found in {junit_path}')
           total_tests = sum(int(suite.attrib.get('tests', '0')) for suite in suites)
+          skipped = sum(int(suite.attrib.get('skipped', '0')) for suite in suites)
           failures = sum(int(suite.attrib.get('failures', '0')) for suite in suites)
           errors = sum(int(suite.attrib.get('errors', '0')) for suite in suites)
-          if total_tests <= 0:
-              raise SystemExit(f'Console E2E JUnit XML has no tests (tests={total_tests}) in {junit_path}')
+          executed = total_tests - skipped
+          if executed <= 0:
+              raise SystemExit(
+                  f'Console E2E JUnit XML executed no tests '
+                  f'(tests={total_tests}, skipped={skipped}) in {junit_path}'
+              )
+          if '${{ matrix.platform }}' == 'linux' and skipped != 0:
+              raise SystemExit(
+                  f'Console E2E JUnit XML reported unexpected skipped={skipped} '
+                  f'on linux (tests={total_tests}) in {junit_path}'
+              )
           if failures != 0 or errors != 0:
-              raise SystemExit(f'Console E2E JUnit XML reported failures={failures}, errors={errors} in {junit_path}')
-          print(f'Console E2E JUnit XML valid (tests={total_tests}).')
+              raise SystemExit(
+                  f'Console E2E JUnit XML reported failures={failures}, '
+                  f'errors={errors} in {junit_path}'
+              )
+          print(
+              f'Console E2E JUnit XML valid '
+              f'(tests={total_tests}, skipped={skipped}, executed={executed}).'
+          )
           PY
 
       - name: Stop Cockpit daemon

@@ -69,33 +69,91 @@ jobs:
     name: Verify Console E2E (${{ matrix.platform }})
     needs: validate
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: linux
             os: ubuntu-latest
+            python: python3
           - platform: macos
             os: macos-latest
+            python: python3
+          - platform: windows
+            os: windows-2022
+            python: python
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.validate.outputs.tag }}
+
+      - name: Configure MSVC developer environment
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere)) {
+            throw "Visual Studio locator was not found: $vswhere"
+          }
+          $installationPath = & $vswhere -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath |
+            Select-Object -First 1
+          if ([string]::IsNullOrWhiteSpace($installationPath)) {
+            throw 'No Visual Studio installation with the MSVC toolset was found.'
+          }
+          $vcvars = Join-Path $installationPath 'VC\Auxiliary\Build\vcvarsall.bat'
+          if (-not (Test-Path -LiteralPath $vcvars)) {
+            throw "MSVC environment script was not found: $vcvars"
+          }
+          function Read-CmdEnvironment([string] $command) {
+            $values = @{}
+            foreach ($line in (& cmd.exe /d /s /c $command)) {
+              $separator = $line.IndexOf('=')
+              if ($separator -le 0) { continue }
+              $name = $line.Substring(0, $separator)
+              if ($name -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { continue }
+              $values[$name] = $line.Substring($separator + 1)
+            }
+            return $values
+          }
+          $before = Read-CmdEnvironment 'set'
+          $after = Read-CmdEnvironment ('call "' + $vcvars + '" x64 >nul && set')
+          $pathVariables = @('PATH', 'INCLUDE', 'LIB', 'LIBPATH')
+          foreach ($name in $after.Keys) {
+            $value = $after[$name]
+            if ($before.ContainsKey($name) -and $before[$name] -eq $value) { continue }
+            if ($pathVariables -contains $name.ToUpperInvariant()) {
+              $value = ($value -split ';' | Select-Object -Unique) -join ';'
+            }
+            "$name=$value" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
 
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
 
-      - name: Configure runtime paths
+      - name: Configure short Windows runtime paths
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path 'C:\ceh', 'C:\ceo', 'C:\cbin' -Force | Out-Null
+          'COCKPIT_HOME=C:\ceh' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          'CONSOLE_OUTPUT=C:\ceo' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Configure Unix runtime paths
+        if: matrix.platform != 'windows'
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/cockpit-console-release-e2e-home"
+          mkdir -p "$RUNNER_TEMP/cockpit-console-release-e2e-home" "$RUNNER_TEMP/console-release-e2e-reports"
           echo "COCKPIT_HOME=$RUNNER_TEMP/cockpit-console-release-e2e-home" >> "$GITHUB_ENV"
+          echo "CONSOLE_OUTPUT=$RUNNER_TEMP/console-release-e2e-reports" >> "$GITHUB_ENV"
 
       - name: Install Linux runtime dependencies
         if: matrix.platform == 'linux'
+        shell: bash
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -105,6 +163,7 @@ jobs:
 
       - name: Start Linux display server
         if: matrix.platform == 'linux'
+        shell: bash
         run: |
           Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >"$RUNNER_TEMP/xvfb.log" 2>&1 &
           echo "XVFB_PID=$!" >> "$GITHUB_ENV"
@@ -117,27 +176,63 @@ jobs:
           exit 1
 
       - name: Enable desktop target
+        shell: bash
         run: flutter config --enable-${{ matrix.platform }}-desktop
 
       - name: Bootstrap workspace
+        shell: bash
         run: flutter pub get
 
-      - name: Install AOT cockpit CLI
+      - name: Prepare trusted Windows workspace
+        if: matrix.platform == 'windows'
+        shell: pwsh
         run: |
-          mkdir -p "$RUNNER_TEMP/cockpit-bin" "$COCKPIT_HOME"
+          $workspace = Join-Path $env:USERPROFILE 'cockpit-ci-workspace'
+          & robocopy $env:GITHUB_WORKSPACE $workspace /MIR /XD .git cockpit-ci-home cockpit-ci-acceptance /NFL /NDL /NJH /NJS /NP
+          if ($LASTEXITCODE -gt 7) { exit $LASTEXITCODE }
+          $owner = "$env:USERDOMAIN\$env:USERNAME"
+          & icacls.exe $workspace /setowner $owner /T /C
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location $workspace
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "COCKPIT_WINDOWS_WORKSPACE=$workspace" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install AOT cockpit CLI (Unix)
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cockpit-bin" "$COCKPIT_HOME" "$CONSOLE_OUTPUT"
           dart run tool/install_cockpit.dart --output "$RUNNER_TEMP/cockpit-bin/cockpit"
           echo "$RUNNER_TEMP/cockpit-bin" >> "$GITHUB_PATH"
 
+      - name: Install AOT cockpit CLI (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          Set-Location $env:COCKPIT_WINDOWS_WORKSPACE
+          dart run tool/install_cockpit.dart --output 'C:\cbin\cockpit.exe'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'C:\cbin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: Start Cockpit daemon
+        shell: bash
         run: cockpit daemon start --yolo
 
       - name: Run Console regression suite via cockpit verify
-        working-directory: packages/cockpit_console
+        shell: bash
         run: |
+          set -euo pipefail
+          CONSOLE_DIR="$GITHUB_WORKSPACE/packages/cockpit_console"
+          if [[ "${{ matrix.platform }}" == "windows" ]]; then
+            CONSOLE_DIR="$COCKPIT_WINDOWS_WORKSPACE/packages/cockpit_console"
+          fi
+          cd "$CONSOLE_DIR"
           EXTRA_ARGS=()
-          if [[ "${{ matrix.platform }}" == "macos" ]]; then
-            # Unattended macOS runners cannot grant TCC Screen Recording
-            # permission required by consoleNativeSmoke (nativePreferred).
+          if [[ "${{ matrix.platform }}" == "macos" || "${{ matrix.platform }}" == "windows" ]]; then
+            # Unattended macOS runners lack TCC Screen Recording permission, and
+            # Windows Console E2E scopes to the Flutter-plane smoke case.
             EXTRA_ARGS=(--tag flutter)
           fi
           cockpit verify \
@@ -145,36 +240,50 @@ jobs:
             "${EXTRA_ARGS[@]}" \
             --platform "${{ matrix.platform }}" \
             --isolated \
-            --output-dir "$RUNNER_TEMP/console-release-e2e-reports"
+            --output-dir "$CONSOLE_OUTPUT"
 
       - name: Validate Console E2E JUnit XML
+        shell: bash
         run: |
-          python3 - <<'PY'
+          "${{ matrix.python }}" - <<'PY'
           import os
           import xml.etree.ElementTree as ET
 
-          junit_path = os.path.join(
-              os.environ['RUNNER_TEMP'],
-              'console-release-e2e-reports',
-              'junit.xml',
-          )
+          junit_path = os.path.join(os.environ['CONSOLE_OUTPUT'], 'junit.xml')
           tree = ET.parse(junit_path)
           junit_root = tree.getroot()
           suites = [junit_root] if junit_root.tag == 'testsuite' else list(junit_root.findall('testsuite'))
           if not suites:
               raise SystemExit(f'No <testsuite> elements found in {junit_path}')
           total_tests = sum(int(suite.attrib.get('tests', '0')) for suite in suites)
+          skipped = sum(int(suite.attrib.get('skipped', '0')) for suite in suites)
           failures = sum(int(suite.attrib.get('failures', '0')) for suite in suites)
           errors = sum(int(suite.attrib.get('errors', '0')) for suite in suites)
-          if total_tests <= 0:
-              raise SystemExit(f'Console E2E JUnit XML has no tests (tests={total_tests}) in {junit_path}')
+          executed = total_tests - skipped
+          if executed <= 0:
+              raise SystemExit(
+                  f'Console E2E JUnit XML executed no tests '
+                  f'(tests={total_tests}, skipped={skipped}) in {junit_path}'
+              )
+          if '${{ matrix.platform }}' == 'linux' and skipped != 0:
+              raise SystemExit(
+                  f'Console E2E JUnit XML reported unexpected skipped={skipped} '
+                  f'on linux (tests={total_tests}) in {junit_path}'
+              )
           if failures != 0 or errors != 0:
-              raise SystemExit(f'Console E2E JUnit XML reported failures={failures}, errors={errors} in {junit_path}')
-          print(f'Console E2E JUnit XML valid (tests={total_tests}).')
+              raise SystemExit(
+                  f'Console E2E JUnit XML reported failures={failures}, '
+                  f'errors={errors} in {junit_path}'
+              )
+          print(
+              f'Console E2E JUnit XML valid '
+              f'(tests={total_tests}, skipped={skipped}, executed={executed}).'
+          )
           PY
 
       - name: Stop Cockpit daemon
         if: always()
+        shell: bash
         run: |
           if command -v cockpit >/dev/null 2>&1; then
             cockpit daemon stop || true
@@ -182,6 +291,7 @@ jobs:
 
       - name: Stop Linux display server
         if: always() && matrix.platform == 'linux'
+        shell: bash
         run: |
           if [[ -n "${XVFB_PID:-}" ]]; then kill "$XVFB_PID" 2>/dev/null || true; fi
 
@@ -192,7 +302,7 @@ jobs:
           name: console-release-e2e-${{ matrix.platform }}
           retention-days: 14
           if-no-files-found: warn
-          path: ${{ runner.temp }}/console-release-e2e-reports
+          path: ${{ env.CONSOLE_OUTPUT }}
 
   build:
     name: Build ${{ matrix.platform }} package

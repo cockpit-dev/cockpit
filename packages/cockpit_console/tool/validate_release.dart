@@ -35,6 +35,18 @@ void main(List<String> arguments) {
     exitCode = 65;
     return;
   }
+  final changelog = File('CHANGELOG.md');
+  final hasChangelogHeading =
+      changelog.existsSync() &&
+      RegExp(
+        '^## ${RegExp.escape(version)}(?:\\s|\$)',
+        multiLine: true,
+      ).hasMatch(changelog.readAsStringSync());
+  if (!hasChangelogHeading) {
+    stderr.writeln('CHANGELOG.md must contain a "## $version" entry.');
+    exitCode = 65;
+    return;
+  }
   final expectedTag = 'cockpit-console-v$version';
   if (arguments.single != expectedTag) {
     stderr.writeln(

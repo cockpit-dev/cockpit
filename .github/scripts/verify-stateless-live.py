@@ -51,7 +51,7 @@ def _run(
     return proc
 
 
-def _parse_junit(path: Path) -> tuple[int, int, int]:
+def _parse_junit(path: Path, allow_skipped: bool = False) -> tuple[int, int, int]:
     if not path.is_file() or path.stat().st_size == 0:
         raise RuntimeError(f"JUnit XML missing or empty: {path}")
     root = ET.parse(path).getroot()
@@ -59,8 +59,18 @@ def _parse_junit(path: Path) -> tuple[int, int, int]:
     if not suites:
         raise RuntimeError(f"No <testsuite> elements in {path}")
     tests = sum(int(s.attrib.get("tests", "0")) for s in suites)
+    skipped = sum(int(s.attrib.get("skipped", "0")) for s in suites)
     failures = sum(int(s.attrib.get("failures", "0")) for s in suites)
     errors = sum(int(s.attrib.get("errors", "0")) for s in suites)
+    executed = tests - skipped
+    if executed <= 0:
+        raise RuntimeError(
+            f"JUnit XML executed zero tests (tests={tests}, skipped={skipped}): {path}"
+        )
+    if not allow_skipped and skipped > 0:
+        raise RuntimeError(
+            f"JUnit XML reported unexpected skipped tests (tests={tests}, skipped={skipped}): {path}"
+        )
     return tests, failures, errors
 
 
@@ -298,26 +308,119 @@ def _run_desktop(
             f"showcase profile must omit junit.xml per reports policy, found {showcase_dir / 'junit.xml'}"
         )
 
-    _run(
-        [
-            cockpit_bin,
-            "verify",
-            "--case",
-            "cockpit/e2e/cases/settings_navigation.case.yaml",
-            "--world",
-            "cockpit/worlds/sync-health-degraded.yaml",
-            "--platform",
-            platform,
-            "--device",
-            device,
-            "--isolated",
-            "--output-dir",
-            str(output_dir / "verify-world"),
-        ],
-        cwd=demo_dir,
-        env=env,
-        label="Live verify with --world CLI override",
+    verify_world_dir = output_dir / "verify-world"
+    tmp_world_case_dir = demo_dir / "cockpit" / "e2e" / "cases" / "_ci_stateless_tmp"
+    try:
+        tmp_world_case_dir.mkdir(parents=True, exist_ok=True)
+        world_override_case = tmp_world_case_dir / "world_override.case.yaml"
+        world_override_case.write_text(
+            "schemaVersion: cockpit.test/v2\n"
+            "kind: case\n"
+            "id: ciWorldOverrideCheck\n"
+            "name: CLI world override check\n"
+            "description: Verifies --world applies sync-health-degraded without an inline world step.\n"
+            "tags: [acceptance, world]\n"
+            "target:\n"
+            "  platform: flutter\n"
+            "  targetKind: flutterApp\n"
+            "  plane: semantic\n"
+            "defaults:\n"
+            "  commandTimeoutMs: 20000\n"
+            "  cleanupTimeoutMs: 15000\n"
+            "  failFast: true\n"
+            "steps:\n"
+            "  - stepId: waitForInbox\n"
+            "    action:\n"
+            "      type: waitFor\n"
+            "      condition: {type: route, route: /inbox}\n"
+            "  - stepId: openSettings\n"
+            "    action:\n"
+            "      type: tap\n"
+            "      locator: {testId: open-settings-action}\n"
+            "  - stepId: waitForSettings\n"
+            "    action:\n"
+            "      type: waitFor\n"
+            "      condition: {type: route, route: /settings}\n"
+            "  - stepId: revealRelayCheck\n"
+            "    action:\n"
+            "      type: scrollUntilVisible\n"
+            "      locator: {text: Run check}\n"
+            "      direction: down\n"
+            "      maxScrolls: 12\n"
+            "      durationMs: 200\n"
+            "      revealAlignment: center\n"
+            "  - stepId: runRelayCheck\n"
+            "    action:\n"
+            "      type: tap\n"
+            "      locator: {text: Run check}\n"
+            "  - stepId: verifyRelayDegraded\n"
+            "    timeoutMs: 10000\n"
+            "    action:\n"
+            "      type: assertVisible\n"
+            "      locator: {text: Relay degraded}\n"
+            "  - stepId: verifyMaintenanceSummary\n"
+            "    action:\n"
+            "      type: assertVisible\n"
+            "      locator: {text: Relay is under maintenance.}\n"
+            "  - stepId: verifyDegradedStatus\n"
+            "    action:\n"
+            "      type: assertVisible\n"
+            "      locator: {text: 'HTTP 503', matchMode: contains}\n"
+            "  - stepId: verifyHealthRuleHit\n"
+            "    action:\n"
+            "      type: assertWorldHits\n"
+            "      ruleId: health\n"
+            "      minHits: 1\n"
+            "finally:\n"
+            "  - stepId: returnToInbox\n"
+            "    timeoutMs: 20000\n"
+            "    action: {type: back}\n"
+            "  - stepId: verifyInboxRestored\n"
+            "    timeoutMs: 20000\n"
+            "    action:\n"
+            "      type: waitFor\n"
+            "      condition: {type: route, route: /inbox}\n",
+            encoding="utf-8",
+        )
+        _run(
+            [
+                cockpit_bin,
+                "verify",
+                "--case",
+                "cockpit/e2e/cases/_ci_stateless_tmp/world_override.case.yaml",
+                "--world",
+                "cockpit/worlds/sync-health-degraded.yaml",
+                "--platform",
+                platform,
+                "--device",
+                device,
+                "--isolated",
+                "--output-dir",
+                str(verify_world_dir),
+            ],
+            cwd=demo_dir,
+            env=env,
+            label="Live verify with --world CLI override",
+        )
+    finally:
+        shutil.rmtree(tmp_world_case_dir, ignore_errors=True)
+    w_tests, w_failures, w_errors = _parse_junit(verify_world_dir / "junit.xml")
+    if w_tests != 1 or w_failures != 0 or w_errors != 0:
+        raise RuntimeError(
+            f"World override JUnit invalid: tests={w_tests}, failures={w_failures}, errors={w_errors}"
+        )
+    world_report_path = verify_world_dir / "report.json"
+    _assert_non_empty(world_report_path)
+    world_report = json.loads(world_report_path.read_text(encoding="utf-8"))
+    recorded_world = (
+        world_report.get("report", {}).get("environment", {}).get("world")
+        if isinstance(world_report, dict)
+        else None
     )
+    if recorded_world != "cockpit/worlds/sync-health-degraded.yaml":
+        raise RuntimeError(
+            f"World override report.json did not record expected world: {recorded_world!r}"
+        )
 
     console_preflight = output_dir / "console-preflight"
     _run(
@@ -402,6 +505,7 @@ def _run_desktop(
 
     return {
         "mergedSmoke": {"tests": tests, "failures": failures, "errors": errors, **merge_artifacts},
+        "worldOverride": {"tests": w_tests, "failures": w_failures, "errors": w_errors, "world": recorded_world},
         "consolePreflight": {"tests": c_tests, "failures": c_failures, "errors": c_errors},
     }
 

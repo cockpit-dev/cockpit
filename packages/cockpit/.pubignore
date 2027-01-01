@@ -1,3 +1,5 @@
 README.zh-CN.md
+test/
 tool/
+coverage/
 *.iml
