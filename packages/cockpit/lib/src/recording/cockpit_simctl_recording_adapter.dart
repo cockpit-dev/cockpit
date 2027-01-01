@@ -135,15 +135,15 @@ final class CockpitSimctlRecordingAdapter
 
     final startupCompleter = Completer<void>();
     final stderrBuffer = StringBuffer();
-    final stderrSubscription = process.stderr.transform(utf8.decoder).listen((
-      chunk,
-    ) {
-      stderrBuffer.write(chunk);
-      if (!startupCompleter.isCompleted &&
-          stderrBuffer.toString().contains('Recording started')) {
-        startupCompleter.complete();
-      }
-    });
+    final stderrSubscription = process.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .listen((chunk) {
+          stderrBuffer.write(chunk);
+          if (!startupCompleter.isCompleted &&
+              stderrBuffer.toString().contains('Recording started')) {
+            startupCompleter.complete();
+          }
+        });
 
     try {
       await _waitForProcessStartup(

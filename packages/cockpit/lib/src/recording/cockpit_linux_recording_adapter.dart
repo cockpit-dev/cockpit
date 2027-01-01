@@ -119,7 +119,7 @@ final class CockpitLinuxRecordingAdapter
       '-y',
       '-nostats',
       '-loglevel',
-      'warning',
+      'info',
       '-f',
       'x11grab',
       '-framerate',
@@ -149,7 +149,7 @@ final class CockpitLinuxRecordingAdapter
 
     final recentStderrLines = <String>[];
     final stderrSubscription = process.stderr
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen((line) {
           _appendRecentStderrLine(recentStderrLines, line);

@@ -726,13 +726,34 @@ final class CockpitInteractionRecordingService {
       }
       final body = decoded['body'] ?? decoded['responseBody'];
       if (body is String) {
-        final isBinary = decoded['isBinary'] == true || body.contains('\u0000');
         final isBase64 = decoded['encoding'] == 'base64';
+        if (isBase64) {
+          final rawBytes = base64Decode(body);
+          String? text;
+          var isBinary = decoded['isBinary'] == true;
+          if (!isBinary) {
+            try {
+              final utf8Text = utf8.decode(rawBytes, allowMalformed: false);
+              if (utf8Text.contains('\u0000')) {
+                isBinary = true;
+              } else {
+                text = utf8Text;
+              }
+            } on FormatException {
+              isBinary = true;
+            }
+          }
+          return (
+            text: text,
+            bytes: rawBytes,
+            isBinary: isBinary,
+            truncated: false,
+          );
+        }
+        final isBinary = decoded['isBinary'] == true || body.contains('\u0000');
         return (
-          text: isBase64 ? null : body,
-          bytes: isBinary
-              ? (isBase64 ? base64Decode(body) : utf8.encode(body))
-              : null,
+          text: body,
+          bytes: isBinary ? utf8.encode(body) : null,
           isBinary: isBinary,
           truncated: false,
         );

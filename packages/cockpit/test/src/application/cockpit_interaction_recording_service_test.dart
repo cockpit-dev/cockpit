@@ -1168,6 +1168,137 @@ void main() {
       expect(exported.worldCapture!.skipped.single.reason, 'truncated');
     },
   );
+
+  test(
+    'direct captured-body decodes base64 even when isBinary is not set',
+    () async {
+      final utf8JsonBytes = utf8.encode('{"decoded":true}');
+      final invalidUtf8Bytes = <int>[0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe];
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        final uri = request.uri;
+        switch ((request.method, uri.path)) {
+          case ('GET', '/recorder/export'):
+            request.response.write(
+              jsonEncode(<String, Object?>{
+                'session': CockpitInteractionRecordingSession(
+                  sessionId: 'rec-b64',
+                  phase: CockpitRecorderPhase.stopped,
+                  startedAt: DateTime.utc(2026),
+                  stepCount: 0,
+                ).toJson(),
+                'steps': const <Object?>[],
+                'caseDocument': CockpitTestCase(
+                  id: 'rec-b64',
+                  target: CockpitTestTargetRequirements(
+                    platform: 'flutter',
+                    targetKind: 'flutterApp',
+                    plane: CockpitTestPlane.semantic,
+                  ),
+                  steps: <CockpitTestStepTemplate>[
+                    CockpitTestStepTemplate(
+                      stepId: 'st1',
+                      operation: CockpitTestActionOperationTemplate(
+                        CockpitTestActionTemplate(
+                          kind: CockpitTestActionKind.tap,
+                          locator: CockpitTestLocatorTemplate(
+                            testId: CockpitTestTemplateValue.literal(
+                              'go',
+                              expectedType: CockpitTestValueType.string,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ).toJson(),
+                'caseYaml': 'schemaVersion: cockpit.test/v2\n',
+              }),
+            );
+          case ('GET', '/snapshot'):
+            request.response.write(
+              jsonEncode(
+                CockpitSnapshot(
+                  routeName: '/home',
+                  network: CockpitNetworkSnapshot(
+                    totalEntryCount: 2,
+                    capturedEntryCount: 2,
+                    failureCount: 0,
+                    entries: <CockpitNetworkEntry>[
+                      CockpitNetworkEntry(
+                        requestId: 'json-b64',
+                        method: 'GET',
+                        uri: 'https://api.example.com/item.json',
+                        startedAt: DateTime.utc(2026),
+                        durationMs: 10,
+                        statusCode: 200,
+                        responseHeaders: const <String, String>{
+                          'content-type': 'application/json',
+                        },
+                      ),
+                      CockpitNetworkEntry(
+                        requestId: 'raw-b64',
+                        method: 'GET',
+                        uri: 'https://api.example.com/blob.bin',
+                        startedAt: DateTime.utc(2026),
+                        durationMs: 10,
+                        statusCode: 200,
+                        responseHeaders: const <String, String>{
+                          'content-type': 'application/octet-stream',
+                        },
+                      ),
+                    ],
+                  ),
+                ).toJson(),
+              ),
+            );
+          case ('GET', '/network/captured-body'):
+            if (uri.queryParameters['requestId'] == 'json-b64') {
+              request.response.write(
+                jsonEncode(<String, Object?>{
+                  'body': base64Encode(utf8JsonBytes),
+                  'encoding': 'base64',
+                }),
+              );
+            } else {
+              request.response.write(
+                jsonEncode(<String, Object?>{
+                  'body': base64Encode(invalidUtf8Bytes),
+                  'encoding': 'base64',
+                }),
+              );
+            }
+          default:
+            request.response.statusCode = HttpStatus.notFound;
+        }
+        await request.response.close();
+      });
+
+      final service = CockpitInteractionRecordingService.forBaseUri(
+        Uri.parse('http://127.0.0.1:${server.port}'),
+      );
+      final exported = await service.exportFlow(
+        captureWorld: true,
+        worldCaptureConfig: const CockpitWorldCaptureConfig(
+          includeBinary: true,
+          includeAssets: true,
+        ),
+      );
+      expect(exported.worldCapture!.world.http, hasLength(2));
+      expect(
+        exported.worldCapture!.world.http.any((r) => r.path == '/item.json'),
+        isTrue,
+      );
+      expect(
+        exported.worldCapture!.world.http.any((r) => r.path == '/blob.bin'),
+        isTrue,
+      );
+      expect(exported.worldYaml, contains('decoded: true'));
+      expect(exported.worldCapture!.assets, hasLength(1));
+      expect(exported.worldCapture!.assets.single.bytes, invalidUtf8Bytes);
+    },
+  );
 }
 
 CockpitOperationResult _succeeded(String kind, Map<String, Object?> output) {

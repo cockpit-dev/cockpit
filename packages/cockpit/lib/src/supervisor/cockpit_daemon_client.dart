@@ -277,6 +277,10 @@ final class CockpitDaemonLifecycleClient {
       }
       await Future<void>.delayed(const Duration(milliseconds: 25));
     }
+    throw const CockpitDaemonException(
+      'shutdownTimeout',
+      'Daemon lock was not released within the requested timeout.',
+    );
   }
 
   Future<CockpitDaemonDiscovery> restart({

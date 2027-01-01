@@ -269,7 +269,7 @@ void main() {
   );
 
   test(
-    'windows recording adapter passes -nostats -loglevel warning, keeps streams draining, kills on persistence failure, and handles ffprobe absence vs timeout',
+    'windows recording adapter passes -nostats -loglevel info, keeps streams draining, kills on persistence failure, and handles ffprobe absence vs timeout',
     () async {
       final sessionKey = 'windows:99301';
       final sessionFile = cockpitHostRecordingSessionPaths(
@@ -327,7 +327,7 @@ void main() {
       );
       expect(
         capturedArgs,
-        containsAllInOrder(<String>['-nostats', '-loglevel', 'warning']),
+        containsAllInOrder(<String>['-nostats', '-loglevel', 'info']),
       );
       expect(persistProcess.killed, isTrue);
       expect(persistProcess.stdoutCanceled, isTrue);
@@ -392,15 +392,86 @@ void main() {
       expect(activeProcess.stderrCanceled, isTrue);
     },
   );
+
+  test(
+    'windows recording adapter tolerates malformed non-UTF-8 stderr bytes',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit_win_malformed_stderr_',
+      );
+      addTearDown(() async {
+        cockpitClearActiveHostRecordingSession('windows:99303');
+        cockpitClearPersistedHostRecordingSession('windows:99303');
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final adapter = CockpitWindowsRecordingAdapter(
+        appId: 'cockpit_demo',
+        processId: 99303,
+        tempFileFactory: (name) async => File('${tempDir.path}/$name'),
+        windowResolver:
+            ({
+              required appId,
+              required processId,
+              required timeout,
+              required activationSettleDelay,
+            }) async => const CockpitWindowsWindowTarget(
+              processId: 99303,
+              title: 'Cockpit Demo',
+              handle: 4242,
+              left: 0,
+              top: 0,
+              width: 320,
+              height: 240,
+            ),
+        processStarter: (_, arguments) async {
+          final outputPath = arguments.last;
+          return _FakeRecordingProcess(
+            rawStderrBytes: const <int>[0xff, 0xfe, 0x80, 0x0a],
+            startupLine: 'Press [q] to stop',
+            onStopRequested: () async {
+              File(outputPath).writeAsStringSync('win-malformed-video');
+            },
+          );
+        },
+        ffprobeProcessRunner: (executable, arguments) async => ProcessResult(
+          0,
+          0,
+          '{"format":{"duration":"1.000"},"streams":[{"codec_type":"video","nb_frames":"20"}]}',
+          '',
+        ),
+        pidLivenessChecker: (_) async => true,
+        startupTimeout: const Duration(seconds: 2),
+        stopTimeout: const Duration(seconds: 2),
+        finalizationPollInterval: const Duration(milliseconds: 10),
+      );
+
+      final session = await adapter.startRecording(
+        const CockpitRecordingRequest(
+          purpose: CockpitRecordingPurpose.acceptance,
+          name: 'win-malformed-stderr',
+        ),
+      );
+      final result = await adapter.stopRecording();
+      expect(session.state, CockpitRecordingState.recording);
+      expect(result.state, CockpitRecordingState.completed);
+    },
+  );
 }
 
 final class _FakeRecordingProcess implements Process {
   _FakeRecordingProcess({
+    this.rawStderrBytes,
     this.startupLine,
     this.onStarted,
     required Future<void> Function() onStopRequested,
   }) : _onStopRequested = onStopRequested {
     scheduleMicrotask(() {
+      if (rawStderrBytes != null && !_stderrController.isClosed) {
+        _stderrController.add(rawStderrBytes!);
+      }
       if (startupLine != null && !_stderrController.isClosed) {
         _stderrController.add(utf8.encode('$startupLine\n'));
       }
@@ -421,6 +492,7 @@ final class _FakeRecordingProcess implements Process {
         });
   }
 
+  final List<int>? rawStderrBytes;
   final String? startupLine;
   final Future<void> Function()? onStarted;
   final Future<void> Function() _onStopRequested;

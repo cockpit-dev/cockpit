@@ -442,6 +442,102 @@ exit 1
       expect(commands.any((cmd) => cmd.contains('shell rm ')), isFalse);
     },
   );
+
+  test(
+    'adb adapter matches toolbox ps 8-header/9-token rows and tolerates malformed UTF-8 stderr',
+    () async {
+      const deviceId = 'emulator-toolbox-ps';
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit_adb_toolbox_ps_',
+      );
+      addTearDown(() async {
+        cockpitClearActiveHostRecordingSession('adb:$deviceId');
+        cockpitClearPersistedHostRecordingSession('adb:$deviceId');
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final executable = await _writeExecutable(
+        directory: tempDir,
+        name: 'adb',
+        body: '#!/bin/sh\nprintf "\\377\\376\\200bad-utf8\\n" >&2\nsleep 30\n',
+      );
+      final grepOnlyAdapter = CockpitAdbRecordingAdapter(
+        deviceId: deviceId,
+        executable: executable.path,
+        startupTimeout: const Duration(milliseconds: 400),
+        processRunner: (_, args) async {
+          final joined = args.join(' ');
+          if (joined.contains('shell pidof screenrecord')) {
+            return ProcessResult(0, 1, '', '');
+          }
+          if (joined.contains('shell ps -A')) {
+            return ProcessResult(
+              0,
+              0,
+              'USER PID PPID VSIZE RSS WCHAN PC NAME\n'
+                  'shell 111 1 0 0 0 0 S grep screenrecord\n',
+              '',
+            );
+          }
+          return ProcessResult(0, 1, '', '');
+        },
+      );
+      await expectLater(
+        grepOnlyAdapter.startRecording(
+          const CockpitRecordingRequest(
+            purpose: CockpitRecordingPurpose.acceptance,
+            name: 'toolbox-grep-only',
+          ),
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+
+      var screenrecordRunning = true;
+      final adapter = CockpitAdbRecordingAdapter(
+        deviceId: deviceId,
+        executable: executable.path,
+        startupTimeout: const Duration(seconds: 2),
+        stopTimeout: const Duration(milliseconds: 500),
+        processRunner: (_, args) async {
+          final joined = args.join(' ');
+          if (joined.contains('shell pidof screenrecord')) {
+            return ProcessResult(0, 1, '', '');
+          }
+          if (joined.contains('shell ps -A')) {
+            return ProcessResult(
+              0,
+              0,
+              'USER PID PPID VSIZE RSS WCHAN PC NAME\n'
+                  '${screenrecordRunning ? 'shell 444 1 12345 6789 00000000 00000000 S screenrecord\n' : ''}',
+              '',
+            );
+          }
+          if (joined.contains('shell killall -s INT screenrecord')) {
+            screenrecordRunning = false;
+            return ProcessResult(0, 0, '', '');
+          }
+          if (joined.contains(' pull ')) {
+            File(args.last).writeAsStringSync('toolbox-video');
+            return ProcessResult(0, 0, '', '');
+          }
+          return ProcessResult(0, 0, '', '');
+        },
+      );
+
+      final session = await adapter.startRecording(
+        const CockpitRecordingRequest(
+          purpose: CockpitRecordingPurpose.acceptance,
+          name: 'toolbox-match',
+        ),
+      );
+      final result = await adapter.stopRecording();
+      expect(session.state, CockpitRecordingState.recording);
+      expect(result.state, CockpitRecordingState.completed);
+      expect(File(result.sourceFilePath!).readAsStringSync(), 'toolbox-video');
+    },
+  );
 }
 
 Future<File> _writeExecutable({

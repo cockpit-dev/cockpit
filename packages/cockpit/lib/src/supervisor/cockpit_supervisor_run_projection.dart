@@ -75,6 +75,37 @@ final class CockpitSupervisorEventReplay {
   bool get hasGap => boundary?.hasGap ?? false;
 }
 
+final class CockpitSupervisorRunSummary {
+  const CockpitSupervisorRunSummary({
+    required this.highestSequence,
+    required this.caseIds,
+    this.runningEvent,
+    this.terminalEvent,
+    this.latestEvent,
+    this.latestAttemptId,
+  });
+
+  final int highestSequence;
+  final Set<String> caseIds;
+  final CockpitRunEvent? runningEvent;
+  final CockpitRunEvent? terminalEvent;
+  final CockpitRunEvent? latestEvent;
+  final String? latestAttemptId;
+
+  bool get isTerminal => terminalEvent != null;
+
+  CockpitRunLifecycle get lifecycle =>
+      terminalEvent?.lifecycle ??
+      runningEvent?.lifecycle ??
+      CockpitRunLifecycle.queued;
+
+  CockpitRunOutcome? get outcome => terminalEvent?.outcome;
+
+  CockpitRunStability? get stability => terminalEvent?.stability;
+
+  CockpitFailure? get failure => terminalEvent?.failure;
+}
+
 final class CockpitSupervisorEventGapException implements Exception {
   const CockpitSupervisorEventGapException(this.boundary);
 
@@ -370,6 +401,54 @@ final class CockpitSupervisorRunProjection
       projection.runs[runId],
       afterSequence: afterSequence,
       maximumEvents: maximumEvents,
+    );
+  }
+
+  Future<CockpitSupervisorRunSummary?> readRunSummary(String runId) async {
+    _validateRequestIdentity(workspaceId, runId);
+    final projection = await _loadProjection();
+    final run = projection.runs[runId];
+    return run == null ? null : _runSummary(run);
+  }
+
+  Future<Map<String, CockpitSupervisorRunSummary>> readRunSummaries(
+    Iterable<String> runIds,
+  ) async {
+    final ids = runIds.toSet();
+    for (final runId in ids) {
+      _validateRequestIdentity(workspaceId, runId);
+    }
+    if (ids.isEmpty) return const <String, CockpitSupervisorRunSummary>{};
+    final projection = await _loadProjection();
+    return Map<String, CockpitSupervisorRunSummary>.unmodifiable({
+      for (final runId in ids)
+        if (projection.runs[runId] case final run?) runId: _runSummary(run),
+    });
+  }
+
+  CockpitSupervisorRunSummary _runSummary(_ProjectedRun run) {
+    CockpitRunEvent? runningEvent;
+    CockpitRunEvent? terminalEvent;
+    String? latestAttemptId;
+    for (final event in run.events) {
+      if (event.entityKind == CockpitRunEventEntityKind.run) {
+        if (event.lifecycle == CockpitRunLifecycle.running) {
+          runningEvent = event;
+        } else if (event.lifecycle == CockpitRunLifecycle.completed) {
+          terminalEvent = event;
+        }
+      }
+      if (event.attemptId case final attemptId?) {
+        latestAttemptId = attemptId;
+      }
+    }
+    return CockpitSupervisorRunSummary(
+      highestSequence: run.highestSequence,
+      caseIds: Set<String>.unmodifiable(run.caseIds),
+      runningEvent: runningEvent,
+      terminalEvent: terminalEvent,
+      latestEvent: run.events.lastOrNull,
+      latestAttemptId: latestAttemptId,
     );
   }
 

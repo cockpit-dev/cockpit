@@ -113,7 +113,7 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
     final stdoutSubscription = process.stdout.listen((_) {});
     final recentStderrLines = <String>[];
     final stderrSubscription = process.stderr
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen((line) {
           _appendRecentStderrLine(recentStderrLines, line);
@@ -735,6 +735,8 @@ Future<bool?> _isRemoteScreenrecordRunningOnDevice({
 
 bool _psOutputHasScreenrecordProcess(String output) {
   int? commandColumnIndex;
+  int? headerColumnCount;
+  var headerHasStateColumn = false;
   for (final rawLine in const LineSplitter().convert(output)) {
     final line = rawLine.trim();
     if (line.isEmpty) {
@@ -751,6 +753,8 @@ bool _psOutputHasScreenrecordProcess(String output) {
         final index = upper.indexOf(header);
         if (index >= 0) {
           commandColumnIndex = index;
+          headerColumnCount = upper.length;
+          headerHasStateColumn = upper.contains('S') || upper.contains('STAT');
           break;
         }
       }
@@ -759,6 +763,8 @@ bool _psOutputHasScreenrecordProcess(String output) {
     final commandToken = _extractPsCommandToken(
       tokens,
       commandColumnIndex: commandColumnIndex,
+      headerColumnCount: headerColumnCount,
+      headerHasStateColumn: headerHasStateColumn,
     );
     if (commandToken == null) {
       continue;
@@ -770,19 +776,31 @@ bool _psOutputHasScreenrecordProcess(String output) {
   return false;
 }
 
+final RegExp _psStateTokenPattern = RegExp(r'^[RSDZTWtI][+<sLlN]*$');
+
 String? _extractPsCommandToken(
   List<String> tokens, {
   required int? commandColumnIndex,
+  required int? headerColumnCount,
+  required bool headerHasStateColumn,
 }) {
   if (commandColumnIndex != null && commandColumnIndex < tokens.length) {
+    // Older Android toolbox `ps` prints 8 headers (no S column) but inserts
+    // a single-letter state token right before the command column.
+    if (!headerHasStateColumn &&
+        headerColumnCount != null &&
+        commandColumnIndex == headerColumnCount - 1 &&
+        tokens.length > headerColumnCount &&
+        _psStateTokenPattern.hasMatch(tokens[commandColumnIndex])) {
+      return tokens[commandColumnIndex + 1];
+    }
     return tokens[commandColumnIndex];
   }
   if (tokens.length == 2) {
     return tokens[1];
   }
-  final statePattern = RegExp(r'^[RSDZTWtI][+<sLlN]*$');
   for (var index = 1; index < tokens.length - 1; index += 1) {
-    if (statePattern.hasMatch(tokens[index])) {
+    if (_psStateTokenPattern.hasMatch(tokens[index])) {
       return tokens[index + 1];
     }
   }

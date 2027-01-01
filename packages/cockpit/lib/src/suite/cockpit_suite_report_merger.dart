@@ -20,24 +20,45 @@ final class CockpitSuiteReportMerger {
     List<CockpitTestSuiteReport> shardReports, {
     String? runId,
   }) {
+    final ordered = _orderShardReports(shardReports);
+    return _mergeOrdered(
+      ordered,
+      mergedRunId: runId ?? ordered.first.runId,
+      attemptIdRemaps: const <(String, String, String), String>{},
+    );
+  }
+
+  List<CockpitTestSuiteReport> _orderShardReports(
+    List<CockpitTestSuiteReport> shardReports,
+  ) {
     if (shardReports.isEmpty) {
       throw const FormatException(
         'At least one shard report is required to merge.',
       );
     }
-    final ordered = shardReports.toList(growable: false)
-      ..sort((left, right) {
-        final leftShard = left.shard?.index ?? 0;
-        final rightShard = right.shard?.index ?? 0;
-        final shardOrder = leftShard.compareTo(rightShard);
-        return shardOrder != 0 ? shardOrder : left.runId.compareTo(right.runId);
-      });
+    return shardReports.toList(growable: false)..sort((left, right) {
+      final leftShard = left.shard?.index ?? 0;
+      final rightShard = right.shard?.index ?? 0;
+      final shardOrder = leftShard.compareTo(rightShard);
+      return shardOrder != 0 ? shardOrder : left.runId.compareTo(right.runId);
+    });
+  }
+
+  CockpitTestSuiteReport _mergeOrdered(
+    List<CockpitTestSuiteReport> ordered, {
+    required String mergedRunId,
+    required Map<(String, String, String), String> attemptIdRemaps,
+  }) {
     final primary = ordered.first;
     final hasShardMetadata = ordered.any((report) => report.shard != null);
     final expectedTotal = primary.shard?.total;
     final seenShardIndices = <int>{};
 
-    final casesByKey = <String, CockpitTestCaseReport>{};
+    final casesByKey =
+        <
+          String,
+          ({CockpitTestSuiteReport report, CockpitTestCaseReport row})
+        >{};
     final caseCanonicalByKey = <String, String>{};
     final failures = <CockpitFailure>[];
     var earliestStart = primary.startedAt;
@@ -85,7 +106,7 @@ final class CockpitSuiteReportMerger {
             'Conflicting duplicate case row across shards for ${testCase.entryId}.',
           );
         }
-        casesByKey[key] = testCase;
+        casesByKey[key] = (report: report, row: testCase);
         caseCanonicalByKey[key] = encoded;
       }
     }
@@ -102,7 +123,13 @@ final class CockpitSuiteReportMerger {
 
     final sortedKeys = casesByKey.keys.toList()..sort();
     final mergedCases = <CockpitTestCaseReport>[
-      for (final key in sortedKeys) casesByKey[key]!,
+      for (final key in sortedKeys)
+        _remapCaseAttemptIds(
+          casesByKey[key]!.row,
+          workspaceId: casesByKey[key]!.report.workspaceId,
+          runId: casesByKey[key]!.report.runId,
+          attemptIdRemaps: attemptIdRemaps,
+        ),
     ];
     final mergedFailure = _mergeFailures(failures);
     final rawOutcome = _aggregateOutcome(
@@ -121,7 +148,6 @@ final class CockpitSuiteReportMerger {
     final safeFinish = latestFinish.isBefore(earliestStart)
         ? earliestStart
         : latestFinish;
-    final mergedRunId = runId ?? primary.runId;
     final allowedRuns = <(String, String)>{
       for (final report in ordered) (report.workspaceId, report.runId),
     };
@@ -238,11 +264,17 @@ final class CockpitSuiteReportMerger {
         reports.add(CockpitTestSuiteReport.fromJson(decoded));
       }
     }
-    final merged = merge(reports, runId: runId);
+    final ordered = _orderShardReports(reports);
+    final mergedRunId = runId ?? ordered.first.runId;
     final planned = _planMergedExecutions(
-      reports,
+      ordered,
       executionSources,
-      mergedRunId: merged.runId,
+      mergedRunId: mergedRunId,
+    );
+    final merged = _mergeOrdered(
+      ordered,
+      mergedRunId: mergedRunId,
+      attemptIdRemaps: planned.attemptIdRemaps,
     );
     final mergedBundle = CockpitTestReportBundle(
       generatedAt: merged.finishedAt.toUtc(),
@@ -389,6 +421,7 @@ final class CockpitSuiteReportMerger {
     final assignedAttemptIds = <String>{};
     final assignedResourceIds = <String>{};
     final claimedPaths = <String>{};
+    final attemptIdRemaps = <(String, String, String), String>{};
     final result = <CockpitTestReportExecution>[];
     final copies = <_PlannedArtifactCopy>[];
 
@@ -411,6 +444,14 @@ final class CockpitSuiteReportMerger {
         provenance: context.runId,
         assigned: assignedAttemptIds,
       );
+      if (targetAttemptId != context.attemptId) {
+        attemptIdRemaps[(
+              context.workspaceId,
+              context.runId,
+              context.attemptId,
+            )] =
+            targetAttemptId;
+      }
       var changed =
           context.runId != mergedRunId || targetAttemptId != context.attemptId;
       final remappedArtifacts = <Map<String, Object?>>[];
@@ -468,7 +509,11 @@ final class CockpitSuiteReportMerger {
         CockpitTestReportExecution.fromJson(json, path: r'$.executions[]'),
       );
     }
-    return _PlannedMergedExecutions(executions: result, copies: copies);
+    return _PlannedMergedExecutions(
+      executions: result,
+      copies: copies,
+      attemptIdRemaps: attemptIdRemaps,
+    );
   }
 }
 
@@ -476,10 +521,42 @@ final class _PlannedMergedExecutions {
   const _PlannedMergedExecutions({
     required this.executions,
     required this.copies,
+    required this.attemptIdRemaps,
   });
 
   final List<CockpitTestReportExecution> executions;
   final List<_PlannedArtifactCopy> copies;
+  final Map<(String, String, String), String> attemptIdRemaps;
+}
+
+CockpitTestCaseReport _remapCaseAttemptIds(
+  CockpitTestCaseReport testCase, {
+  required String workspaceId,
+  required String runId,
+  required Map<(String, String, String), String> attemptIdRemaps,
+}) {
+  if (attemptIdRemaps.isEmpty || testCase.attempts.isEmpty) {
+    return testCase;
+  }
+  var changed = false;
+  final remappedAttempts = <Map<String, Object?>>[];
+  for (final attempt in testCase.attempts) {
+    final targetId = attemptIdRemaps[(workspaceId, runId, attempt.attemptId)];
+    if (targetId != null && targetId != attempt.attemptId) {
+      changed = true;
+      remappedAttempts.add(
+        Map<String, Object?>.from(attempt.toJson())..['attemptId'] = targetId,
+      );
+    } else {
+      remappedAttempts.add(attempt.toJson());
+    }
+  }
+  if (!changed) {
+    return testCase;
+  }
+  final json = Map<String, Object?>.from(testCase.toJson())
+    ..['attempts'] = remappedAttempts;
+  return CockpitTestCaseReport.fromJson(json, path: r'$.cases[]');
 }
 
 final class _PlannedArtifactCopy {

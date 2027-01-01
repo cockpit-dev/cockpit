@@ -285,6 +285,65 @@ void main() {
   );
 
   test(
+    'root_register, workspace_register, and workspace_rebind fail closed when a roots-capable client advertises []',
+    () async {
+      final temp = await Directory.systemTemp.createTemp(
+        'cockpit-mcp-empty-roots-',
+      );
+      addTearDown(() => temp.delete(recursive: true));
+      final targetDir = await Directory(p.join(temp.path, 'project')).create();
+      final canonicalTarget = await targetDir.resolveSymbolicLinks();
+
+      final tracker = CockpitMcpRootsTracker();
+      await tracker.bind(
+        clientSupportsRoots: true,
+        readRoots: () async => const <Root>[],
+      );
+      expect(tracker.clientSupportsRoots, isTrue);
+      expect(tracker.fallbackActive, isFalse);
+      expect(tracker.effectiveRoots, isEmpty);
+
+      final stub = await _McpSupervisorStub.create();
+      addTearDown(stub.dispose);
+      final server = CockpitMcpServer.standard(
+        clientProvider: () async => stub.client,
+        rootsTracker: tracker,
+      );
+      final tools = <String, CockpitMcpTool>{
+        for (final tool in server.tools) tool.name: tool,
+      };
+
+      await expectLater(
+        tools['root_register']!.call(<String, Object?>{
+          'path': canonicalTarget,
+        }),
+        throwsA(
+          isA<CockpitMcpError>().having((error) => error.code, 'code', -32602),
+        ),
+      );
+      await expectLater(
+        tools['workspace_register']!.call(<String, Object?>{
+          'rootId': 'root-1',
+          'path': canonicalTarget,
+        }),
+        throwsA(
+          isA<CockpitMcpError>().having((error) => error.code, 'code', -32602),
+        ),
+      );
+      await expectLater(
+        tools['workspace_rebind']!.call(<String, Object?>{
+          'workspaceId': 'ws-1',
+          'path': canonicalTarget,
+          'expectedCheckoutId': 'checkout-1',
+        }),
+        throwsA(
+          isA<CockpitMcpError>().having((error) => error.code, 'code', -32602),
+        ),
+      );
+    },
+  );
+
+  test(
     'compact tool summary emits useful bounded text instead of placeholder',
     () {
       expect(

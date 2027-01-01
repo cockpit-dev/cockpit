@@ -100,7 +100,7 @@ final class CockpitWindowsRecordingAdapter
       '-y',
       '-nostats',
       '-loglevel',
-      'warning',
+      'info',
       '-f',
       'gdigrab',
       '-framerate',
@@ -122,7 +122,7 @@ final class CockpitWindowsRecordingAdapter
 
     final recentStderrLines = <String>[];
     final stderrSubscription = process.stderr
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen((line) {
           _appendRecentStderrLine(recentStderrLines, line);

@@ -93,6 +93,12 @@ final class CockpitWindowsAclPermissionHardener
     final inheritance = directory ? '(OI)(CI)' : '';
     await _runIcacls(path, <String>[
       '/inheritance:r',
+      '/remove:g',
+      '*S-1-1-0',
+      '/remove:g',
+      '*S-1-5-32-545',
+      '/remove:g',
+      '*S-1-5-11',
       '/grant:r',
       '*$sid:$inheritance(F)',
       '*S-1-5-18:$inheritance(F)',

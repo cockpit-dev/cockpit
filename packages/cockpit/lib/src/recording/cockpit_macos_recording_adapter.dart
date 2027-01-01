@@ -133,7 +133,7 @@ final class CockpitMacosRecordingAdapter
       '-y',
       '-nostats',
       '-loglevel',
-      'warning',
+      'info',
       '-f',
       'avfoundation',
       '-framerate',
@@ -155,7 +155,7 @@ final class CockpitMacosRecordingAdapter
 
     final recentStderrLines = <String>[];
     final stderrSubscription = process.stderr
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen((line) {
           _appendRecentStderrLine(recentStderrLines, line);

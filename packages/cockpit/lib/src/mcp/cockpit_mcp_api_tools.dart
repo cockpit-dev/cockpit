@@ -1172,7 +1172,13 @@ Future<String> _validateRootPath(
 Future<List<String>?> _advertisedRootPaths(
   CockpitMcpRootsTracker? rootsTracker,
 ) async {
-  if (rootsTracker == null || rootsTracker.effectiveRoots.isEmpty) {
+  if (rootsTracker == null) {
+    return null;
+  }
+  if (rootsTracker.effectiveRoots.isEmpty) {
+    if (rootsTracker.clientSupportsRoots && !rootsTracker.fallbackActive) {
+      return const <String>[];
+    }
     return null;
   }
   final resolved = <String>[];

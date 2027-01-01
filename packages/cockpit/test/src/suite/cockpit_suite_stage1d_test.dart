@@ -1884,6 +1884,165 @@ cases:
     );
 
     test(
+      'CockpitSuiteReportMerger qualifies colliding case-row attemptIds consistently across report, executions, and HTML coverage',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'cockpit_merge_case_attempt_collision_',
+        );
+        addTearDown(() => tempDir.delete(recursive: true));
+        final now = DateTime.utc(2026, 12, 30, 12, 0, 0);
+        final suite = CockpitTestSuite(
+          id: 'caseAttemptCollisionSuite',
+          cases: <CockpitTestSuiteEntry>[
+            CockpitTestSuiteEntry(id: 'c1', source: _source('c1Doc')),
+            CockpitTestSuiteEntry(id: 'c2', source: _source('c2Doc')),
+          ],
+        );
+
+        CockpitTestReportBundle buildBundle({
+          required int shardIndex,
+          required String runId,
+          required String entryId,
+          required String caseId,
+          required String sha,
+        }) {
+          final report = CockpitTestSuiteReport(
+            projectId: 'proj_1',
+            workspaceId: 'ws_1',
+            runId: runId,
+            suiteId: suite.id,
+            definition: suite,
+            sourceSha256: 'e' * 64,
+            outcome: CockpitRunOutcome.passed,
+            stability: CockpitRunStability.stable,
+            startedAt: now,
+            finishedAt: now.add(const Duration(seconds: 1)),
+            durationMs: 1000,
+            execution: suite.execution,
+            reportPolicy: suite.report,
+            shard: CockpitTestReportShard(index: shardIndex, total: 2),
+            cases: <CockpitTestCaseReport>[
+              CockpitTestCaseReport(
+                entryId: entryId,
+                caseId: caseId,
+                definition: _testCase(caseId),
+                sourceSha256: sha,
+                outcome: CockpitRunOutcome.passed,
+                stability: CockpitRunStability.stable,
+                targetId: 't1',
+                attempts: <CockpitTestAttemptReport>[_attempt('at_shared', 1)],
+              ),
+            ],
+          );
+          final execution = CockpitTestReportExecution(
+            role: CockpitTestReportExecutionRole.testCase,
+            entryId: entryId,
+            attemptNumber: 1,
+            result: CockpitTestAttemptResult(
+              context: CockpitTestRunContext(
+                projectId: 'proj_1',
+                workspaceId: 'ws_1',
+                runId: runId,
+                caseId: caseId,
+                attemptId: 'at_shared',
+                engineVersion: '5.0.0',
+              ),
+              lifecycle: CockpitTestLifecycle.completed,
+              outcome: CockpitTestOutcome.passed,
+              stability: CockpitTestStability.stable,
+              startedAt: now,
+              finishedAt: now,
+              durationMs: 0,
+              targetId: 't1',
+              platform: 'macos',
+              requestedPlane: CockpitTestPlane.semantic,
+              steps: const <CockpitTestStepResult>[],
+            ),
+            artifacts: <CockpitTestReportArtifact>[
+              CockpitTestReportArtifact(
+                evidenceId: 'ev_$shardIndex',
+                resourceId: 'res_$shardIndex',
+                attemptId: 'at_shared',
+                kind: 'screenshot',
+                relativePath: 'cases/$entryId/shot.png',
+                mediaType: 'image/png',
+                sizeBytes: 4,
+                sha256: sha,
+                createdAt: now,
+              ),
+            ],
+          );
+          return CockpitTestReportBundle(
+            generatedAt: now,
+            report: report,
+            executions: <CockpitTestReportExecution>[execution],
+          );
+        }
+
+        final dir1 = Directory(p.join(tempDir.path, 's1'))..createSync();
+        final dir2 = Directory(p.join(tempDir.path, 's2'))..createSync();
+        final outDir = Directory(p.join(tempDir.path, 'out'));
+        File(p.join(dir1.path, 'report.json')).writeAsStringSync(
+          jsonEncode(
+            buildBundle(
+              shardIndex: 1,
+              runId: 'run_s1',
+              entryId: 'c1',
+              caseId: 'c1Doc',
+              sha: '1' * 64,
+            ).toJson(),
+          ),
+        );
+        File(p.join(dir2.path, 'report.json')).writeAsStringSync(
+          jsonEncode(
+            buildBundle(
+              shardIndex: 2,
+              runId: 'run_s2',
+              entryId: 'c2',
+              caseId: 'c2Doc',
+              sha: '2' * 64,
+            ).toJson(),
+          ),
+        );
+
+        final merged = await const CockpitSuiteReportMerger().mergeDirectories(
+          <Directory>[dir1, dir2],
+          outDir,
+          runId: 'run_merged',
+        );
+        final bundle = CockpitTestReportBundle.fromJson(
+          jsonDecode(
+            File(p.join(outDir.path, 'report.json')).readAsStringSync(),
+          ),
+        );
+        final c1AttemptId = merged.cases
+            .singleWhere((row) => row.entryId == 'c1')
+            .attempts
+            .single
+            .attemptId;
+        final c2AttemptId = merged.cases
+            .singleWhere((row) => row.entryId == 'c2')
+            .attempts
+            .single
+            .attemptId;
+        expect(c1AttemptId, 'at_shared');
+        expect(c2AttemptId, 'run_s2__at_shared');
+
+        final c1Exec = bundle.executions.singleWhere((e) => e.entryId == 'c1');
+        final c2Exec = bundle.executions.singleWhere((e) => e.entryId == 'c2');
+        expect(c1Exec.result.context.attemptId, c1AttemptId);
+        expect(c1Exec.artifacts.single.attemptId, c1AttemptId);
+        expect(c2Exec.result.context.attemptId, c2AttemptId);
+        expect(c2Exec.artifacts.single.attemptId, c2AttemptId);
+
+        final html = File(p.join(outDir.path, 'index.html')).readAsStringSync();
+        expect(html, contains('cases/c1/shot.png'));
+        expect(html, contains('cases/c2/shot.png'));
+        expect(html, contains('run_s2__at_shared'));
+      },
+    );
+
+    test(
       'CockpitSuiteCompiler rejects sharded suite when filters match zero cases',
       () async {
         final suite = CockpitTestSuite(

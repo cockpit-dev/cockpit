@@ -255,15 +255,12 @@ final class CockpitSupervisorRuntime
           limit: 100,
         );
         if (page.items.isEmpty) break;
-        final eventsByRun = await _projection(workspace.workspaceId)
-            .readEventsForRuns(
-              page.items.map((admission) => admission.runId),
-              afterSequence: 0,
-              maximumEvents: 4096,
-            );
+        final summariesByRun = await _projection(
+          workspace.workspaceId,
+        ).readRunSummaries(page.items.map((admission) => admission.runId));
         for (final admission in page.items) {
-          final replay = eventsByRun[admission.runId];
-          if (replay != null && _terminalEvent(replay.events) != null) {
+          final summary = summariesByRun[admission.runId];
+          if (summary != null && summary.isTerminal) {
             continue;
           }
           await _ensureTerminalRunTruth(
@@ -979,8 +976,8 @@ final class CockpitSupervisorRuntime
     try {
       final existing = await _projection(
         run.workspaceId,
-      ).readEvents(run.runId, afterSequence: 0, maximumEvents: 4096);
-      if (_terminalEvent(existing.events) != null) {
+      ).readRunSummary(run.runId);
+      if (existing != null && existing.isTerminal) {
         run.terminal = true;
         return;
       }
@@ -1061,12 +1058,8 @@ final class CockpitSupervisorRuntime
     CockpitFailure? failureOverride,
   }) async {
     final projection = _projection(run.workspaceId);
-    final replay = await projection.readEvents(
-      run.runId,
-      afterSequence: 0,
-      maximumEvents: 4096,
-    );
-    if (_terminalEvent(replay.events) != null) return;
+    final summary = await projection.readRunSummary(run.runId);
+    if (summary != null && summary.isTerminal) return;
     final operationFailure = operation?.failure;
     final outcome =
         outcomeOverride ??
@@ -1100,7 +1093,7 @@ final class CockpitSupervisorRuntime
             responsibleLayer: CockpitResponsibleLayer.supervisor,
           ),
         );
-    final sequence = replay.events.lastOrNull?.sequence ?? 0;
+    final sequence = summary?.highestSequence ?? 0;
     final eventDigest = sha256
         .convert(utf8.encode('${run.runId}:${sequence + 1}:terminal'))
         .toString();
@@ -1160,21 +1153,14 @@ final class CockpitSupervisorRuntime
       return (items: const <CockpitRunResource>[], totalCount: page.totalCount);
     }
     await _validateProjectedOwners(page.items);
-    final events = await _projection(workspaceId).readEventsForRuns(
-      page.items.map((admission) => admission.runId),
-      afterSequence: 0,
-      maximumEvents: 4096,
-    );
+    final summaries = await _projection(
+      workspaceId,
+    ).readRunSummaries(page.items.map((admission) => admission.runId));
     return (
       items: List<CockpitRunResource>.unmodifiable(
-        await Future.wait(
-          page.items.map(
-            (admission) => _runResource(
-              admission,
-              ownerValidated: true,
-              replay: events[admission.runId],
-            ),
-          ),
+        page.items.map(
+          (admission) =>
+              _buildRunResource(admission, summaries[admission.runId]),
         ),
       ),
       totalCount: page.totalCount,
@@ -1182,67 +1168,48 @@ final class CockpitSupervisorRuntime
   }
 
   Future<CockpitRunResource> _runResource(
-    CockpitSupervisorRunAdmission admission, {
-    bool ownerValidated = false,
-    CockpitSupervisorEventReplay? replay,
-  }) async {
+    CockpitSupervisorRunAdmission admission,
+  ) async {
+    final owner = admission.workspaceId;
+    await _ensureProjectedOwner(admission.runId, owner);
+    final summary = await _projection(owner).readRunSummary(admission.runId);
+    return _buildRunResource(admission, summary);
+  }
+
+  CockpitRunResource _buildRunResource(
+    CockpitSupervisorRunAdmission admission,
+    CockpitSupervisorRunSummary? summary,
+  ) {
     final runId = admission.runId;
     final active = _activeRuns[runId];
     if (active != null && active.workspaceId != admission.workspaceId) {
       throw StateError('Active run ownership conflicts with admission truth.');
     }
-    final owner = admission.workspaceId;
-    if (!ownerValidated) await _ensureProjectedOwner(runId, owner);
-    final resolvedReplay =
-        replay ??
-        await _projection(
-          owner,
-        ).readEvents(runId, afterSequence: 0, maximumEvents: 4096);
-    final events = resolvedReplay.events;
-    final terminal = events
-        .where(
-          (event) =>
-              event.entityKind == CockpitRunEventEntityKind.run &&
-              event.lifecycle == CockpitRunLifecycle.completed,
-        )
-        .lastOrNull;
-    final running = events
-        .where(
-          (event) =>
-              event.entityKind == CockpitRunEventEntityKind.run &&
-              event.lifecycle == CockpitRunLifecycle.running,
-        )
-        .lastOrNull;
-    final attempts = events
-        .map((event) => event.attemptId)
-        .whereType<String>()
-        .toSet()
-        .toList();
     return CockpitRunResource(
       projectId: admission.projectId,
-      workspaceId: owner,
+      workspaceId: admission.workspaceId,
       runId: runId,
       documentKind: admission.documentKind,
       documentId: admission.documentId,
       sourceSha256: admission.sourceSha256,
-      lifecycle:
-          terminal?.lifecycle ??
-          running?.lifecycle ??
-          CockpitRunLifecycle.queued,
-      outcome: terminal?.outcome,
-      stability: terminal?.stability,
+      lifecycle: summary?.lifecycle ?? CockpitRunLifecycle.queued,
+      outcome: summary?.outcome,
+      stability: summary?.stability,
       submittedAt: admission.submittedAt,
-      startedAt: running?.timestamp,
-      finishedAt: terminal?.timestamp,
+      startedAt: summary?.runningEvent?.timestamp,
+      finishedAt: summary?.terminalEvent?.timestamp,
       caseIds: <String>{
         if (admission.documentKind == CockpitRunDocumentKind.testCase)
           admission.documentId,
-        ...events.map((event) => event.caseId).whereType<String>(),
+        ...?summary?.caseIds,
       },
-      activeAttemptIds: terminal == null && attempts.isNotEmpty
-          ? <String>[attempts.last]
+      activeAttemptIds:
+          summary != null &&
+              !summary.isTerminal &&
+              summary.latestAttemptId != null
+          ? <String>[summary.latestAttemptId!]
           : const <String>[],
-      failure: terminal?.failure,
+      failure: summary?.failure,
     );
   }
 
@@ -1765,14 +1732,6 @@ final class CockpitSupervisorRuntime
       _rememberValidatedOwner(admission.runId, admission.workspaceId);
     }
   }
-
-  CockpitRunEvent? _terminalEvent(Iterable<CockpitRunEvent> events) => events
-      .where(
-        (event) =>
-            event.entityKind == CockpitRunEventEntityKind.run &&
-            event.lifecycle == CockpitRunLifecycle.completed,
-      )
-      .lastOrNull;
 
   String? _validatedOwnerFor(String runId) {
     final owner = _validatedRunOwners.remove(runId);
