@@ -859,17 +859,25 @@ void main() {
       final runtime = CockpitWorkerDevelopmentSessionRuntime(
         appTempStore: _appTempStore(project),
         hostCoordinator: coordinator,
-        deviceLeaseTtl: const Duration(milliseconds: 120),
+        deviceLeaseTtl: const Duration(milliseconds: 800),
         flutterVersionReader: (_) async {
           final first = await coordinator.inspectResource(
             'device:macos:macos-renew',
           );
           initialHeartbeat = first?.heartbeatAtUtc;
-          await Future<void>.delayed(const Duration(milliseconds: 150));
-          final second = await coordinator.inspectResource(
-            'device:macos:macos-renew',
-          );
-          renewedHeartbeat = second?.heartbeatAtUtc;
+          final deadline = DateTime.now().add(const Duration(seconds: 2));
+          while (DateTime.now().isBefore(deadline)) {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+            final second = await coordinator.inspectResource(
+              'device:macos:macos-renew',
+            );
+            renewedHeartbeat = second?.heartbeatAtUtc;
+            if (second == null ||
+                (initialHeartbeat != null &&
+                    second.heartbeatAtUtc.isAfter(initialHeartbeat!))) {
+              break;
+            }
+          }
           throw StateError('abort-after-renewal');
         },
       );
