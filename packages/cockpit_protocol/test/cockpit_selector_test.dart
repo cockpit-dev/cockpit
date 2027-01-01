@@ -404,4 +404,22 @@ void main() {
     expect(selector, r'Text["Path C:\\dir \"quoted\""]');
     expect(CockpitSelector.parse(selector).text, label);
   });
+
+  test('round trips plain text containing quotes or shorthand prefixes', () {
+    const cases = <String>[
+      '"Leading quote',
+      '"Quoted"',
+      '*"Contains"',
+      '~"Fuzzy"',
+      'prefix*"middle"',
+      'prefix~"middle"',
+      'unbalanced "quote',
+    ];
+    for (final text in cases) {
+      final locator = CockpitLocator(text: text);
+      final formatted = CockpitSelector.format(locator);
+      expect(formatted, startsWith('["'), reason: 'should quote $text');
+      expect(CockpitSelector.parse(formatted), locator);
+    }
+  });
 }

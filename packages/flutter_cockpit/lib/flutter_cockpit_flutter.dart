@@ -35,6 +35,7 @@ export 'src/world/cockpit_channel_world_transport.dart';
 export 'src/world/cockpit_environment_world_transport.dart';
 export 'src/world/cockpit_fixtures_world_transport.dart';
 export 'src/world/cockpit_http_client_bridge.dart';
+export 'src/world/cockpit_http_world_transport.dart';
 export 'src/world/cockpit_widgets_flutter_binding.dart';
 export 'src/world/cockpit_world_asset_store.dart';
 export 'src/world/cockpit_world_controller.dart';

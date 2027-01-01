@@ -615,6 +615,7 @@ String _filter(
 bool _plainText(String value) =>
     value.trim() == value &&
     value.isNotEmpty &&
+    !value.contains('"') &&
     !value.contains(RegExp(r'[#@\[\]:]')) &&
     !value.contains('>>') &&
     !value.contains(RegExp(r'[\x00-\x1f]'));

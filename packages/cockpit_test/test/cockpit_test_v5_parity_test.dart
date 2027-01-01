@@ -164,12 +164,19 @@ void main() {
       final value = await tester.withWorld(world, () async => 42);
       expect(value, 42);
       await tester.assertWorldHits('rule-1', minHits: 2, maxHits: 4);
+      await tester.assertWorldHits(
+        'rule-2',
+        minHits: 1,
+        maxHits: 3,
+        transport: 'http',
+      );
       await tester.clearWorld();
 
       expect(tester.worldEvents, const <String>[
         'apply:demo-world',
         'with:demo-world',
-        'hits:rule-1:2:4',
+        'hits:rule-1:2:4:null',
+        'hits:rule-2:1:3:http',
         'clear',
       ]);
     });
@@ -560,8 +567,9 @@ final class _RecordingParityTester
     String ruleId, {
     int minHits = 1,
     int? maxHits,
+    String? transport,
   }) async {
-    worldEvents.add('hits:$ruleId:$minHits:$maxHits');
+    worldEvents.add('hits:$ruleId:$minHits:$maxHits:$transport');
   }
 
   @override

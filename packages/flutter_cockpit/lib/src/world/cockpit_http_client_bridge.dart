@@ -188,6 +188,32 @@ final class CockpitWorldHttpClientBridge {
     CockpitWorldHttpRequestData request,
   ) async {
     final rule = routed.rule;
+    final assets = transport.assets;
+    final isHead = request.method == 'HEAD';
+    final status = rule.status ?? CockpitWorldHttpRule.defaultStatus;
+    final isNoBody = status == 204 || status == 304;
+    Uint8List? preResolvedBodyBytes;
+    if (rule.mode == CockpitWorldHttpMode.respond) {
+      if (isNoBody) {
+        preResolvedBodyBytes = Uint8List(0);
+      } else if (rule.assetSha256 != null) {
+        if (assets == null) {
+          throw StateError(
+            'World asset store is unavailable for rule "${rule.id}".',
+          );
+        }
+        preResolvedBodyBytes = await assets.readBytes(rule.assetSha256!);
+      } else if (rule.bodyFile != null) {
+        throw CockpitWorldAssetException(
+          code: 'assetMissing',
+          message:
+              'HTTP rule "${rule.id}" declares bodyFile "${rule.bodyFile}" '
+              'without assetSha256.',
+        );
+      } else {
+        preResolvedBodyBytes = routed.preEncodedBody ?? Uint8List(0);
+      }
+    }
     if (rule.delayMs > 0) {
       await Future<void>.delayed(Duration(milliseconds: rule.delayMs));
     }
@@ -200,29 +226,8 @@ final class CockpitWorldHttpClientBridge {
           ruleId: rule.id,
         );
       case CockpitWorldHttpMode.respond:
-        final status = rule.status ?? CockpitWorldHttpRule.defaultStatus;
-        final isNoBody = status == 204 || status == 304;
-        final Uint8List bodyBytes;
-        if (isNoBody) {
-          bodyBytes = Uint8List(0);
-        } else if (rule.assetSha256 != null) {
-          final assets = transport.assets;
-          if (assets == null) {
-            throw StateError(
-              'World asset store is unavailable for rule "${rule.id}".',
-            );
-          }
-          bodyBytes = await assets.readBytes(rule.assetSha256!);
-        } else if (rule.bodyFile != null) {
-          throw CockpitWorldAssetException(
-            code: 'assetMissing',
-            message:
-                'HTTP rule "${rule.id}" declares bodyFile "${rule.bodyFile}" '
-                'without assetSha256.',
-          );
-        } else {
-          bodyBytes = routed.preEncodedBody ?? Uint8List(0);
-        }
+        final fullBodyBytes = preResolvedBodyBytes!;
+        final bodyBytes = isHead ? Uint8List(0) : fullBodyBytes;
         final headers = <String, List<String>>{
           for (final entry in rule.headers.entries)
             entry.key.toLowerCase(): List<String>.from(entry.value),
@@ -235,7 +240,7 @@ final class CockpitWorldHttpClientBridge {
           headers['content-type'] = <String>[implicitContentType];
         }
         if (!isNoBody) {
-          headers['content-length'] = <String>['${bodyBytes.length}'];
+          headers['content-length'] = <String>['${fullBodyBytes.length}'];
         }
         return CockpitWorldHttpResponseData(
           statusCode: status,

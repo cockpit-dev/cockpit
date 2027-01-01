@@ -7,7 +7,6 @@ import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
 import 'package:flutter_cockpit/src/world/cockpit_deferred_http_request.dart';
 import 'package:flutter_cockpit/src/world/cockpit_http_world_request.dart';
 import 'package:flutter_cockpit/src/world/cockpit_http_world_router.dart';
-import 'package:flutter_cockpit/src/world/cockpit_http_world_transport.dart';
 import 'package:http/io_client.dart';
 import 'package:test/test.dart';
 
@@ -1390,6 +1389,116 @@ void main() {
         );
         await transport.dispose();
         await disposeSlowExpectation;
+        client.close(force: true);
+      }, createHttpClient: observer.createHttpClient);
+    },
+  );
+
+  test(
+    'registerActiveCancel rejects stale generations and disposed transport without retaining callbacks',
+    () async {
+      final transport = CockpitHttpWorldTransport();
+      final assets = CockpitWorldAssetStore();
+      final reasons = <String>[];
+      final initialGeneration = transport.generation;
+
+      await transport.apply(CockpitWorld(world: 'gen-1'), assets);
+      final staleUnregister = transport.registerActiveCancel(
+        reasons.add,
+        expectedGeneration: initialGeneration,
+      );
+      expect(reasons, <String>['World switched before request registered']);
+      staleUnregister();
+
+      final activeReasons = <String>[];
+      final unregister = transport.registerActiveCancel(
+        activeReasons.add,
+        expectedGeneration: transport.generation,
+      );
+      unregister();
+      await transport.apply(null, assets);
+      expect(activeReasons, isEmpty);
+
+      final disposedReasons = <String>[];
+      await transport.dispose();
+      transport.registerActiveCancel(disposedReasons.add);
+      expect(disposedReasons, <String>['World transport disposed']);
+
+      final source = File(
+        'lib/src/world/cockpit_http_world_transport.dart',
+      ).readAsStringSync();
+      expect(source, isNot(contains('dart:io')));
+      expect(source, isNot(contains('cockpit_http_world_request.dart')));
+      expect(source, isNot(contains('cockpit_http_world_response.dart')));
+    },
+  );
+
+  test(
+    'hot-swap before request.done microtask aborts SSE cleanly without retaining it',
+    () async {
+      final world = CockpitWorld(
+        world: 'sse-race',
+        http: <CockpitWorldHttpRule>[
+          CockpitWorldHttpRule(
+            id: 'sse',
+            path: '/events',
+            mode: CockpitWorldHttpMode.sse,
+            events: <CockpitWorldSseEvent>[
+              CockpitWorldSseEvent(event: 'open', data: '1'),
+              CockpitWorldSseEvent(delayMs: 60000, event: 'late', data: '2'),
+            ],
+          ),
+          CockpitWorldHttpRule(
+            id: 'sse-finite',
+            path: '/events-finite',
+            mode: CockpitWorldHttpMode.sse,
+            events: <CockpitWorldSseEvent>[
+              CockpitWorldSseEvent(event: 'done', data: 'ok'),
+            ],
+          ),
+        ],
+      );
+      final observer = CockpitHttpNetworkObserver();
+      final transport = CockpitHttpWorldTransport();
+      final assets = CockpitWorldAssetStore();
+      observer.world = transport;
+      await transport.apply(world, assets);
+
+      final cancelReasons = <String>[];
+      await HttpOverrides.runZoned(() async {
+        final client = HttpClient();
+        final request = await client.getUrl(Uri.parse('http://a.test/events'));
+        final responseFuture = request.close();
+        final responseExpectation = expectLater(
+          responseFuture,
+          throwsA(
+            isA<HttpException>().having(
+              (error) => error.message,
+              'message',
+              'World cleared',
+            ),
+          ),
+        );
+        // Advance generation immediately after close(), before request.done.then fires.
+        await transport.apply(null, assets);
+        await responseExpectation;
+
+        // A finite SSE stream that ends before apply/dispose must mark itself closed.
+        await transport.apply(world, assets);
+        final finiteRes = await (await client.getUrl(
+          Uri.parse('http://a.test/events-finite'),
+        )).close();
+        await finiteRes.drain<void>();
+        expect(
+          transport.ruleStates.firstWhere((r) => r.id == 'sse-finite').hits,
+          1,
+        );
+
+        // Wait a turn so request.done.then settles; subsequent dispose invokes only our callback.
+        await Future<void>.delayed(Duration.zero);
+        transport.registerActiveCancel(cancelReasons.add);
+        await transport.dispose();
+        expect(cancelReasons, <String>['World transport disposed']);
         client.close(force: true);
       }, createHttpClient: observer.createHttpClient);
     },

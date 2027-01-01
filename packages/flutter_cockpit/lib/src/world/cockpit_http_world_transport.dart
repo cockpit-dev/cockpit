@@ -1,9 +1,5 @@
-import 'dart:io';
-
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 
-import 'cockpit_http_world_request.dart';
-import 'cockpit_http_world_response.dart';
 import 'cockpit_http_world_router.dart';
 import 'cockpit_world_asset_store.dart';
 import 'cockpit_world_transport.dart';
@@ -15,13 +11,16 @@ final class CockpitHttpWorldTransport implements CockpitWorldTransport {
   CockpitHttpWorldRouter? _router;
   CockpitWorldAssetStore? _assets;
   int _unmatchedCount = 0;
-  final Set<CockpitHttpWorldRequest> _activeRequests =
-      <CockpitHttpWorldRequest>{};
-  final Set<CockpitHttpWorldResponse> _activeSseResponses =
-      <CockpitHttpWorldResponse>{};
+  int _generation = 0;
+  bool _disposed = false;
+  final Set<void Function(String reason)> _activeCancels =
+      <void Function(String reason)>{};
 
   @override
   String get id => 'http';
+
+  /// Current world generation, incremented on every [apply] and [dispose].
+  int get generation => _generation;
 
   /// Active world installed on this transport, or null when cleared.
   CockpitWorld? get activeWorld => _world;
@@ -36,25 +35,28 @@ final class CockpitHttpWorldTransport implements CockpitWorldTransport {
   CockpitWorldUnmatchedPolicy get unmatchedPolicy =>
       _world?.unmatchedPolicy ?? CockpitWorldUnmatchedPolicy.passthrough;
 
-  /// Tracks an active world HTTP request (and any resulting SSE stream) so
-  /// hot-swap, clear, and dispose cancel delayed timers, in-flight patches,
-  /// and open SSE streams immediately.
-  void trackRequest(CockpitHttpWorldRequest request) {
-    _activeRequests.add(request);
-    request.done.then(
-      (response) {
-        _activeRequests.remove(request);
-        if (response is CockpitHttpWorldResponse && response.isSseStream) {
-          _activeSseResponses.add(response);
-          response.onStreamClosed = () {
-            _activeSseResponses.remove(response);
-          };
-        }
-      },
-      onError: (Object _, StackTrace _) {
-        _activeRequests.remove(request);
-      },
-    );
+  /// Registers [onCancel] for the current world generation so hot-swap, clear,
+  /// and dispose cancel delayed requests, in-flight patches, and open SSE
+  /// streams immediately.
+  ///
+  /// Returns an unregister callback. If this transport is already disposed or
+  /// [expectedGeneration] does not match [generation], [onCancel] is invoked
+  /// immediately and is not retained.
+  void Function() registerActiveCancel(
+    void Function(String reason) onCancel, {
+    int? expectedGeneration,
+  }) {
+    if (_disposed ||
+        (expectedGeneration != null && expectedGeneration != _generation)) {
+      onCancel(
+        _disposed
+            ? 'World transport disposed'
+            : 'World switched before request registered',
+      );
+      return () {};
+    }
+    _activeCancels.add(onCancel);
+    return () => _activeCancels.remove(onCancel);
   }
 
   /// Installs [world] synchronously before returning so callers immediately
@@ -64,6 +66,7 @@ final class CockpitHttpWorldTransport implements CockpitWorldTransport {
     final reason = world == null
         ? 'World cleared'
         : 'World switched to "${world.world}"';
+    _generation += 1;
     _world = world;
     _assets = assets;
     _unmatchedCount = 0;
@@ -114,6 +117,8 @@ final class CockpitHttpWorldTransport implements CockpitWorldTransport {
 
   @override
   Future<void> dispose() async {
+    _disposed = true;
+    _generation += 1;
     _world = null;
     _router = null;
     _assets = null;
@@ -122,18 +127,13 @@ final class CockpitHttpWorldTransport implements CockpitWorldTransport {
   }
 
   void _cancelActive(String reason) {
-    if (_activeRequests.isEmpty && _activeSseResponses.isEmpty) {
+    if (_activeCancels.isEmpty) {
       return;
     }
-    final requests = _activeRequests.toList(growable: false);
-    final responses = _activeSseResponses.toList(growable: false);
-    _activeRequests.clear();
-    _activeSseResponses.clear();
-    for (final request in requests) {
-      request.abort(HttpException(reason, uri: request.uri));
-    }
-    for (final response in responses) {
-      response.cancelStream(HttpException(reason));
+    final cancels = _activeCancels.toList(growable: false);
+    _activeCancels.clear();
+    for (final cancel in cancels) {
+      cancel(reason);
     }
   }
 }

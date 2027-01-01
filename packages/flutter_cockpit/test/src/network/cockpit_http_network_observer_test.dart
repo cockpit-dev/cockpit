@@ -4,7 +4,6 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_cockpit/flutter_cockpit_flutter.dart';
-import 'package:flutter_cockpit/src/world/cockpit_http_world_transport.dart';
 import 'package:http/io_client.dart';
 import 'package:test/test.dart';
 import 'package:web_socket_channel/io.dart';

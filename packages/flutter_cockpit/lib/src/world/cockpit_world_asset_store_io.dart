@@ -102,7 +102,11 @@ final class CockpitWorldAssetStore {
 
   /// Moves this store to disk [directory] (used when a launch id arrives after
   /// binding construction), flushing any existing in-memory assets atomically.
-  void attachDirectory(Directory? directory) {
+  ///
+  /// Serialized with concurrent uploads and garbage collection. Throws
+  /// [CockpitWorldAssetException] without mutating store state if pending
+  /// in-memory assets exceed [maxAssetBytes] or [maxTotalBytes].
+  Future<void> attachDirectory(Directory? directory) => _serialized(() async {
     if (_directory?.path == directory?.path) {
       return;
     }
@@ -111,6 +115,7 @@ final class CockpitWorldAssetStore {
       return;
     }
     final pending = Map<String, Uint8List>.of(_memoryOnly);
+    _validatePendingForDirectory(directory, pending);
     _directory = directory;
     _memoryOnly.clear();
     _sizes.clear();
@@ -121,7 +126,7 @@ final class CockpitWorldAssetStore {
     for (final entry in pending.entries) {
       _writeDiskSync(entry.key, entry.value);
     }
-  }
+  });
 
   /// Whether an asset with digest [sha256] is currently stored.
   bool contains(String sha256) {
@@ -396,12 +401,71 @@ final class CockpitWorldAssetStore {
     }
   }
 
+  void _validatePendingForDirectory(
+    Directory directory,
+    Map<String, Uint8List> pending,
+  ) {
+    if (pending.isEmpty) {
+      return;
+    }
+    final projectedSizes = <String, int>{};
+    if (directory.existsSync()) {
+      try {
+        for (final entity in directory.listSync()) {
+          if (entity is! File) {
+            continue;
+          }
+          final name = entity.uri.pathSegments.last;
+          if (cockpitWorldAssetSha256Pattern.hasMatch(name)) {
+            projectedSizes[name] = entity.lengthSync();
+          }
+        }
+      } on FileSystemException {
+        // Mirror _indexExistingDiskAssets() when directory cannot be listed.
+      }
+    }
+    var projectedTotal = 0;
+    for (final size in projectedSizes.values) {
+      projectedTotal += size;
+    }
+    for (final entry in pending.entries) {
+      final length = entry.value.length;
+      if (length > maxAssetBytes) {
+        throw CockpitWorldAssetException(
+          code: 'assetTooLarge',
+          message: 'Asset exceeds the $maxAssetBytes byte single-asset limit.',
+        );
+      }
+      final existingSize = projectedSizes[entry.key] ?? 0;
+      final nextTotal = projectedTotal - existingSize + length;
+      if (nextTotal > maxTotalBytes) {
+        throw CockpitWorldAssetException(
+          code: 'assetTotalLimitExceeded',
+          message:
+              'World assets exceed the $maxTotalBytes byte total-world limit.',
+        );
+      }
+      projectedSizes[entry.key] = length;
+      projectedTotal = nextTotal;
+    }
+  }
+
   void _writeDiskSync(String digest, Uint8List bytes) {
     final diskDir = _directory!;
     final existingSize = _sizes[digest] ?? 0;
     final nextTotal = _totalBytes - existingSize + bytes.length;
-    if (bytes.length > maxAssetBytes || nextTotal > maxTotalBytes) {
-      return;
+    if (bytes.length > maxAssetBytes) {
+      throw CockpitWorldAssetException(
+        code: 'assetTooLarge',
+        message: 'Asset exceeds the $maxAssetBytes byte single-asset limit.',
+      );
+    }
+    if (nextTotal > maxTotalBytes) {
+      throw CockpitWorldAssetException(
+        code: 'assetTotalLimitExceeded',
+        message:
+            'World assets exceed the $maxTotalBytes byte total-world limit.',
+      );
     }
     diskDir.createSync(recursive: true);
     final tempFile = File(_join(diskDir.path, '$digest.tmp.${++_tempCounter}'));

@@ -18,17 +18,19 @@ final class CockpitRemoteSessionBridgeClient {
   }) : _configuration = configuration,
        _protocol = protocol,
        _reconnectDelay = reconnectDelay,
-       _delay = delay ?? Future<void>.delayed,
+       _delay = delay,
        _channelConnector = channelConnector ?? WebSocketChannel.connect;
 
   final CockpitRemoteSessionConfiguration _configuration;
   final CockpitRemoteSessionBridgeProtocol _protocol;
   final Duration _reconnectDelay;
-  final Future<void> Function(Duration duration) _delay;
+  final Future<void> Function(Duration duration)? _delay;
   final CockpitRemoteBridgeChannelConnector _channelConnector;
 
   WebSocketChannel? _channel;
   StreamSubscription<Object?>? _subscription;
+  Timer? _reconnectTimer;
+  Completer<void>? _reconnectDelayCompleter;
   bool _started = false;
   bool _closing = false;
   bool _reconnectPending = false;
@@ -46,6 +48,13 @@ final class CockpitRemoteSessionBridgeClient {
   Future<void> close() async {
     _closing = true;
     _reconnectPending = false;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    final delayCompleter = _reconnectDelayCompleter;
+    _reconnectDelayCompleter = null;
+    if (delayCompleter != null && !delayCompleter.isCompleted) {
+      delayCompleter.complete();
+    }
     await _subscription?.cancel();
     await _channel?.sink.close();
     _subscription = null;
@@ -123,7 +132,10 @@ final class CockpitRemoteSessionBridgeClient {
         // Closing a failed sink is best-effort before reconnecting.
       }
       _channel = null;
-      await _delay(_reconnectDelay);
+      if (_closing) {
+        return;
+      }
+      await _waitReconnectDelay();
       shouldOpen = !_closing;
     } finally {
       _reconnectPending = false;
@@ -131,6 +143,23 @@ final class CockpitRemoteSessionBridgeClient {
     if (shouldOpen) {
       _openChannel();
     }
+  }
+
+  Future<void> _waitReconnectDelay() {
+    final customDelay = _delay;
+    if (customDelay != null) {
+      return customDelay(_reconnectDelay);
+    }
+    final completer = Completer<void>();
+    _reconnectDelayCompleter = completer;
+    _reconnectTimer = Timer(_reconnectDelay, () {
+      _reconnectTimer = null;
+      _reconnectDelayCompleter = null;
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    });
+    return completer.future;
   }
 
   Uri _connectUri() {

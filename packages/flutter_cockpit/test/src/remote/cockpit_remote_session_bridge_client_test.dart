@@ -255,6 +255,55 @@ void main() {
       expect('${secondChannel.sink.sentMessages.single}', contains('req-3'));
     },
   );
+
+  test('close cancels pending default reconnect timer immediately', () async {
+    final createdTimers = <Timer>[];
+    var connectCount = 0;
+
+    await runZoned(
+      () async {
+        final client = CockpitRemoteSessionBridgeClient(
+          configuration: const CockpitRemoteSessionConfiguration(
+            enabled: true,
+            autoStart: false,
+            host: '127.0.0.1',
+            port: 59331,
+            routePrefix: '/cockpit',
+          ),
+          protocol: CockpitRemoteSessionBridgeProtocol(
+            requestHandler: (_) async =>
+                const CockpitRemoteSessionEndpointResponse.json(
+                  <String, Object?>{'ok': true},
+                ),
+          ),
+          reconnectDelay: const Duration(seconds: 60),
+          channelConnector: (_) {
+            connectCount += 1;
+            throw StateError('connect refused');
+          },
+        );
+
+        await client.start();
+        await Future<void>.delayed(Duration.zero);
+        expect(connectCount, 1);
+        expect(createdTimers, hasLength(1));
+        expect(createdTimers.single.isActive, isTrue);
+
+        await client.close();
+        expect(createdTimers.single.isActive, isFalse);
+        expect(connectCount, 1);
+      },
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          final timer = parent.createTimer(zone, duration, callback);
+          if (duration == const Duration(seconds: 60)) {
+            createdTimers.add(timer);
+          }
+          return timer;
+        },
+      ),
+    );
+  });
 }
 
 _CockpitRemoteSessionBridgeClientFactory _buildRecordingClient(

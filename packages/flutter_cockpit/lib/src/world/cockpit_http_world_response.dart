@@ -64,9 +64,13 @@ final class CockpitHttpWorldResponse extends Stream<List<int>>
   Timer? _activeSseTimer;
   StreamController<List<int>>? _sseController;
   bool _cancelled = false;
+  bool _streamClosed = false;
   Object? _cancelError;
   StackTrace? _cancelStackTrace;
   void Function()? onStreamClosed;
+
+  /// Whether this SSE stream has already ended or been cancelled.
+  bool get isStreamClosed => _streamClosed;
 
   /// Whether this response represents a potentially long-lived SSE stream.
   bool get isSseStream =>
@@ -135,6 +139,7 @@ final class CockpitHttpWorldResponse extends Stream<List<int>>
   }
 
   void _notifyStreamClosed() {
+    _streamClosed = true;
     final callback = onStreamClosed;
     onStreamClosed = null;
     callback?.call();

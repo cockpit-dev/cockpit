@@ -89,7 +89,7 @@ final class CockpitWorldAssetStore {
     return sha256;
   }
 
-  void attachDirectory(Object? directory) {
+  Future<void> attachDirectory(Object? directory) async {
     if (directory != null) {
       throw UnsupportedError(
         'Disk-backed CockpitWorldAssetStore directories require dart:io.',

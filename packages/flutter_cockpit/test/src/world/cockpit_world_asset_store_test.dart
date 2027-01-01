@@ -236,6 +236,68 @@ void main() {
       expect(store.totalBytes, 12);
     },
   );
+
+  test(
+    'attachDirectory serializes with concurrent putStream without losing assets',
+    () async {
+      final store = CockpitWorldAssetStore(
+        maxAssetBytes: 16,
+        maxTotalBytes: 32,
+      );
+      final payload = Uint8List.fromList(utf8.encode('queued-asset'));
+      final digest = await _sha256WithOpensslOrFallback(payload);
+      final ctrl = StreamController<List<int>>();
+
+      final upload = store.putStream(
+        digest,
+        ctrl.stream,
+        contentLength: payload.length,
+      );
+      final attach = store.attachDirectory(tempDir);
+
+      ctrl.add(payload);
+      unawaited(ctrl.close());
+
+      expect(await upload, payload.length);
+      await attach;
+      expect(File('${tempDir.path}/$digest').existsSync(), isTrue);
+      expect(await store.readBytes(digest), payload);
+      expect(store.totalBytes, payload.length);
+    },
+  );
+
+  test(
+    'attachDirectory rejects oversized pending assets without mutating state',
+    () async {
+      final diskPayload = Uint8List.fromList(List<int>.filled(12, 1));
+      final memPayload = Uint8List.fromList(List<int>.filled(12, 2));
+      final diskSha = await _sha256WithOpensslOrFallback(diskPayload);
+      final memSha = await _sha256WithOpensslOrFallback(memPayload);
+      File('${tempDir.path}/$diskSha').writeAsBytesSync(diskPayload);
+
+      final store = CockpitWorldAssetStore(
+        maxAssetBytes: 16,
+        maxTotalBytes: 20,
+      );
+      await store.putBytes(memSha, memPayload);
+
+      await expectLater(
+        store.attachDirectory(tempDir),
+        throwsA(
+          isA<CockpitWorldAssetException>().having(
+            (e) => e.code,
+            'code',
+            'assetTotalLimitExceeded',
+          ),
+        ),
+      );
+      expect(store.directory, isNull);
+      expect(store.contains(memSha), isTrue);
+      expect(await store.readBytes(memSha), memPayload);
+      expect(store.totalBytes, 12);
+      expect(File('${tempDir.path}/$memSha').existsSync(), isFalse);
+    },
+  );
 }
 
 Future<String> _sha256WithOpensslOrFallback(List<int> bytes) async {

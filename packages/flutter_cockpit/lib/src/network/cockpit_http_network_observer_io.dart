@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import '../world/cockpit_deferred_http_request.dart';
 import '../world/cockpit_http_world_headers.dart';
 import '../world/cockpit_http_world_request.dart';
+import '../world/cockpit_http_world_response.dart';
 import '../world/cockpit_http_world_router.dart';
 import '../world/cockpit_http_world_transport.dart';
 import '../world/cockpit_ws_world_transport.dart';
@@ -512,6 +513,7 @@ final class _CockpitObservedHttpClient implements HttpClient {
     if (router == null || assets == null) {
       return null;
     }
+    final generation = transport.generation;
     final decision = transport.evaluateHead(method, url);
     if (decision == null) {
       return null;
@@ -542,7 +544,7 @@ final class _CockpitObservedHttpClient implements HttpClient {
             pending?.setWorldAnswer(answerWorld, ruleId, mode);
           },
         );
-        transport.trackRequest(worldRequest);
+        _trackWorldRequest(transport, worldRequest, generation: generation);
         return worldRequest;
       case CockpitHttpRouteDeferred(:final worldName, :final candidates):
         return CockpitDeferredHttpRequest(
@@ -556,7 +558,11 @@ final class _CockpitObservedHttpClient implements HttpClient {
           networkRedirects: networkRedirects,
           connectionTimeout: _delegate.connectionTimeout,
           onWarning: observer.onWorldWarning,
-          onWorldRequest: transport.trackRequest,
+          onWorldRequest: (worldRequest) => _trackWorldRequest(
+            transport,
+            worldRequest,
+            generation: generation,
+          ),
           openHop: (hopMethod, hopUri, hops, sharedRedirects) async =>
               await _routeWorld(
                 hopMethod,
@@ -739,6 +745,32 @@ Uri _httpUri(String host, int port, String path) {
       : host;
   final normalizedPath = path.startsWith('/') ? path : '/$path';
   return Uri.parse('http://$authorityHost:$port$normalizedPath');
+}
+
+void _trackWorldRequest(
+  CockpitHttpWorldTransport transport,
+  CockpitHttpWorldRequest request, {
+  required int generation,
+}) {
+  void Function() unregister = () {};
+  unregister = transport.registerActiveCancel((reason) {
+    unregister();
+    request.abort(HttpException(reason, uri: request.uri));
+  }, expectedGeneration: generation);
+  request.done.then(
+    (response) {
+      if (response is CockpitHttpWorldResponse &&
+          response.isSseStream &&
+          !response.isStreamClosed) {
+        response.onStreamClosed = unregister;
+      } else {
+        unregister();
+      }
+    },
+    onError: (Object _, StackTrace _) {
+      unregister();
+    },
+  );
 }
 
 final class _CockpitObservedHttpClientRequest implements HttpClientRequest {

@@ -92,7 +92,12 @@ abstract interface class CockpitWorldTestSurface {
     bool persist = false,
   });
 
-  Future<void> assertWorldHits(String ruleId, {int minHits = 1, int? maxHits});
+  Future<void> assertWorldHits(
+    String ruleId, {
+    int minHits = 1,
+    int? maxHits,
+    String? transport,
+  });
 }
 
 int _paritySequence = 0;
@@ -126,10 +131,12 @@ extension CockpitTesterV5Parity on CockpitTester {
     String ruleId, {
     int minHits = 1,
     int? maxHits,
+    String? transport,
   }) => _requireWorldSurface().assertWorldHits(
     ruleId,
     minHits: minHits,
     maxHits: maxHits,
+    transport: transport,
   );
 
   Future<CockpitCommandExecution> assertNoRuntimeErrors({

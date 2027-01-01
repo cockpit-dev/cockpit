@@ -318,6 +318,101 @@ void main() {
       expect(utf8.decode(firstResponse!.bodyBytes), 'v1');
     },
   );
+
+  test(
+    'captures assets before delayMs and returns empty body with content-length for HEAD',
+    () async {
+      final assetBytes = Uint8List.fromList(utf8.encode('hello-asset'));
+      const digest =
+          '8dcf6aa3a017be4f0617c7873dcd229e10c95815b82e10aac60057a62419b941';
+      final assets = CockpitWorldAssetStore();
+      await assets.putBytes(digest, assetBytes);
+
+      final transport = CockpitHttpWorldTransport();
+      final bridge = CockpitWorldHttpClientBridge(transport: transport);
+      await transport.apply(
+        CockpitWorld(
+          world: 'asset-delay',
+          http: <CockpitWorldHttpRule>[
+            CockpitWorldHttpRule(
+              id: 'delayed-asset',
+              path: '/blob.bin',
+              assetSha256: digest,
+              delayMs: 30,
+            ),
+            CockpitWorldHttpRule(
+              id: 'head-inline',
+              method: 'HEAD',
+              path: '/item',
+              body: 'hello',
+            ),
+          ],
+        ),
+        assets,
+      );
+
+      final pendingAsset = bridge.send(
+        CockpitWorldHttpRequestData(
+          method: 'GET',
+          uri: Uri.parse('https://api.example.com/blob.bin'),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await transport.dispose();
+      await assets.clear();
+
+      final assetResponse = await pendingAsset;
+      expect(assetResponse!.bodyBytes, assetBytes);
+      expect(assetResponse.headers['content-length'], <String>[
+        '${assetBytes.length}',
+      ]);
+
+      final headTransport = CockpitHttpWorldTransport();
+      final headBridge = CockpitWorldHttpClientBridge(transport: headTransport);
+      final headAssets = CockpitWorldAssetStore();
+      await headAssets.putBytes(digest, assetBytes);
+      await headTransport.apply(
+        CockpitWorld(
+          world: 'head-world',
+          http: <CockpitWorldHttpRule>[
+            CockpitWorldHttpRule(
+              id: 'head-inline',
+              method: 'HEAD',
+              path: '/item',
+              body: 'hello',
+            ),
+            CockpitWorldHttpRule(
+              id: 'head-asset',
+              method: 'HEAD',
+              path: '/blob.bin',
+              assetSha256: digest,
+            ),
+          ],
+        ),
+        headAssets,
+      );
+
+      final inlineHead = await headBridge.send(
+        CockpitWorldHttpRequestData(
+          method: 'HEAD',
+          uri: Uri.parse('https://api.example.com/item'),
+        ),
+      );
+      expect(inlineHead!.bodyBytes, isEmpty);
+      expect(inlineHead.headers['content-length'], const <String>['5']);
+
+      final assetHead = await headBridge.send(
+        CockpitWorldHttpRequestData(
+          method: 'HEAD',
+          uri: Uri.parse('https://api.example.com/blob.bin'),
+        ),
+      );
+      expect(assetHead!.bodyBytes, isEmpty);
+      expect(assetHead.headers['content-length'], <String>[
+        '${assetBytes.length}',
+      ]);
+    },
+  );
 }
 
 final class _WorldBaseClient extends http.BaseClient {

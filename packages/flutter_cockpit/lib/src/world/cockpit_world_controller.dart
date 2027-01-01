@@ -198,8 +198,12 @@ final class CockpitWorldController {
     _restartRecord = record;
     if (assets != null) {
       _assets = assets;
-    } else if (record != null) {
-      _assets.attachDirectory(record.assetsDirectory);
+      return restore(launchWorld: launchWorld);
+    }
+    if (record != null) {
+      return _assets
+          .attachDirectory(record.assetsDirectory)
+          .then((_) => restore(launchWorld: launchWorld));
     }
     return restore(launchWorld: launchWorld);
   }
