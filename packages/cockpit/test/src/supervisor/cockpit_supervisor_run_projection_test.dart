@@ -315,6 +315,106 @@ void main() {
     );
   });
 
+  test(
+    'retains runningEvent across tail eviction, reopen, and passed completion',
+    () async {
+      final startedAt = DateTime.utc(2026, 7, 22, 12);
+      final projection = _projection(
+        stateRoot,
+        maximumRetainedEventsPerRun: 256,
+        maximumEventOwners: 400,
+      );
+      await projection.publish(
+        _publish(
+          'runA',
+          afterSequence: 0,
+          events: <CockpitRunEvent>[
+            _event('runA', 1, kind: 'run.running', timestamp: startedAt),
+            for (var sequence = 2; sequence <= 256; sequence += 1)
+              _stepEvent(
+                'runA',
+                sequence,
+                timestamp: startedAt.add(Duration(milliseconds: sequence)),
+              ),
+          ],
+        ),
+      );
+      await projection.publish(
+        _publish(
+          'runA',
+          afterSequence: 256,
+          events: <CockpitRunEvent>[
+            for (var sequence = 257; sequence <= 300; sequence += 1)
+              _stepEvent(
+                'runA',
+                sequence,
+                timestamp: startedAt.add(Duration(milliseconds: sequence)),
+              ),
+          ],
+        ),
+      );
+
+      final reopened = _projection(
+        stateRoot,
+        maximumRetainedEventsPerRun: 256,
+        maximumEventOwners: 400,
+      );
+      final inFlight = await reopened.readRunSummary('runA');
+      expect(inFlight?.lifecycle, CockpitRunLifecycle.running);
+      expect(inFlight?.runningEvent?.timestamp, startedAt);
+
+      await reopened.publish(
+        _publish(
+          'runA',
+          afterSequence: 300,
+          events: <CockpitRunEvent>[
+            _event(
+              'runA',
+              301,
+              kind: 'run.passed',
+              timestamp: startedAt.add(const Duration(seconds: 5)),
+              lifecycle: CockpitRunLifecycle.completed,
+              outcome: CockpitRunOutcome.passed,
+              stability: CockpitRunStability.stable,
+            ),
+          ],
+        ),
+      );
+
+      final afterPass = await _projection(
+        stateRoot,
+        maximumRetainedEventsPerRun: 256,
+        maximumEventOwners: 400,
+      ).readRunSummary('runA');
+      expect(afterPass?.lifecycle, CockpitRunLifecycle.completed);
+      expect(afterPass?.outcome, CockpitRunOutcome.passed);
+      expect(afterPass?.runningEvent?.timestamp, startedAt);
+
+      // Tampering with persisted runningEvent fails durable index validation.
+      final file = File(
+        p.join(stateRoot, 'supervisor_projection', 'projection.json'),
+      );
+      final decoded =
+          jsonDecode(await file.readAsString()) as Map<String, Object?>;
+      final run =
+          (decoded['runs']! as Map<String, Object?>)['runA']!
+              as Map<String, Object?>;
+      final running = run['runningEvent']! as Map<String, Object?>;
+      running['timestamp'] = startedAt
+          .add(const Duration(minutes: 1))
+          .toIso8601String();
+      await file.writeAsString(jsonEncode(decoded), flush: true);
+      await expectLater(
+        _projection(
+          stateRoot,
+          maximumRetainedEventsPerRun: 256,
+          maximumEventOwners: 400,
+        ).readRunSummary('runA'),
+        throwsA(isA<FormatException>()),
+      );
+    },
+  );
+
   test('keeps a failed release durable and rejects further writes', () async {
     final retention = _FailingReleaseRetentionIndex(failBeforeRelease: true);
     final projection = _projection(stateRoot, retentionIndex: retention);
@@ -669,6 +769,25 @@ CockpitRunEvent _event(
   outcome: outcome,
   stability: stability,
   failure: failure,
+);
+
+CockpitRunEvent _stepEvent(
+  String runId,
+  int sequence, {
+  required DateTime timestamp,
+}) => CockpitRunEvent(
+  eventId: 'event-$runId-$sequence',
+  sequence: sequence,
+  timestamp: timestamp,
+  kind: 'step.completed',
+  entityKind: CockpitRunEventEntityKind.step,
+  projectId: 'projectA',
+  workspaceId: 'workspaceA',
+  runId: runId,
+  caseId: 'caseA',
+  attemptId: 'attempt1',
+  stepExecutionId: 'step_$sequence',
+  stepStatus: CockpitTestStepStatus.passed,
 );
 
 CockpitFailure _interruptedFailure() => CockpitFailure(

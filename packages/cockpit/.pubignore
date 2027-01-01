@@ -1,5 +1,5 @@
-README.zh-CN.md
-test/
-tool/
-coverage/
+/README.zh-CN.md
+/test/
+/tool/
+/coverage/
 *.iml

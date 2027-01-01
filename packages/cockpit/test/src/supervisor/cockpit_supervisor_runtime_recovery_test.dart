@@ -238,6 +238,16 @@ void main() {
         sourceSha256: 'd' * 64,
         submittedAt: now,
       );
+      final passedAdmit = await first.runAdmissions.admit(
+        workspaceId: workspace.workspaceId,
+        idempotencyKey: 'large-passed',
+        fingerprint: '5' * 64,
+        projectId: workspace.projectId,
+        documentKind: CockpitRunDocumentKind.testCase,
+        documentId: 'caseLargePassed',
+        sourceSha256: 'e' * 64,
+        submittedAt: now,
+      );
       final hardener = platform == CockpitHostPlatform.windows
           ? const CockpitWindowsAclPermissionHardener()
           : const CockpitPosixPermissionHardener();
@@ -267,8 +277,9 @@ void main() {
       List<CockpitRunEvent> buildEvents({
         required String runId,
         required String eventPrefix,
+        required String caseId,
         required int total,
-        required bool terminal,
+        CockpitRunOutcome? terminalOutcome,
       }) => <CockpitRunEvent>[
         CockpitRunEvent(
           eventId: '${eventPrefix}_1',
@@ -291,7 +302,7 @@ void main() {
             projectId: workspace.projectId,
             workspaceId: workspace.workspaceId,
             runId: runId,
-            caseId: terminal ? 'caseLargeCompleted' : 'caseLargeInterrupted',
+            caseId: caseId,
             attemptId: '${eventPrefix}_attempt_1',
             stepExecutionId: 'step_$sequence',
             stepStatus: CockpitTestStepStatus.passed,
@@ -300,21 +311,31 @@ void main() {
           eventId: '${eventPrefix}_$total',
           sequence: total,
           timestamp: now.add(Duration(milliseconds: total)),
-          kind: terminal ? 'run.failed' : 'step.completed',
-          entityKind: terminal
-              ? CockpitRunEventEntityKind.run
-              : CockpitRunEventEntityKind.step,
+          kind: terminalOutcome == null
+              ? 'step.completed'
+              : 'run.${terminalOutcome.name}',
+          entityKind: terminalOutcome == null
+              ? CockpitRunEventEntityKind.step
+              : CockpitRunEventEntityKind.run,
           projectId: workspace.projectId,
           workspaceId: workspace.workspaceId,
           runId: runId,
-          caseId: terminal ? null : 'caseLargeInterrupted',
-          attemptId: terminal ? null : '${eventPrefix}_attempt_1',
-          stepExecutionId: terminal ? null : 'step_$total',
-          lifecycle: terminal ? CockpitRunLifecycle.completed : null,
-          outcome: terminal ? CockpitRunOutcome.failed : null,
-          stability: terminal ? CockpitRunStability.stable : null,
-          stepStatus: terminal ? null : CockpitTestStepStatus.passed,
-          failure: terminal
+          caseId: terminalOutcome == null ? caseId : null,
+          attemptId: terminalOutcome == null
+              ? '${eventPrefix}_attempt_1'
+              : null,
+          stepExecutionId: terminalOutcome == null ? 'step_$total' : null,
+          lifecycle: terminalOutcome == null
+              ? null
+              : CockpitRunLifecycle.completed,
+          outcome: terminalOutcome,
+          stability: terminalOutcome == null
+              ? null
+              : CockpitRunStability.stable,
+          stepStatus: terminalOutcome == null
+              ? CockpitTestStepStatus.passed
+              : null,
+          failure: terminalOutcome == CockpitRunOutcome.failed
               ? CockpitFailure(
                   primary: CockpitApiError(
                     code: CockpitErrorCode.assertionFailed,
@@ -333,8 +354,8 @@ void main() {
         events: buildEvents(
           runId: interruptedAdmit.admission.runId,
           eventPrefix: 'event_large_int',
+          caseId: 'caseLargeInterrupted',
           total: 4100,
-          terminal: false,
         ),
       );
       await projection.rebuildRunFromWorkerTruth(
@@ -342,10 +363,29 @@ void main() {
         events: buildEvents(
           runId: completedAdmit.admission.runId,
           eventPrefix: 'event_large_done',
+          caseId: 'caseLargeCompleted',
           total: 4100,
-          terminal: true,
+          terminalOutcome: CockpitRunOutcome.failed,
         ),
       );
+      await projection.rebuildRunFromWorkerTruth(
+        runId: passedAdmit.admission.runId,
+        events: buildEvents(
+          runId: passedAdmit.admission.runId,
+          eventPrefix: 'event_large_pass',
+          caseId: 'caseLargePassed',
+          total: 4100,
+          terminalOutcome: CockpitRunOutcome.passed,
+        ),
+      );
+
+      // Before restart, an in-flight >4096-event run must remain running with
+      // its original startedAt instead of regressing to queued.
+      final inFlightBeforeRestart = await first.run(
+        interruptedAdmit.admission.runId,
+      );
+      expect(inFlightBeforeRestart.lifecycle, CockpitRunLifecycle.running);
+      expect(inFlightBeforeRestart.startedAt, now);
 
       // Confirm replay(afterSequence: 0) indeed hits the gap window.
       final intReplay = await projection.readEvents(
@@ -362,6 +402,13 @@ void main() {
       );
       expect(doneReplay.hasGap, isTrue);
       expect(doneReplay.events, isEmpty);
+      final passReplay = await projection.readEvents(
+        passedAdmit.admission.runId,
+        afterSequence: 0,
+        maximumEvents: 4096,
+      );
+      expect(passReplay.hasGap, isTrue);
+      expect(passReplay.events, isEmpty);
       await first.shutdown(cancel: false, emergency: true);
 
       // Restart must not crash on sequence: 1 conflict and must preserve truth.
@@ -378,6 +425,7 @@ void main() {
       expect(interruptedRun.lifecycle, CockpitRunLifecycle.completed);
       expect(interruptedRun.outcome, CockpitRunOutcome.failed);
       expect(interruptedRun.failure?.primary.code, 'daemonRestarted');
+      expect(interruptedRun.startedAt, now);
       final appendedTerminal = await restarted.events(
         interruptedAdmit.admission.runId,
         4100,
@@ -392,10 +440,16 @@ void main() {
       final completedRun = await restarted.run(completedAdmit.admission.runId);
       expect(completedRun.lifecycle, CockpitRunLifecycle.completed);
       expect(completedRun.outcome, CockpitRunOutcome.failed);
+      expect(completedRun.startedAt, now);
       expect(
         completedRun.failure?.primary.code,
         CockpitErrorCode.assertionFailed,
       );
+
+      final passedRun = await restarted.run(passedAdmit.admission.runId);
+      expect(passedRun.lifecycle, CockpitRunLifecycle.completed);
+      expect(passedRun.outcome, CockpitRunOutcome.passed);
+      expect(passedRun.startedAt, now);
 
       final listed = await restarted.runs(
         workspace.workspaceId,
@@ -408,6 +462,12 @@ void main() {
             .lifecycle,
         CockpitRunLifecycle.completed,
       );
+      final listedPassed = listed.items.singleWhere(
+        (r) => r.runId == passedAdmit.admission.runId,
+      );
+      expect(listedPassed.lifecycle, CockpitRunLifecycle.completed);
+      expect(listedPassed.outcome, CockpitRunOutcome.passed);
+      expect(listedPassed.startedAt, now);
 
       final cancellation = await restarted.cancelRun(
         completedAdmit.admission.runId,
@@ -421,6 +481,19 @@ void main() {
         4100,
       );
       expect(afterCancel.events, isEmpty);
+
+      final passedCancellation = await restarted.cancelRun(
+        passedAdmit.admission.runId,
+        CockpitRunCancellationRequest(
+          idempotencyKey: CockpitIdempotencyKey('cancel-large-pass'),
+        ),
+      );
+      expect(passedCancellation.replayed, isTrue);
+      final afterPassedCancel = await restarted.events(
+        passedAdmit.admission.runId,
+        4100,
+      );
+      expect(afterPassedCancel.events, isEmpty);
     },
   );
 }

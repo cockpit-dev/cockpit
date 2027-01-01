@@ -650,6 +650,39 @@ void main() {
     }
   });
 
+  test('publishable package .pubignore files anchor root-only paths', () {
+    for (final package in const <String>[
+      'cockpit_protocol',
+      'cockpit_test',
+      'flutter_cockpit',
+      'flutter_cockpit_test',
+      'cockpit',
+    ]) {
+      final path = 'packages/$package/.pubignore';
+      final lines = File(path)
+          .readAsLinesSync()
+          .map((line) => line.trim())
+          .where((line) => line.isNotEmpty && !line.startsWith('#'));
+      for (final line in lines) {
+        if (line.endsWith('/') ||
+            const <String>{
+              'README.zh-CN.md',
+              'test',
+              'tool',
+              'coverage',
+            }.contains(line)) {
+          expect(
+            line,
+            startsWith('/'),
+            reason:
+                '$path contains unanchored ignore "$line", which also strips '
+                'matching paths inside lib/.',
+          );
+        }
+      }
+    }
+  });
+
   test('published packages include package-local examples', () {
     final runtimeExample = File('packages/flutter_cockpit/example/main.dart');
     final devtoolsExample = File('packages/cockpit/example/main.dart');

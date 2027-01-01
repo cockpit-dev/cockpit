@@ -331,6 +331,9 @@ final class CockpitSupervisorRunProjection
             );
           }
           for (final entry in pending) {
+            if (_isRunRunningEvent(entry.redacted)) {
+              run.runningEvent ??= entry.redacted;
+            }
             run.events.add(entry.redacted);
             run.eventIndex[entry.event.sequence] = _ProjectedEventIndexRecord(
               eventId: entry.event.eventId,
@@ -341,7 +344,10 @@ final class CockpitSupervisorRunProjection
           }
           run.highestSequence = nextHighest;
           while (run.events.length > maximumRetainedEventsPerRun) {
-            run.events.removeAt(0);
+            final evicted = run.events.removeAt(0);
+            if (_isRunRunningEvent(evicted)) {
+              run.runningEvent ??= evicted;
+            }
           }
           projection.runs[request.runId] = run;
           final response = CockpitWorkerPublishEventBatchResult(
@@ -427,13 +433,13 @@ final class CockpitSupervisorRunProjection
   }
 
   CockpitSupervisorRunSummary _runSummary(_ProjectedRun run) {
-    CockpitRunEvent? runningEvent;
+    CockpitRunEvent? runningEvent = run.runningEvent;
     CockpitRunEvent? terminalEvent;
     String? latestAttemptId;
     for (final event in run.events) {
       if (event.entityKind == CockpitRunEventEntityKind.run) {
         if (event.lifecycle == CockpitRunLifecycle.running) {
-          runningEvent = event;
+          runningEvent ??= event;
         } else if (event.lifecycle == CockpitRunLifecycle.completed) {
           terminalEvent = event;
         }
@@ -754,6 +760,10 @@ final class CockpitSupervisorRunProjection
         sha256: _eventDigest(event),
       );
     }
+    final firstRunning = events.where(_isRunRunningEvent).firstOrNull;
+    final runningEvent = firstRunning == null
+        ? null
+        : _redactedEvent(firstRunning);
     final retainedEvents = events
         .skip(
           events.length > maximumRetainedEventsPerRun
@@ -800,6 +810,7 @@ final class CockpitSupervisorRunProjection
         events.map((event) => event.caseId).whereType<String>(),
       );
       run.highestSequence = events.last.sequence;
+      run.runningEvent = runningEvent;
       run.events.addAll(retainedEvents);
       run.eventIndex.addAll(replacementEventIndex);
       if (previous != null) {
@@ -1305,6 +1316,10 @@ final class CockpitSupervisorRunProjection
   }
 }
 
+bool _isRunRunningEvent(CockpitRunEvent event) =>
+    event.entityKind == CockpitRunEventEntityKind.run &&
+    event.lifecycle == CockpitRunLifecycle.running;
+
 bool _isTerminalRun(_ProjectedRun run) => run.events.any(
   (event) =>
       event.entityKind == CockpitRunEventEntityKind.run &&
@@ -1354,6 +1369,7 @@ final class _ProjectedRun {
     required this.events,
     required this.eventIndex,
     required this.artifacts,
+    this.runningEvent,
   }) : caseIds = caseIds.toSet();
 
   factory _ProjectedRun.fromFirst(CockpitRunEvent event) => _ProjectedRun(
@@ -1383,6 +1399,7 @@ final class _ProjectedRun {
   final Set<String> caseIds;
   _ProjectedRunPhase phase;
   int highestSequence;
+  CockpitRunEvent? runningEvent;
   final List<CockpitRunEvent> events;
   final Map<int, _ProjectedEventIndexRecord> eventIndex;
   final Map<String, CockpitArtifactResource> artifacts;
@@ -1392,6 +1409,7 @@ final class _ProjectedRun {
     'caseIds': caseIds.toList(growable: false)..sort(),
     'phase': phase.name,
     'highestSequence': highestSequence,
+    if (runningEvent case final running?) 'runningEvent': running.toJson(),
     'events': events.map((event) => event.toJson()).toList(),
     'eventIndex': <String, Object?>{
       for (final entry in eventIndex.entries)
@@ -1533,6 +1551,7 @@ _ProjectionState _decodeProjection(
         'caseIds',
         'phase',
         'highestSequence',
+        'runningEvent',
         'events',
         'eventIndex',
         'artifacts',
@@ -1570,6 +1589,12 @@ _ProjectionState _decodeProjection(
       '\$.runs.$runId.highestSequence',
       minimum: 0,
     );
+    final runningEvent = value.containsKey('runningEvent')
+        ? CockpitRunEvent.fromJson(
+            value['runningEvent'],
+            path: '\$.runs.$runId.runningEvent',
+          )
+        : null;
     final rawEvents = workerList(
       value['events'],
       '\$.runs.$runId.events',
@@ -1670,6 +1695,21 @@ _ProjectionState _decodeProjection(
         );
       }
     }
+    if (runningEvent != null) {
+      final indexed = eventIndex[runningEvent.sequence];
+      if (!_isRunRunningEvent(runningEvent) ||
+          runningEvent.runId != runId ||
+          runningEvent.workspaceId != expectedWorkspaceId ||
+          runningEvent.projectId != projectId ||
+          runningEvent.caseId != null &&
+              !caseIds.contains(runningEvent.caseId) ||
+          indexed?.eventId != runningEvent.eventId ||
+          indexed?.sha256 != _eventDigest(runningEvent)) {
+        throw const FormatException(
+          'Supervisor running event conflicts with its durable index.',
+        );
+      }
+    }
     final rawArtifacts = workerObject(
       value['artifacts'],
       '\$.runs.$runId.artifacts',
@@ -1699,6 +1739,7 @@ _ProjectionState _decodeProjection(
       events: events,
       eventIndex: eventIndex,
       artifacts: artifacts,
+      runningEvent: runningEvent,
     );
   }
   if (derivedArtifactOwners.length > maximumArtifacts) {
