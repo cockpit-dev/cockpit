@@ -3,8 +3,10 @@ import 'dart:io';
 
 import 'package:cockpit/src/artifacts/cockpit_test_attempt_bundle_writer.dart';
 import 'package:cockpit/src/artifacts/cockpit_test_attempt_recorder.dart';
+import 'package:cockpit/src/suite/cockpit_suite_report_bundle_assembler.dart';
 import 'package:cockpit/src/worker/cockpit_worker_logger.dart';
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -351,6 +353,159 @@ void main() {
       throwsA(isA<CockpitTestBundlePublicationException>()),
     );
   });
+
+  test(
+    'preserves mixed-case artifact paths through writer and report bundle assembler',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'cockpit-v2-mixed-case-',
+      );
+      addTearDown(() => root.delete(recursive: true));
+      const mixedPath = 'screenshots/20270101T044659Z-FooBar.png';
+      const bytes = <int>[137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4];
+      final now = DateTime.utc(2027, 1, 1, 4, 46, 59);
+      final result = _result(evidence: const <String>['artifact000001']);
+      final summary = await writer.write(
+        rootPath: root.path,
+        context: result.context,
+        sourceSha256: _hash('a'),
+        result: result,
+        artifacts: <CockpitTestRecordedArtifact>[
+          CockpitTestRecordedArtifact(
+            artifactId: 'artifact000001',
+            kind: 'screenshot',
+            relativePath: mixedPath,
+            mediaType: 'image/png',
+            stepExecutionId: 'main/verify',
+            bytes: bytes,
+          ),
+        ],
+        createdAt: now,
+      );
+
+      final manifest = await reader.readAndVerify(
+        path: summary.path,
+        expectedManifestSha256: summary.manifestSha256,
+      );
+      expect(manifest.artifacts.single.relativePath, mixedPath);
+
+      final listed = Directory(summary.path)
+          .listSync(recursive: true, followLinks: false)
+          .whereType<File>()
+          .map(
+            (file) =>
+                p.relative(file.path, from: summary.path).replaceAll('\\', '/'),
+          )
+          .toSet();
+      expect(listed, contains(mixedPath));
+
+      final resources = <CockpitArtifactResource>[
+        for (final rel in listed)
+          CockpitArtifactResource(
+            artifactId: rel == 'manifest.json' ? 'art_manifest' : 'art_shot',
+            workspaceId: result.context.workspaceId,
+            runId: result.context.runId,
+            attemptId: result.context.attemptId,
+            kind: rel == 'manifest.json'
+                ? 'attempt.manifest'
+                : 'attempt.evidence',
+            relativePath: p
+                .relative(p.join(summary.path, rel), from: root.path)
+                .replaceAll('\\', '/'),
+            mediaType: rel == 'manifest.json'
+                ? 'application/json'
+                : 'image/png',
+            sizeBytes: File(p.join(summary.path, rel)).lengthSync(),
+            sha256: sha256
+                .convert(File(p.join(summary.path, rel)).readAsBytesSync())
+                .toString(),
+            createdAt: now,
+            downloadUrl: '/api/v2/runs/${result.context.runId}/artifacts/$rel',
+          ),
+      ];
+      final testCase = CockpitTestCase(
+        id: 'bundleCase',
+        target: CockpitTestTargetRequirements(
+          platform: 'android',
+          targetKind: 'flutterApp',
+          plane: CockpitTestPlane.semantic,
+        ),
+        steps: <CockpitTestStepTemplate>[
+          CockpitTestStepTemplate(
+            stepId: 'verify',
+            operation: CockpitTestActionOperationTemplate(
+              CockpitTestActionTemplate(
+                kind: CockpitTestActionKind.waitForUiIdle,
+              ),
+            ),
+          ),
+        ],
+      );
+      final suite = CockpitTestSuite(
+        id: 'mixedCaseSuite',
+        cases: <CockpitTestSuiteEntry>[
+          CockpitTestSuiteEntry(
+            id: 'bundleEntry',
+            source: CockpitTestSuiteInlineCaseSource(testCase: testCase),
+          ),
+        ],
+      );
+      final report = CockpitTestSuiteReport(
+        projectId: result.context.projectId,
+        workspaceId: result.context.workspaceId,
+        runId: result.context.runId,
+        suiteId: suite.id,
+        definition: suite,
+        sourceSha256: _hash('a'),
+        outcome: CockpitRunOutcome.passed,
+        stability: CockpitRunStability.stable,
+        startedAt: now,
+        finishedAt: now.add(const Duration(seconds: 1)),
+        durationMs: 1000,
+        execution: suite.execution,
+        reportPolicy: suite.report,
+        cases: <CockpitTestCaseReport>[
+          CockpitTestCaseReport(
+            entryId: 'bundleEntry',
+            caseId: testCase.id,
+            definition: testCase,
+            sourceSha256: _hash('a'),
+            outcome: CockpitRunOutcome.passed,
+            stability: CockpitRunStability.stable,
+            targetId: 'deviceOne',
+            attempts: <CockpitTestAttemptReport>[
+              CockpitTestAttemptReport(
+                attemptId: result.context.attemptId,
+                number: 1,
+                outcome: CockpitRunOutcome.passed,
+                startedAt: now,
+                finishedAt: now.add(const Duration(seconds: 1)),
+                durationMs: 1000,
+                targetId: 'deviceOne',
+              ),
+            ],
+          ),
+        ],
+      );
+
+      final plan = await const CockpitSuiteReportBundleAssembler().assemble(
+        report: report,
+        sourceRunRoot: root.path,
+        artifactResources: resources,
+      );
+      expect(plan.bundle.executions, hasLength(1));
+      expect(plan.bundle.executions.single.artifacts, hasLength(1));
+      expect(
+        plan.artifactCopies.single.sourcePath.replaceAll('\\', '/'),
+        endsWith(mixedPath),
+      );
+      expect(File(plan.artifactCopies.single.sourcePath).existsSync(), isTrue);
+      expect(
+        plan.bundle.executions.single.artifacts.single.relativePath,
+        endsWith('screenshots/001-20270101t044659z-foobar.png'),
+      );
+    },
+  );
 }
 
 CockpitTestAttemptResult _result({

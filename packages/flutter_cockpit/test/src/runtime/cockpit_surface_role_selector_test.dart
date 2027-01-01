@@ -372,24 +372,30 @@ void main() {
                 ),
                 body: Column(
                   children: [
-                    RadioGroup<String>(
-                      groupValue: radioValue,
-                      onChanged: (value) =>
-                          setState(() => radioValue = value ?? radioValue),
-                      child: const Column(
-                        children: [
-                          RadioListTile<String>(
-                            key: ValueKey('radio-daily'),
-                            title: Text('Daily'),
-                            value: 'daily',
-                          ),
-                          RadioListTile<String>(
-                            key: ValueKey('radio-weekly'),
-                            title: Text('Weekly'),
-                            value: 'weekly',
-                          ),
-                        ],
-                      ),
+                    Column(
+                      children: [
+                        RadioListTile<String>(
+                          key: const ValueKey('radio-daily'),
+                          title: const Text('Daily'),
+                          value: 'daily',
+                          // Keep Flutter 3.32 compatibility (RadioGroup arrived later).
+                          // ignore: deprecated_member_use
+                          groupValue: radioValue,
+                          // ignore: deprecated_member_use
+                          onChanged: (value) =>
+                              setState(() => radioValue = value ?? radioValue),
+                        ),
+                        RadioListTile<String>(
+                          key: const ValueKey('radio-weekly'),
+                          title: const Text('Weekly'),
+                          value: 'weekly',
+                          // ignore: deprecated_member_use
+                          groupValue: radioValue,
+                          // ignore: deprecated_member_use
+                          onChanged: (value) =>
+                              setState(() => radioValue = value ?? radioValue),
+                        ),
+                      ],
                     ),
                     Slider(
                       key: const ValueKey('volume-slider'),

@@ -2249,20 +2249,17 @@ final class CockpitSurfaceState extends State<CockpitSurface> {
       if (allowGestureFallback && requiredCommand != null) requiredCommand,
       ...?adapterInspection?.supportedCommands,
     };
+    final adapterLabel = adapterInspection?.label;
+    final adapterValue = adapterInspection?.value;
     final probeTarget = CockpitTarget(
       registrationId: 'probe:${identityHashCode(element)}',
       cockpitId: semanticId ?? keyValue,
       semanticId: semanticId,
       keyValue: keyValue,
-      text:
-          adapterInspection?.value ??
-          adapterInspection?.label ??
-          _elementTextSignal(element),
+      text: adapterValue ?? adapterLabel ?? _elementTextSignal(element),
       textParts: <String>{
-        if (adapterInspection?.label case final label? when label.isNotEmpty)
-          label,
-        if (adapterInspection?.value case final value? when value.isNotEmpty)
-          value,
+        if (adapterLabel != null && adapterLabel.isNotEmpty) adapterLabel,
+        if (adapterValue != null && adapterValue.isNotEmpty) adapterValue,
       },
       tooltip: adapterInspection?.hint ?? _elementTooltipSignal(element),
       typeName: element.widget.runtimeType.toString(),

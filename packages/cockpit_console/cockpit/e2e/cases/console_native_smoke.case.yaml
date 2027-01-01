@@ -21,7 +21,7 @@ steps:
   - stepId: openDashboard
     action:
       type: tap
-      locator: {label: Dashboard}
+      locator: {testId: dashboard}
   - stepId: recoverConsoleNatively
     plane: native
     action:
@@ -45,4 +45,4 @@ finally:
     plane: semantic
     action:
       type: tap
-      locator: {label: Dashboard}
+      locator: {testId: dashboard}

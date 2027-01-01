@@ -1013,8 +1013,8 @@ jobs:
       - name: Run Android Kotlin unit tests and compile black-box driver
         if: matrix.os == 'ubuntu-latest'
         run: |
-          echo "sdk.dir=$ANDROID_HOME" > examples/cockpit_demo/cockpit/android/local.properties
-          (cd examples/cockpit_demo/cockpit/android && ./gradlew :flutter_cockpit:testDebugUnitTest --no-daemon)
+          (cd examples/cockpit_demo/cockpit && flutter pub get && flutter build apk --config-only)
+          gradle -p examples/cockpit_demo/cockpit/android :flutter_cockpit:testDebugUnitTest --no-daemon
           gradle -p packages/cockpit/tool/android_driver compileDebugAndroidTestJavaWithJavac --no-daemon
 
       - name: Verify Linux C++17 recording path sandbox

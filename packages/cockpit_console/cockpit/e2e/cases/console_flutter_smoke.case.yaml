@@ -21,7 +21,7 @@ steps:
   - stepId: openDashboard
     action:
       type: tap
-      locator: {label: Dashboard}
+      locator: {testId: dashboard}
   - stepId: waitForRefresh
     action:
       type: waitFor
@@ -55,4 +55,4 @@ finally:
   - stepId: restoreDashboard
     action:
       type: tap
-      locator: {label: Dashboard}
+      locator: {testId: dashboard}

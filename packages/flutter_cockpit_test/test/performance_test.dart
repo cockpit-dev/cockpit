@@ -414,22 +414,27 @@ void main() {
           pictureBytes: 0,
         ),
       );
-      // Replace the archive directory with a regular file so close/rename
-      // fails deterministically instead of succeeding silently.
-      await archiveDir.delete(recursive: true);
-      await File(archiveDir.path).writeAsString('blocker');
+      // Block the manifest rename target with a directory so close fails
+      // deterministically on all platforms (including Windows, where deleting
+      // the open archive directory hits a sharing violation).
+      await Directory(
+        '${archiveDir.path}/failing-export.manifest.json',
+      ).create();
 
-      await expectLater(
-        cockpit.closePerformanceResourcesForTesting(),
-        throwsA(
-          isA<StateError>().having(
-            (error) => error.message,
-            'message',
-            contains('failed during teardown'),
+      try {
+        await expectLater(
+          cockpit.closePerformanceResourcesForTesting(),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              contains('failed during teardown'),
+            ),
           ),
-        ),
-      );
-      await tempDir.delete(recursive: true);
+        );
+      } finally {
+        await tempDir.delete(recursive: true);
+      }
     },
   );
 }

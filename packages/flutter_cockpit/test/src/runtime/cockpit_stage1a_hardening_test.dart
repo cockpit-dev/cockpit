@@ -71,7 +71,7 @@ void main() {
 
     testWidgets('accounts for InteractiveViewer transform', (tester) async {
       final controller = TransformationController(
-        Matrix4.identity()..scaleByDouble(1.5, 1.5, 1, 1),
+        Matrix4.diagonal3Values(1.5, 1.5, 1),
       );
       addTearDown(controller.dispose);
 

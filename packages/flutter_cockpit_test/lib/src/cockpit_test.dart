@@ -487,10 +487,12 @@ final class CockpitTester
   @override
   shared_test.CockpitLocaleProfile get locale {
     final current = Localizations.localeOf(context);
+    final script = current.scriptCode;
+    final region = current.countryCode;
     final tag = <String>[
       current.languageCode,
-      if (current.scriptCode case final script? when script.isNotEmpty) script,
-      if (current.countryCode case final region? when region.isNotEmpty) region,
+      if (script != null && script.isNotEmpty) script,
+      if (region != null && region.isNotEmpty) region,
     ].join('-');
     return shared_test.CockpitLocaleProfile(tag);
   }

@@ -392,12 +392,13 @@ final class CockpitRecordedFlowConverter {
   CockpitTestLocatorTemplate? _locator(
     List<CockpitLocatorCandidate> candidates,
   ) {
-    final mapped = <CockpitTestLocatorTemplate>[
-      for (final candidate in candidates)
-        if (_locatorFromSelector(candidate.selector) case final locator?
-            when !_isBareGenericTypeLocator(locator))
-          locator,
-    ];
+    final mapped = <CockpitTestLocatorTemplate>[];
+    for (final candidate in candidates) {
+      final locator = _locatorFromSelector(candidate.selector);
+      if (locator != null && !_isBareGenericTypeLocator(locator)) {
+        mapped.add(locator);
+      }
+    }
     if (mapped.isEmpty) {
       return null;
     }

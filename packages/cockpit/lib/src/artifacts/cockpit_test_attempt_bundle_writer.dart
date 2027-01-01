@@ -234,9 +234,12 @@ String _safeRelativePath(String value) {
 }
 
 String _containedPath(String rootPath, String relativePath) {
-  final root = p.canonicalize(p.absolute(rootPath));
-  final candidate = p.canonicalize(p.absolute(p.join(root, relativePath)));
-  if (!p.isWithin(root, candidate)) {
+  final absoluteRoot = p.normalize(p.absolute(rootPath));
+  final canonicalRoot = p.canonicalize(absoluteRoot);
+  final candidate = p.normalize(
+    p.joinAll(<String>[absoluteRoot, ...relativePath.split('/')]),
+  );
+  if (!p.isWithin(canonicalRoot, p.canonicalize(candidate))) {
     throw _publicationError('Artifact path escapes the attempt bundle.');
   }
   return candidate;
