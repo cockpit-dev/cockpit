@@ -374,6 +374,150 @@ void main() {
       expect(applyCount, 2);
     },
   );
+
+  testWidgets(
+    'waitForUiIdle settles before timeout on a live CircularProgressIndicator',
+    (tester) async {
+      final previousDebugPrint = debugPrint;
+      try {
+        FlutterCockpit.initialize(const FlutterCockpitConfiguration());
+        final rootKey = GlobalKey<FlutterCockpitRootState>();
+        await tester.pumpWidget(
+          FlutterCockpitRoot(
+            key: rootKey,
+            child: const MaterialApp(
+              home: Scaffold(body: Center(child: CircularProgressIndicator())),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final rootWatch = Stopwatch()..start();
+        final rootIdle = await tester.runAsync(
+          () => rootKey.currentState!.waitForUiIdle(
+            quietWindow: const Duration(milliseconds: 64),
+            timeout: const Duration(milliseconds: 2000),
+            includeNetworkIdle: false,
+          ),
+        );
+        rootWatch.stop();
+        expect(rootIdle, isTrue);
+        expect(rootWatch.elapsedMilliseconds, lessThan(1500));
+
+        final executor = rootKey.currentState!.createCommandExecutor(
+          platform: 'web',
+          postActionSettler: () async {},
+        );
+        final cmdWatch = Stopwatch()..start();
+        final cmdResult = await tester.runAsync(
+          () => executor.execute(
+            CockpitCommand(
+              commandId: 'wait-idle-spinner',
+              commandType: CockpitCommandType.waitForUiIdle,
+              timeoutMs: 2000,
+              parameters: const <String, Object?>{
+                'quietWindowMs': 64,
+                'timeoutMs': 2000,
+                'includeNetworkIdle': false,
+              },
+            ),
+          ),
+        );
+        cmdWatch.stop();
+        expect(cmdResult!.success, isTrue, reason: cmdResult.error?.message);
+        expect(cmdWatch.elapsedMilliseconds, lessThan(1500));
+      } finally {
+        debugPrint = previousDebugPrint;
+      }
+    },
+  );
+
+  testWidgets(
+    'navigate targets deepest visible nested Navigator and ignores offstage navigators',
+    (tester) async {
+      final previousDebugPrint = debugPrint;
+      try {
+        FlutterCockpit.initialize(const FlutterCockpitConfiguration());
+        final rootKey = GlobalKey<FlutterCockpitRootState>();
+        final pushedRoot = <String>[];
+        final pushedVisibleNested = <String>[];
+        final pushedOffstageNested = <String>[];
+
+        await tester.pumpWidget(
+          FlutterCockpitRoot(
+            key: rootKey,
+            child: MaterialApp(
+              navigatorObservers: [FlutterCockpit.navigatorObserver],
+              onGenerateRoute: (settings) {
+                if (settings.name != '/') {
+                  pushedRoot.add(settings.name ?? '');
+                }
+                return MaterialPageRoute<void>(
+                  settings: settings,
+                  builder: (_) => Scaffold(
+                    body: Stack(
+                      children: <Widget>[
+                        Offstage(
+                          offstage: true,
+                          child: Navigator(
+                            onGenerateRoute: (nested) {
+                              if (nested.name != '/') {
+                                pushedOffstageNested.add(nested.name ?? '');
+                              }
+                              return MaterialPageRoute<void>(
+                                settings: nested,
+                                builder: (_) => const Text('Offstage'),
+                              );
+                            },
+                          ),
+                        ),
+                        Navigator(
+                          onGenerateRoute: (nested) {
+                            if (nested.name != '/') {
+                              pushedVisibleNested.add(nested.name ?? '');
+                            }
+                            return MaterialPageRoute<void>(
+                              settings: nested,
+                              builder: (_) => Text('Nested ${nested.name}'),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final executor = rootKey.currentState!.createCommandExecutor(
+          platform: 'web',
+          postActionSettler: () async {},
+          waitTickHandler: (_) async {},
+        );
+        final result = await tester.runAsync(
+          () => executor.execute(
+            CockpitCommand(
+              commandId: 'nav-nested',
+              commandType: CockpitCommandType.navigate,
+              parameters: const <String, Object?>{
+                'path': '/child',
+                'mode': 'push',
+              },
+            ),
+          ),
+        );
+        expect(result!.success, isTrue, reason: result.error?.message);
+        expect(pushedVisibleNested, const <String>['/child']);
+        expect(pushedOffstageNested, isEmpty);
+        expect(pushedRoot, isEmpty);
+      } finally {
+        debugPrint = previousDebugPrint;
+      }
+    },
+  );
 }
 
 final class _RepeatingAnimationBox extends StatefulWidget {

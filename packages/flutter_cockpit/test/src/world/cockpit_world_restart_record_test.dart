@@ -216,6 +216,83 @@ void main() {
         ),
       );
       expect(controller.activeWorld, _worldA);
+
+      final worldWithUnresolvedBodyFile = CockpitWorld(
+        world: 'unresolved-body-file',
+        http: <CockpitWorldHttpRule>[
+          CockpitWorldHttpRule(
+            id: 'img',
+            path: '/cover.png',
+            bodyFile: 'assets/cover.png',
+          ),
+        ],
+      );
+      await expectLater(
+        controller.apply(worldWithUnresolvedBodyFile),
+        throwsA(
+          isA<CockpitWorldAssetException>().having(
+            (e) => e.code,
+            'code',
+            'assetMissing',
+          ),
+        ),
+      );
+      expect(controller.activeWorld, _worldA);
+    },
+  );
+
+  test(
+    'restore rejects missing assetSha256 and bodyFile without assetSha256 loudly',
+    () async {
+      final controller = CockpitWorldController(
+        transports: <CockpitWorldTransport>[CockpitHttpWorldTransport()],
+      );
+      final missingAsset = 'b' * 64;
+      await expectLater(
+        controller.restore(
+          launchWorld: CockpitWorld(
+            world: 'restore-missing-asset',
+            http: <CockpitWorldHttpRule>[
+              CockpitWorldHttpRule(
+                id: 'img',
+                path: '/cover.png',
+                assetSha256: missingAsset,
+              ),
+            ],
+          ),
+        ),
+        throwsA(
+          isA<CockpitWorldAssetException>().having(
+            (e) => e.code,
+            'code',
+            'assetMissing',
+          ),
+        ),
+      );
+      expect(controller.activeWorld, isNull);
+
+      await expectLater(
+        controller.restore(
+          launchWorld: CockpitWorld(
+            world: 'restore-unresolved-file',
+            http: <CockpitWorldHttpRule>[
+              CockpitWorldHttpRule(
+                id: 'img',
+                path: '/cover.png',
+                bodyFile: 'assets/cover.png',
+              ),
+            ],
+          ),
+        ),
+        throwsA(
+          isA<CockpitWorldAssetException>().having(
+            (e) => e.code,
+            'code',
+            'assetMissing',
+          ),
+        ),
+      );
+      expect(controller.activeWorld, isNull);
     },
   );
 

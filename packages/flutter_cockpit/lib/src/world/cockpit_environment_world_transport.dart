@@ -218,7 +218,10 @@ final class CockpitEnvironmentOverride {
 /// Optional callback used to invoke app-registered fallback actions (such as
 /// `setLocale` or `setThemeMode`) when collaborative binding is absent.
 ///
-/// Returns true if the named action was handled, false if not registered.
+/// When a previously applied fallback override is cleared or omitted, the
+/// transport invokes `setThemeMode` with `{'mode': 'system'}` and `setLocale`
+/// with `{'locale': null}`. Returns true if the named action was handled,
+/// false if not registered.
 typedef CockpitEnvironmentFallbackAction =
     Future<bool> Function(String name, Map<String, Object?> arguments);
 
@@ -351,18 +354,28 @@ final class CockpitEnvironmentWorldTransport implements CockpitWorldTransport {
 
     var themeModeFallbackApplied = false;
     var localeFallbackApplied = false;
+    var themeModeFallbackReverted = false;
+    var localeFallbackReverted = false;
     final fallback = _onFallbackAction;
-    if (fallback != null && env != null) {
-      if (env.brightness != null && !_themeModeBound) {
+    if (fallback != null) {
+      if (env?.brightness != null && !_themeModeBound) {
         themeModeFallbackApplied = await fallback(
           'setThemeMode',
-          <String, Object?>{'mode': env.brightness!},
+          <String, Object?>{'mode': env!.brightness!},
         );
-      }
-      if (env.locale != null && !_localeBound) {
-        localeFallbackApplied = await fallback('setLocale', <String, Object?>{
-          'locale': env.locale!,
+      } else if (_themeModeFallbackApplied && !_themeModeBound) {
+        await fallback('setThemeMode', const <String, Object?>{
+          'mode': 'system',
         });
+        themeModeFallbackReverted = true;
+      }
+      if (env?.locale != null && !_localeBound) {
+        localeFallbackApplied = await fallback('setLocale', <String, Object?>{
+          'locale': env!.locale!,
+        });
+      } else if (_localeFallbackApplied && !_localeBound) {
+        await fallback('setLocale', const <String, Object?>{'locale': null});
+        localeFallbackReverted = true;
       }
     }
 
@@ -376,7 +389,9 @@ final class CockpitEnvironmentWorldTransport implements CockpitWorldTransport {
     if (onEnvironmentApplied != null &&
         (next != previous ||
             themeModeFallbackApplied ||
-            localeFallbackApplied)) {
+            localeFallbackApplied ||
+            themeModeFallbackReverted ||
+            localeFallbackReverted)) {
       await onEnvironmentApplied();
     }
   }
@@ -391,6 +406,9 @@ final class CockpitEnvironmentWorldTransport implements CockpitWorldTransport {
   Future<void> dispose() async {
     final onViewportChange = _onViewportChange;
     final hadViewport = _current.value.viewport != null;
+    final fallback = _onFallbackAction;
+    final revertTheme = _themeModeFallbackApplied && !_themeModeBound;
+    final revertLocale = _localeFallbackApplied && !_localeBound;
     _syncPlatformOverride(null);
     _syncDeterministicCursor(null);
     _localeFallbackApplied = false;
@@ -399,6 +417,24 @@ final class CockpitEnvironmentWorldTransport implements CockpitWorldTransport {
     _captureFreezeActive.value = false;
     _nativeViewportApplied.value = false;
     _current.value = CockpitEnvironmentOverride.empty;
+    if (fallback != null) {
+      if (revertTheme) {
+        try {
+          await fallback('setThemeMode', const <String, Object?>{
+            'mode': 'system',
+          });
+        } on Object {
+          // Best-effort revert during teardown.
+        }
+      }
+      if (revertLocale) {
+        try {
+          await fallback('setLocale', const <String, Object?>{'locale': null});
+        } on Object {
+          // Best-effort revert during teardown.
+        }
+      }
+    }
     if (hadViewport && onViewportChange != null) {
       await onViewportChange(null);
     }

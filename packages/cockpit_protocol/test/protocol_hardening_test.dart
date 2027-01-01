@@ -413,6 +413,38 @@ void main() {
       expect(output, '{"cookie": "********", "ok": true,}');
       expect(output, isNot(contains('secret')));
     });
+
+    test(
+      'truncated JSON redacts quoted secret values containing spaces completely',
+      () {
+        const closed = '{"password": "alpha beta", "user": "alice",';
+        final closedOut = redactor.body(
+          closed,
+          contentType: 'application/json',
+        );
+        expect(closedOut, '{"password": "********", "user": "alice",');
+        expect(closedOut, isNot(contains('alpha')));
+        expect(closedOut, isNot(contains('beta')));
+
+        const unclosed = '{"password": "alpha beta';
+        final unclosedOut = redactor.body(
+          unclosed,
+          contentType: 'application/json',
+        );
+        expect(unclosedOut, '{"password": "********');
+        expect(unclosedOut, isNot(contains('alpha')));
+        expect(unclosedOut, isNot(contains('beta')));
+
+        const escaped = '{"secret": "one \\"two\\" three", "ok": ';
+        final escapedOut = redactor.body(
+          escaped,
+          contentType: 'application/json',
+        );
+        expect(escapedOut, '{"secret": "********", "ok": ');
+        expect(escapedOut, isNot(contains('two')));
+        expect(escapedOut, isNot(contains('three')));
+      },
+    );
   });
 }
 

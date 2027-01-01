@@ -64,6 +64,16 @@ final class CockpitHttpWorldResponse extends Stream<List<int>>
   Timer? _activeSseTimer;
   StreamController<List<int>>? _sseController;
   bool _cancelled = false;
+  Object? _cancelError;
+  StackTrace? _cancelStackTrace;
+  void Function()? onStreamClosed;
+
+  /// Whether this response represents a potentially long-lived SSE stream.
+  bool get isSseStream =>
+      _sseEvents != null &&
+      requestMethod != 'HEAD' &&
+      statusCode != HttpStatus.noContent &&
+      statusCode != HttpStatus.notModified;
 
   @override
   final List<RedirectInfo> redirects;
@@ -110,8 +120,11 @@ final class CockpitHttpWorldResponse extends Stream<List<int>>
   /// Cancels any active SSE timer and terminates the stream immediately.
   void cancelStream([Object? error, StackTrace? stackTrace]) {
     _cancelled = true;
+    _cancelError ??= error;
+    _cancelStackTrace ??= stackTrace;
     _activeSseTimer?.cancel();
     _activeSseTimer = null;
+    _notifyStreamClosed();
     final controller = _sseController;
     if (controller != null && !controller.isClosed) {
       if (error != null) {
@@ -119,6 +132,12 @@ final class CockpitHttpWorldResponse extends Stream<List<int>>
       }
       unawaited(controller.close());
     }
+  }
+
+  void _notifyStreamClosed() {
+    final callback = onStreamClosed;
+    onStreamClosed = null;
+    callback?.call();
   }
 
   /// Strict single-subscription response body stream.
@@ -171,12 +190,22 @@ final class CockpitHttpWorldResponse extends Stream<List<int>>
     late final StreamController<List<int>> controller;
     controller = StreamController<List<int>>(
       onListen: () {
+        if (_cancelled) {
+          final error = _cancelError;
+          if (error != null) {
+            controller.addError(error, _cancelStackTrace);
+          }
+          unawaited(controller.close());
+          _notifyStreamClosed();
+          return;
+        }
         _scheduleSseEvent(controller, events, 0);
       },
       onCancel: () {
         _cancelled = true;
         _activeSseTimer?.cancel();
         _activeSseTimer = null;
+        _notifyStreamClosed();
       },
     );
     _sseController = controller;
@@ -197,6 +226,7 @@ final class CockpitHttpWorldResponse extends Stream<List<int>>
       return;
     }
     if (index >= events.length) {
+      _notifyStreamClosed();
       unawaited(controller.close());
       return;
     }

@@ -14,7 +14,6 @@ typedef CockpitUsesTestBindingProbe = bool Function();
 
 const Duration _hiddenVisualFrameBudget = Duration(milliseconds: 640);
 const Duration _minPreActionRepeatingFrameWait = Duration(milliseconds: 128);
-const Duration _minPostActionRepeatingFrameWait = Duration(milliseconds: 288);
 
 final class CockpitPostActionSettleCoordinator {
   CockpitPostActionSettleCoordinator({
@@ -42,6 +41,8 @@ final class CockpitPostActionSettleCoordinator {
     }
   }
 
+  bool get isRouteTransitioning => _isRouteTransitioning();
+
   Future<void> settleBeforeObservation({
     Duration? timeout,
     bool mayAnimate = true,
@@ -49,7 +50,7 @@ final class CockpitPostActionSettleCoordinator {
     return _settleScheduler(
       maxRepeatingFrameWait: _repeatingFrameWait(
         multiplier: 3,
-        minimum: _minPostActionRepeatingFrameWait,
+        minimum: cockpitDefaultMinRepeatingFrameWait,
       ),
       timeout: timeout,
       mayAnimate: mayAnimate,
@@ -72,7 +73,7 @@ final class CockpitPostActionSettleCoordinator {
       isBusy: _hasBusyIdleContributor,
       maxRepeatingFrameWait: _repeatingFrameWait(
         multiplier: 3,
-        minimum: _minPostActionRepeatingFrameWait,
+        minimum: cockpitDefaultMinRepeatingFrameWait,
       ),
       includeNetworkIdle: includeNetworkIdle,
     );
@@ -120,11 +121,12 @@ final class CockpitPostActionSettleCoordinator {
     required int multiplier,
     required Duration minimum,
   }) {
-    final candidate = _maxDuration(
-      _context.interactionPolicy.uiIdleQuietWindow * multiplier,
-      minimum,
+    return cockpitRepeatingFrameWait(
+      quietWindow: _context.interactionPolicy.uiIdleQuietWindow,
+      timeout: _context.interactionPolicy.uiIdleTimeout,
+      multiplier: multiplier,
+      minimum: minimum,
     );
-    return _minDuration(candidate, _context.interactionPolicy.uiIdleTimeout);
   }
 
   Future<void> stabilizeAfterAction(

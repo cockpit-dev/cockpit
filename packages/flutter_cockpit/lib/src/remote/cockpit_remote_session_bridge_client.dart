@@ -56,7 +56,13 @@ final class CockpitRemoteSessionBridgeClient {
     if (_closing) {
       return;
     }
-    final channel = _channelConnector(_connectUri());
+    final WebSocketChannel channel;
+    try {
+      channel = _channelConnector(_connectUri());
+    } on Object {
+      unawaited(_scheduleReconnect());
+      return;
+    }
     _channel = channel;
     unawaited(
       channel.ready.catchError((Object error, StackTrace stackTrace) async {
@@ -107,6 +113,7 @@ final class CockpitRemoteSessionBridgeClient {
       return;
     }
     _reconnectPending = true;
+    var shouldOpen = false;
     try {
       await _subscription?.cancel();
       _subscription = null;
@@ -117,11 +124,12 @@ final class CockpitRemoteSessionBridgeClient {
       }
       _channel = null;
       await _delay(_reconnectDelay);
-      if (!_closing) {
-        _openChannel();
-      }
+      shouldOpen = !_closing;
     } finally {
       _reconnectPending = false;
+    }
+    if (shouldOpen) {
+      _openChannel();
     }
   }
 

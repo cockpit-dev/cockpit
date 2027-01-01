@@ -14,6 +14,24 @@ typedef CockpitUiIdleStateProbe = bool Function();
 typedef CockpitUiIdleClock = DateTime Function();
 typedef CockpitUiIdleScheduledFrameWaiter = Future<void> Function();
 
+const Duration cockpitDefaultMinRepeatingFrameWait = Duration(
+  milliseconds: 288,
+);
+
+/// Computes a bounded wait budget for steadily repeating frames (such as
+/// spinners or blinking cursors) when neither a route transition nor a busy
+/// contributor is active.
+Duration cockpitRepeatingFrameWait({
+  required Duration quietWindow,
+  required Duration timeout,
+  int multiplier = 3,
+  Duration minimum = cockpitDefaultMinRepeatingFrameWait,
+}) {
+  final scaled = quietWindow * multiplier;
+  final candidate = scaled >= minimum ? scaled : minimum;
+  return candidate <= timeout ? candidate : timeout;
+}
+
 Future<bool> waitForCockpitUiIdle({
   required Duration quietWindow,
   required Duration timeout,

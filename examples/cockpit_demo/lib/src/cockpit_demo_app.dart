@@ -233,8 +233,11 @@ final class _CockpitDemoAppState extends State<CockpitDemoApp>
               liveFeedUri: widget.liveFeedUri,
             );
           case '/editor':
-            final task = settings.arguments as TodoTask?;
-            return TaskEditorScreen(service: _service, task: task);
+            final arguments = settings.arguments;
+            if (arguments is! TodoTask?) {
+              return _fallbackScreen();
+            }
+            return TaskEditorScreen(service: _service, task: arguments);
           case '/detail':
             final arguments = settings.arguments;
             if (arguments is TodoTaskDetailArgs) {

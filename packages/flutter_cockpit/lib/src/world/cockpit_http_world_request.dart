@@ -112,6 +112,7 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
   Timer? _timeoutTimer;
   Completer<void>? _delayCompleter;
   HttpClientRequest? _activeHopRequest;
+  void Function(Object error, StackTrace stackTrace)? _cancelActiveRead;
   CockpitHttpWorldResponse? _activeResponse;
 
   CockpitWorldHttpRule get rule => routed.rule;
@@ -243,6 +244,8 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
       delayCompleter.completeError(error, trace);
     }
     _activeHopRequest?.abort(error, trace);
+    _cancelActiveRead?.call(error, trace);
+    _cancelActiveRead = null;
     _activeResponse?.cancelStream(error, trace);
     _rollbackPatchHit();
 
@@ -327,6 +330,13 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
         } else if (rule.assetSha256 != null) {
           bodyBytes = await _assets.readBytes(rule.assetSha256!);
           _throwIfAborted();
+        } else if (rule.bodyFile != null) {
+          throw CockpitWorldAssetException(
+            code: 'assetMissing',
+            message:
+                'HTTP rule "${rule.id}" declares bodyFile "${rule.bodyFile}" '
+                'without assetSha256.',
+          );
         } else {
           bodyBytes = routed.preEncodedBody ?? Uint8List(0);
         }
@@ -475,6 +485,9 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
           applied: false,
         );
       }
+      if (method == 'HEAD') {
+        return (response: upstreamResponse, applied: false);
+      }
 
       final encodingHeader =
           upstreamResponse.headers
@@ -513,7 +526,17 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
       final collected = await _readUpToLimit(
         upstreamResponse,
         _maxPatchResponseBytes,
+        onStarted: (cancelRead) {
+          _cancelActiveRead = cancelRead;
+        },
       );
+      _cancelActiveRead = null;
+      if (_aborted) {
+        if (collected.overflowed) {
+          await collected.remainderSubscription.cancel();
+        }
+        _throwIfAborted();
+      }
       if (collected.overflowed) {
         if (patch.strict) {
           await collected.remainderSubscription.cancel();
@@ -608,6 +631,7 @@ final class CockpitHttpWorldRequest implements HttpClientRequest {
         applied: true,
       );
     } finally {
+      _cancelActiveRead = null;
       _activeHopRequest = null;
     }
   }
@@ -815,7 +839,12 @@ Future<
     StreamSubscription<List<int>> remainderSubscription,
   })
 >
-_readUpToLimit(HttpClientResponse response, int maxBytes) {
+_readUpToLimit(
+  HttpClientResponse response,
+  int maxBytes, {
+  void Function(void Function(Object error, StackTrace stackTrace) cancel)?
+  onStarted,
+}) {
   final builder = BytesBuilder(copy: false);
   final completer =
       Completer<
@@ -828,19 +857,27 @@ _readUpToLimit(HttpClientResponse response, int maxBytes) {
       >();
   StreamController<List<int>>? remainder;
   late final StreamSubscription<List<int>> subscription;
+  var cancelled = false;
 
   subscription = response.listen(
     (chunk) {
+      if (cancelled) {
+        return;
+      }
       if (remainder != null) {
         remainder!.add(chunk);
         return;
       }
       if (builder.length + chunk.length > maxBytes) {
         final ctrl = StreamController<List<int>>(
+          onListen: () => subscription.resume(),
+          onPause: () => subscription.pause(),
+          onResume: () => subscription.resume(),
           onCancel: () => subscription.cancel(),
         );
         remainder = ctrl;
         ctrl.add(chunk);
+        subscription.pause();
         if (!completer.isCompleted) {
           completer.complete((
             bytes: builder.takeBytes(),
@@ -854,6 +891,9 @@ _readUpToLimit(HttpClientResponse response, int maxBytes) {
       builder.add(chunk);
     },
     onError: (Object error, StackTrace stackTrace) {
+      if (cancelled) {
+        return;
+      }
       if (remainder != null) {
         remainder!.addError(error, stackTrace);
       } else if (!completer.isCompleted) {
@@ -861,6 +901,9 @@ _readUpToLimit(HttpClientResponse response, int maxBytes) {
       }
     },
     onDone: () {
+      if (cancelled) {
+        return;
+      }
       if (remainder != null) {
         unawaited(remainder!.close());
       } else if (!completer.isCompleted) {
@@ -874,6 +917,20 @@ _readUpToLimit(HttpClientResponse response, int maxBytes) {
     },
     cancelOnError: true,
   );
+  onStarted?.call((error, stackTrace) {
+    if (cancelled) {
+      return;
+    }
+    cancelled = true;
+    unawaited(subscription.cancel());
+    final ctrl = remainder;
+    if (ctrl != null && !ctrl.isClosed) {
+      ctrl.addError(error, stackTrace);
+      unawaited(ctrl.close());
+    } else if (!completer.isCompleted) {
+      completer.completeError(error, stackTrace);
+    }
+  });
   return completer.future;
 }
 
@@ -911,7 +968,10 @@ final class _ReplayHttpClientResponse extends Stream<List<int>>
       onDone: () => unawaited(controller.close()),
       cancelOnError: cancelOnError,
     );
-    controller.onCancel = sub.cancel;
+    controller
+      ..onPause = sub.pause
+      ..onResume = sub.resume
+      ..onCancel = sub.cancel;
     return controller.stream.listen(
       onData,
       onError: onError,

@@ -5,6 +5,7 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 
 import 'cockpit_http_world_router.dart';
 import 'cockpit_http_world_transport.dart';
+import 'cockpit_world_asset_store.dart';
 
 /// Client-agnostic outbound HTTP request snapshot for evaluating
 /// [CockpitHttpWorldTransport] rules outside `dart:io` (such as `package:http`
@@ -212,6 +213,13 @@ final class CockpitWorldHttpClientBridge {
             );
           }
           bodyBytes = await assets.readBytes(rule.assetSha256!);
+        } else if (rule.bodyFile != null) {
+          throw CockpitWorldAssetException(
+            code: 'assetMissing',
+            message:
+                'HTTP rule "${rule.id}" declares bodyFile "${rule.bodyFile}" '
+                'without assetSha256.',
+          );
         } else {
           bodyBytes = routed.preEncodedBody ?? Uint8List(0);
         }

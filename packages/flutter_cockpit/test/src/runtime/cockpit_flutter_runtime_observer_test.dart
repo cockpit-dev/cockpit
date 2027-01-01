@@ -221,4 +221,47 @@ void main() {
       expect(summary.mountedErrorWidgets, hasLength(1));
     },
   );
+
+  test('retains fatal errors in summarizeRuntimeErrors after log flooding', () {
+    final observer = CockpitFlutterRuntimeObserver(
+      routeNameProvider: () => '/flood',
+      captureDebugPrint: false,
+      maxRetainedEvents: 120,
+    );
+    addTearDown(observer.dispose);
+
+    observer.recordFlutterFrameworkError(
+      FlutterErrorDetails(
+        exception: FlutterError(
+          'A RenderFlex overflowed by 24 pixels on the bottom.',
+        ),
+        library: 'rendering library',
+      ),
+    );
+    observer.recordUnhandledError(
+      StateError('fatal crash'),
+      StackTrace.fromString('#0 crash'),
+    );
+
+    // Emit well over maxRetainedEvents noisy logs so _events evicts the errors.
+    for (var i = 0; i < 200; i += 1) {
+      observer.recordDebugLog('noise line $i');
+    }
+
+    expect(observer.snapshot(maxEntries: 200).errorCount, 0);
+
+    final summary = observer.summarizeRuntimeErrors();
+    expect(summary.errorCount, 2);
+    expect(summary.layoutOverflowCount, 1);
+    expect(summary.hasFatalErrors, isTrue);
+    expect(summary.hasLayoutOverflow, isTrue);
+    final messages = summary.errors.map((e) => e.message).toList();
+    expect(messages, contains(contains('RenderFlex overflowed')));
+    expect(messages, contains(contains('fatal crash')));
+
+    observer.clear();
+    final cleared = observer.summarizeRuntimeErrors();
+    expect(cleared.errorCount, 0);
+    expect(cleared.hasFatalErrors, isFalse);
+  });
 }

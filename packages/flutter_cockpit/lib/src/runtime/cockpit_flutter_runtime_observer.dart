@@ -41,6 +41,8 @@ final class CockpitFlutterRuntimeObserver implements CockpitRuntimeObserver {
   final int maxStackTraceLines;
   final ListQueue<CockpitRuntimeEvent> _events =
       ListQueue<CockpitRuntimeEvent>();
+  final ListQueue<CockpitRuntimeEvent> _fatalErrors =
+      ListQueue<CockpitRuntimeEvent>();
   final ListQueue<CockpitEmittedRuntimeEvent> _emittedEvents =
       ListQueue<CockpitEmittedRuntimeEvent>();
 
@@ -104,7 +106,13 @@ final class CockpitFlutterRuntimeObserver implements CockpitRuntimeObserver {
   /// framework diagnostics, and any mounted [ErrorWidget] instances under
   /// [rootElement].
   CockpitRuntimeErrorSummary summarizeRuntimeErrors({Element? rootElement}) {
-    return _summarizeRuntimeEvents(_events, rootElement: rootElement);
+    final retained = Set<CockpitRuntimeEvent>.identity()..addAll(_events);
+    final merged = <CockpitRuntimeEvent>[
+      for (final event in _fatalErrors)
+        if (!retained.contains(event)) event,
+      ..._events,
+    ];
+    return _summarizeRuntimeEvents(merged, rootElement: rootElement);
   }
 
   @override
@@ -201,6 +209,7 @@ final class CockpitFlutterRuntimeObserver implements CockpitRuntimeObserver {
   @override
   void clear() {
     _events.clear();
+    _fatalErrors.clear();
     _emittedEvents.clear();
   }
 
@@ -366,6 +375,12 @@ final class CockpitFlutterRuntimeObserver implements CockpitRuntimeObserver {
 
   void _recordCritical(CockpitRuntimeEvent event) {
     _record(event);
+    if (!_disposed && maxRetainedEvents > 0) {
+      _fatalErrors.add(event);
+      while (_fatalErrors.length > maxRetainedEvents) {
+        _fatalErrors.removeFirst();
+      }
+    }
     onCriticalEvent?.call(event);
   }
 

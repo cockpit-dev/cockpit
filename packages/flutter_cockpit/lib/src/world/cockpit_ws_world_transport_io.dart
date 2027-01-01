@@ -30,6 +30,8 @@ final class CockpitWsRouteMatch {
 /// Dart's native [WebSocketTransformer.upgrade] for RFC 6455 framing.
 final class CockpitWsWorldTransport implements CockpitWorldTransport {
   static const String _tokenQueryParam = '__cockpit_ws';
+  static const Duration _pendingUpgradeTtl = Duration(seconds: 30);
+  static const int _maxPendingUpgrades = 256;
 
   CockpitWorld? _world;
   List<_RoutedWsRule> _rules = const <_RoutedWsRule>[];
@@ -76,10 +78,13 @@ final class CockpitWsWorldTransport implements CockpitWorldTransport {
     if (routed == null) {
       return null;
     }
+    final now = DateTime.now().toUtc();
+    _prunePendingUpgrades(now);
     final token = '${++_tokenCounter}';
     _pendingUpgrades[token] = _PendingWsUpgrade(
       generation: _generation,
       routed: routed,
+      createdAt: now,
     );
     final tokenPair = '$_tokenQueryParam=$token';
     final query = originalUri.hasQuery
@@ -178,6 +183,8 @@ final class CockpitWsWorldTransport implements CockpitWorldTransport {
     final pending = token == null ? null : _pendingUpgrades.remove(token);
     if (pending == null ||
         pending.generation != _generation ||
+        DateTime.now().toUtc().difference(pending.createdAt) >
+            _pendingUpgradeTtl ||
         !WebSocketTransformer.isUpgradeRequest(request)) {
       request.response.statusCode = HttpStatus.badGateway;
       await request.response.close();
@@ -286,6 +293,17 @@ final class CockpitWsWorldTransport implements CockpitWorldTransport {
     _activeTimers.add(timer);
   }
 
+  void _prunePendingUpgrades(DateTime now) {
+    final cutoff = now.subtract(_pendingUpgradeTtl);
+    _pendingUpgrades.removeWhere(
+      (_, entry) =>
+          entry.generation != _generation || entry.createdAt.isBefore(cutoff),
+    );
+    while (_pendingUpgrades.length >= _maxPendingUpgrades) {
+      _pendingUpgrades.remove(_pendingUpgrades.keys.first);
+    }
+  }
+
   void _cancelTimers() {
     for (final timer in _activeTimers) {
       timer.cancel();
@@ -371,8 +389,13 @@ final class _PreparedWsFrame {
 }
 
 final class _PendingWsUpgrade {
-  const _PendingWsUpgrade({required this.generation, required this.routed});
+  const _PendingWsUpgrade({
+    required this.generation,
+    required this.routed,
+    required this.createdAt,
+  });
 
   final int generation;
   final _RoutedWsRule routed;
+  final DateTime createdAt;
 }

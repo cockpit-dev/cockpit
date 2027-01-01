@@ -1,5 +1,9 @@
+import 'dart:io';
+
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 
+import 'cockpit_http_world_request.dart';
+import 'cockpit_http_world_response.dart';
 import 'cockpit_http_world_router.dart';
 import 'cockpit_world_asset_store.dart';
 import 'cockpit_world_transport.dart';
@@ -11,6 +15,10 @@ final class CockpitHttpWorldTransport implements CockpitWorldTransport {
   CockpitHttpWorldRouter? _router;
   CockpitWorldAssetStore? _assets;
   int _unmatchedCount = 0;
+  final Set<CockpitHttpWorldRequest> _activeRequests =
+      <CockpitHttpWorldRequest>{};
+  final Set<CockpitHttpWorldResponse> _activeSseResponses =
+      <CockpitHttpWorldResponse>{};
 
   @override
   String get id => 'http';
@@ -28,10 +36,34 @@ final class CockpitHttpWorldTransport implements CockpitWorldTransport {
   CockpitWorldUnmatchedPolicy get unmatchedPolicy =>
       _world?.unmatchedPolicy ?? CockpitWorldUnmatchedPolicy.passthrough;
 
+  /// Tracks an active world HTTP request (and any resulting SSE stream) so
+  /// hot-swap, clear, and dispose cancel delayed timers, in-flight patches,
+  /// and open SSE streams immediately.
+  void trackRequest(CockpitHttpWorldRequest request) {
+    _activeRequests.add(request);
+    request.done.then(
+      (response) {
+        _activeRequests.remove(request);
+        if (response is CockpitHttpWorldResponse && response.isSseStream) {
+          _activeSseResponses.add(response);
+          response.onStreamClosed = () {
+            _activeSseResponses.remove(response);
+          };
+        }
+      },
+      onError: (Object _, StackTrace _) {
+        _activeRequests.remove(request);
+      },
+    );
+  }
+
   /// Installs [world] synchronously before returning so callers immediately
   /// issuing HTTP requests observe the updated rules without a microtask gap.
   @override
   Future<void> apply(CockpitWorld? world, CockpitWorldAssetStore assets) {
+    final reason = world == null
+        ? 'World cleared'
+        : 'World switched to "${world.world}"';
     _world = world;
     _assets = assets;
     _unmatchedCount = 0;
@@ -42,6 +74,7 @@ final class CockpitHttpWorldTransport implements CockpitWorldTransport {
             unmatchedPolicy: world.unmatchedPolicy,
             rules: world.http,
           );
+    _cancelActive(reason);
     return Future<void>.value();
   }
 
@@ -85,5 +118,22 @@ final class CockpitHttpWorldTransport implements CockpitWorldTransport {
     _router = null;
     _assets = null;
     _unmatchedCount = 0;
+    _cancelActive('World transport disposed');
+  }
+
+  void _cancelActive(String reason) {
+    if (_activeRequests.isEmpty && _activeSseResponses.isEmpty) {
+      return;
+    }
+    final requests = _activeRequests.toList(growable: false);
+    final responses = _activeSseResponses.toList(growable: false);
+    _activeRequests.clear();
+    _activeSseResponses.clear();
+    for (final request in requests) {
+      request.abort(HttpException(reason, uri: request.uri));
+    }
+    for (final response in responses) {
+      response.cancelStream(HttpException(reason));
+    }
   }
 }

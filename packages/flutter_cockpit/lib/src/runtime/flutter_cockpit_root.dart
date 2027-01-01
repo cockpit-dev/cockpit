@@ -389,9 +389,12 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
   }) {
     final interactionPolicy =
         FlutterCockpit.binding.configuration.interactionPolicy;
+    final effectiveQuietWindow =
+        quietWindow ?? interactionPolicy.uiIdleQuietWindow;
+    final effectiveTimeout = timeout ?? interactionPolicy.uiIdleTimeout;
     return waitForCockpitUiIdle(
-      quietWindow: quietWindow ?? interactionPolicy.uiIdleQuietWindow,
-      timeout: timeout ?? interactionPolicy.uiIdleTimeout,
+      quietWindow: effectiveQuietWindow,
+      timeout: effectiveTimeout,
       waitTick: (duration) => Future<void>.delayed(duration),
       waitForNetworkIdle: FlutterCockpit.binding.networkObserver?.waitForIdle,
       ensureVisualFrame: () => ensureCockpitVisualFrame(
@@ -404,6 +407,10 @@ final class FlutterCockpitRootState extends State<FlutterCockpitRoot> {
       isBusy: () => FlutterCockpit.binding.extensionRegistry
           .collectBusyReasons()
           .isNotEmpty,
+      maxRepeatingFrameWait: cockpitRepeatingFrameWait(
+        quietWindow: effectiveQuietWindow,
+        timeout: effectiveTimeout,
+      ),
       includeNetworkIdle:
           includeNetworkIdle ??
           interactionPolicy.waitForNetworkIdleDuringAcceptanceCapture,

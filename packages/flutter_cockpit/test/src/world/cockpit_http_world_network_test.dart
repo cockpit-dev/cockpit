@@ -1189,6 +1189,361 @@ void main() {
       expect(abortRouted.hits, 0);
     },
   );
+
+  test(
+    'deferred >1 MiB spill enforces unmatchedPolicy abort/fail and handles duplicate Content-Type',
+    () async {
+      var upstreamHits = 0;
+      final server = await _serve((request) async {
+        upstreamHits += 1;
+        request.response
+          ..headers.contentType = ContentType.json
+          ..write('{"real":true}');
+        await request.response.close();
+      });
+      final origin = 'http://127.0.0.1:${server.port}';
+
+      // 1) abort blocks without calling upstream and does not increment unmatchedCount.
+      final abortResult = await _runWorld(
+        CockpitWorld(
+          world: 'spill-abort',
+          unmatchedPolicy: CockpitWorldUnmatchedPolicy.abort,
+          http: <CockpitWorldHttpRule>[
+            CockpitWorldHttpRule(
+              id: 'body-match',
+              path: '/upload',
+              method: 'POST',
+              matchBody: CockpitWorldHttpBodyMatch(contains: 'needle'),
+              body: 'matched',
+            ),
+          ],
+        ),
+        (_, _) async {
+          final client = HttpClient();
+          final req = await client.postUrl(Uri.parse('$origin/upload'));
+          req.add(List<int>.filled((1024 * 1024) + 128, 0x41));
+          await expectLater(req.close(), throwsA(isA<HttpException>()));
+          client.close(force: true);
+        },
+      );
+      expect(upstreamHits, 0);
+      expect(abortResult.transport.unmatchedCount, 0);
+
+      // 2) fail blocks without calling upstream and increments unmatchedCount once.
+      final failResult = await _runWorld(
+        CockpitWorld(
+          world: 'spill-fail',
+          unmatchedPolicy: CockpitWorldUnmatchedPolicy.fail,
+          http: <CockpitWorldHttpRule>[
+            CockpitWorldHttpRule(
+              id: 'body-match',
+              path: '/upload',
+              method: 'POST',
+              matchBody: CockpitWorldHttpBodyMatch(contains: 'needle'),
+              body: 'matched',
+            ),
+          ],
+        ),
+        (_, _) async {
+          final client = HttpClient();
+          final req = await client.postUrl(Uri.parse('$origin/upload'));
+          req.add(List<int>.filled((1024 * 1024) + 128, 0x41));
+          req.add(const <int>[0x42, 0x43]);
+          await expectLater(req.close(), throwsA(isA<HttpException>()));
+          client.close(force: true);
+        },
+      );
+      expect(upstreamHits, 0);
+      expect(failResult.transport.unmatchedCount, 1);
+
+      // 3) Duplicate Content-Type headers do not throw HttpException during deferred evaluation.
+      await _runWorld(
+        CockpitWorld(
+          world: 'dup-ct',
+          http: <CockpitWorldHttpRule>[
+            CockpitWorldHttpRule(
+              id: 'form-rule',
+              path: '/form',
+              method: 'POST',
+              matchBody: CockpitWorldHttpBodyMatch(
+                formSubset: const <String, String>{'grant': 'ok'},
+              ),
+              body: 'form-matched',
+            ),
+          ],
+        ),
+        (_, _) async {
+          final client = HttpClient();
+          final req = await client.postUrl(Uri.parse('$origin/form'));
+          req.headers.add(
+            HttpHeaders.contentTypeHeader,
+            'application/x-www-form-urlencoded',
+          );
+          req.headers.add(
+            HttpHeaders.contentTypeHeader,
+            'application/x-www-form-urlencoded; charset=utf-8',
+          );
+          req.write('grant=ok');
+          final res = await req.close();
+          expect(await _body(res), 'form-matched');
+          client.close(force: true);
+        },
+      );
+    },
+  );
+
+  test(
+    'hot-swap, clear, and dispose cancel active delayed HTTP requests and open SSE streams',
+    () async {
+      final world1 = CockpitWorld(
+        world: 'w1',
+        http: <CockpitWorldHttpRule>[
+          CockpitWorldHttpRule(
+            id: 'slow',
+            path: '/slow',
+            body: 'never',
+            delayMs: 60000,
+          ),
+          CockpitWorldHttpRule(
+            id: 'sse',
+            path: '/events',
+            mode: CockpitWorldHttpMode.sse,
+            events: <CockpitWorldSseEvent>[
+              CockpitWorldSseEvent(event: 'open', data: '1'),
+              CockpitWorldSseEvent(delayMs: 60000, event: 'late', data: '2'),
+            ],
+          ),
+        ],
+      );
+      final world2 = CockpitWorld(
+        world: 'w2',
+        http: <CockpitWorldHttpRule>[
+          CockpitWorldHttpRule(id: 'fast', path: '/fast', body: 'ok'),
+        ],
+      );
+
+      final observer = CockpitHttpNetworkObserver();
+      final transport = CockpitHttpWorldTransport();
+      final assets = CockpitWorldAssetStore();
+      observer.world = transport;
+      await transport.apply(world1, assets);
+
+      await HttpOverrides.runZoned(() async {
+        final client = HttpClient();
+
+        // Delayed request + open SSE cancelled on hot-swap.
+        final slowFuture = (await client.getUrl(
+          Uri.parse('http://a.test/slow'),
+        )).close();
+        final slowExpectation = expectLater(
+          slowFuture,
+          throwsA(isA<HttpException>()),
+        );
+        final sseRes = await (await client.getUrl(
+          Uri.parse('http://a.test/events'),
+        )).close();
+        final sseEvents = <String>[];
+        final sseErrors = <Object>[];
+        final sseDone = Completer<void>();
+        sseRes
+            .transform(utf8.decoder)
+            .listen(
+              sseEvents.add,
+              onError: sseErrors.add,
+              onDone: sseDone.complete,
+            );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(sseEvents.join(), contains('event: open'));
+
+        await transport.apply(world2, assets);
+        await slowExpectation;
+        await sseDone.future.timeout(const Duration(seconds: 1));
+        expect(sseErrors, isNotEmpty);
+
+        // Pre-listen SSE cancelled on clear completes with error rather than hanging.
+        await transport.apply(world1, assets);
+        final clearSlowFuture = (await client.getUrl(
+          Uri.parse('http://a.test/slow'),
+        )).close();
+        final clearSlowExpectation = expectLater(
+          clearSlowFuture,
+          throwsA(isA<HttpException>()),
+        );
+        final pendingSseRes = await (await client.getUrl(
+          Uri.parse('http://a.test/events'),
+        )).close();
+        await transport.apply(null, assets);
+        await clearSlowExpectation;
+        await expectLater(
+          pendingSseRes.drain<void>(),
+          throwsA(isA<HttpException>()),
+        );
+
+        // Active delayed request cancelled on dispose.
+        await transport.apply(world1, assets);
+        final disposeSlowFuture = (await client.getUrl(
+          Uri.parse('http://a.test/slow'),
+        )).close();
+        final disposeSlowExpectation = expectLater(
+          disposeSlowFuture,
+          throwsA(isA<HttpException>()),
+        );
+        await transport.dispose();
+        await disposeSlowExpectation;
+        client.close(force: true);
+      }, createHttpClient: observer.createHttpClient);
+    },
+  );
+
+  test(
+    'patch handles HEAD JSON responses cleanly and cancels upstream body subscription on abort',
+    () async {
+      final server = await _serve((request) async {
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentType = ContentType.json;
+        if (request.method != 'HEAD') {
+          request.response.write('{"ok":false}');
+        }
+        await request.response.close();
+      });
+      final origin = 'http://127.0.0.1:${server.port}';
+      final warnings = <String>[];
+
+      final result = await _runWorld(
+        CockpitWorld(
+          world: 'head-patch',
+          http: <CockpitWorldHttpRule>[
+            CockpitWorldHttpRule(
+              id: 'p',
+              path: '/item',
+              mode: CockpitWorldHttpMode.patch,
+              patch: CockpitWorldHttpPatch(
+                set: const <String, Object?>{r'$.ok': true},
+                strict: true,
+              ),
+            ),
+          ],
+        ),
+        onWarning: warnings.add,
+        (_, _) async {
+          final client = HttpClient();
+          final req = await client.headUrl(Uri.parse('$origin/item'));
+          final res = await req.close();
+          expect(res.statusCode, HttpStatus.ok);
+          expect(await _body(res), isEmpty);
+          client.close(force: true);
+        },
+      );
+      expect(warnings, isEmpty);
+      expect(result.transport.ruleStates.single.hits, 0);
+
+      // Mid-body abort cancels upstream response subscription immediately.
+      var bodyCancelled = false;
+      final bodyStarted = Completer<void>();
+      final patchRouted = CockpitRoutedHttpRule(
+        CockpitWorldHttpRule(
+          id: 'mid-body',
+          path: '/mid-body',
+          mode: CockpitWorldHttpMode.patch,
+          patch: CockpitWorldHttpPatch(
+            set: const <String, Object?>{r'$.ok': true},
+          ),
+        ),
+      )..hits = 1;
+      final midBodyReq = CockpitHttpWorldRequest(
+        method: 'GET',
+        uri: Uri.parse('http://example.test/mid-body'),
+        worldName: 'mid-abort',
+        routed: patchRouted,
+        assets: CockpitWorldAssetStore(),
+        delegate: _StubHttpClient(
+          onOpenUrl: (method, uri) async => _StubHttpClientRequest(
+            method: method,
+            uri: uri,
+            onClose: () async => _StubHttpClientResponse(
+              statusCode: HttpStatus.ok,
+              headers: _StubHttpHeaders(
+                values: const <String, String>{
+                  HttpHeaders.contentTypeHeader: 'application/json',
+                },
+              ),
+              onListen: () {
+                if (!bodyStarted.isCompleted) {
+                  bodyStarted.complete();
+                }
+              },
+              onCancel: () => bodyCancelled = true,
+            ),
+          ),
+        ),
+        openHop: (_, _, _, _) => throw UnimplementedError(),
+        answered: (_, _, _) {},
+      );
+      final closeFuture = midBodyReq.close();
+      await bodyStarted.future;
+      midBodyReq.abort(StateError('mid-body-abort'));
+      await expectLater(closeFuture, throwsA(isA<StateError>()));
+      expect(bodyCancelled, isTrue);
+      expect(patchRouted.hits, 0);
+    },
+  );
+
+  test(
+    'world request rejects bodyFile without assetSha256 and duplicate Upgrade headers do not crash',
+    () async {
+      final unresolvedRule = CockpitWorldHttpRule(
+        id: 'unresolved-file',
+        path: '/file.bin',
+        bodyFile: 'assets/file.bin',
+      );
+      final req = CockpitHttpWorldRequest(
+        method: 'GET',
+        uri: Uri.parse('http://example.test/file.bin'),
+        worldName: 'unresolved',
+        routed: CockpitRoutedHttpRule(unresolvedRule),
+        assets: CockpitWorldAssetStore(),
+        delegate: _StubHttpClient(
+          onOpenUrl: (_, _) => throw UnimplementedError(),
+        ),
+        openHop: (_, _, _, _) => throw UnimplementedError(),
+        answered: (_, _, _) {},
+      );
+      await expectLater(
+        req.close(),
+        throwsA(
+          isA<CockpitWorldAssetException>().having(
+            (e) => e.code,
+            'code',
+            'assetMissing',
+          ),
+        ),
+      );
+
+      final server = await _serve((request) async {
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..write('http-ok');
+        await request.response.close();
+      });
+      final wsTransport = CockpitWsWorldTransport();
+      addTearDown(wsTransport.dispose);
+      final observer = CockpitHttpNetworkObserver();
+      observer.wsWorld = wsTransport;
+      await HttpOverrides.runZoned(() async {
+        final client = HttpClient();
+        final upgradeReq = await client.getUrl(
+          Uri.parse('http://127.0.0.1:${server.port}/ws'),
+        );
+        upgradeReq.headers.add(HttpHeaders.upgradeHeader, 'h2c');
+        upgradeReq.headers.add(HttpHeaders.upgradeHeader, 'websocket');
+        final res = await upgradeReq.close();
+        expect(res.statusCode, HttpStatus.ok);
+        expect(await _body(res), 'http-ok');
+        client.close(force: true);
+      }, createHttpClient: observer.createHttpClient);
+    },
+  );
 }
 
 final class _StubHttpClient implements HttpClient {
@@ -1247,22 +1602,31 @@ final class _StubHttpClientRequest implements HttpClientRequest {
 }
 
 final class _StubHttpHeaders implements HttpHeaders {
+  _StubHttpHeaders({Map<String, String> values = const <String, String>{}})
+    : _values = values;
+
+  final Map<String, String> _values;
   @override
   int contentLength = -1;
   @override
   bool chunkedTransferEncoding = false;
 
   @override
-  List<String>? operator [](String name) => null;
+  List<String>? operator [](String name) {
+    final v = _values[name.toLowerCase()];
+    return v == null ? null : <String>[v];
+  }
 
   @override
   void set(String name, Object value, {bool preserveHeaderCase = false}) {}
 
   @override
-  void forEach(void Function(String name, List<String> values) action) {}
+  void forEach(void Function(String name, List<String> values) action) {
+    _values.forEach((k, v) => action(k, <String>[v]));
+  }
 
   @override
-  String? value(String name) => null;
+  String? value(String name) => _values[name.toLowerCase()];
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -1270,14 +1634,24 @@ final class _StubHttpHeaders implements HttpHeaders {
 
 final class _StubHttpClientResponse extends Stream<List<int>>
     implements HttpClientResponse {
-  _StubHttpClientResponse({required this.statusCode, this.onCancel});
+  _StubHttpClientResponse({
+    required this.statusCode,
+    HttpHeaders? headers,
+    this.onListen,
+    this.onCancel,
+  }) : headers = headers ?? _StubHttpHeaders();
 
   @override
   final int statusCode;
+  final void Function()? onListen;
   final void Function()? onCancel;
 
   @override
-  final HttpHeaders headers = _StubHttpHeaders();
+  final HttpHeaders headers;
+
+  @override
+  HttpClientResponseCompressionState get compressionState =>
+      HttpClientResponseCompressionState.notCompressed;
 
   @override
   StreamSubscription<List<int>> listen(
@@ -1287,7 +1661,10 @@ final class _StubHttpClientResponse extends Stream<List<int>>
     bool? cancelOnError,
   }) {
     late final StreamController<List<int>> controller;
-    controller = StreamController<List<int>>(onCancel: onCancel);
+    controller = StreamController<List<int>>(
+      onListen: onListen,
+      onCancel: onCancel,
+    );
     return controller.stream.listen(
       onData,
       onError: onError,

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:cockpit_demo/src/cockpit_demo_app.dart';
 import 'package:cockpit_demo/src/data/cockpit_demo_database.dart';
 import 'package:cockpit_demo/src/data/todo_repository.dart';
 import 'package:cockpit_demo/src/model/todo_filter.dart';
@@ -569,6 +570,51 @@ void main() {
 
       expect(tester.takeException(), isNull);
       expect(find.textContaining('Review runtime diagnostics'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'editor route accepts null and valid TodoTask args and falls back on invalid args',
+    (tester) async {
+      final database = CockpitDemoDatabase.inMemory();
+      addCockpitDemoDatabaseTearDown(tester, database);
+      final repository = TodoRepository(database);
+      final task = await repository.createTask(title: 'Edit existing task');
+      final navigatorKey = GlobalKey<NavigatorState>();
+
+      await tester.pumpWidget(
+        CockpitDemoApp(
+          initialRouteName: '/inbox',
+          database: database,
+          navigatorKey: navigatorKey,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pumpAndSettle();
+
+      // Missing (null) args opens blank editor.
+      navigatorKey.currentState!.pushNamed('/editor');
+      await tester.pumpAndSettle();
+      expect(find.text('Create task'), findsOneWidget);
+      expect(find.text('Save task'), findsOneWidget);
+      navigatorKey.currentState!.pop();
+      await tester.pumpAndSettle();
+
+      // Valid TodoTask args opens editor populated with the task.
+      navigatorKey.currentState!.pushNamed('/editor', arguments: task);
+      await tester.pumpAndSettle();
+      expect(find.text('Edit task'), findsOneWidget);
+      expect(find.text('Edit existing task'), findsOneWidget);
+      expect(find.text('Save changes'), findsOneWidget);
+      navigatorKey.currentState!.pop();
+      await tester.pumpAndSettle();
+
+      // Invalid non-TodoTask args renders fallback screen without throwing.
+      navigatorKey.currentState!.pushNamed('/editor', arguments: 'invalid-arg');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Unable to load the requested task.'), findsOneWidget);
     },
   );
 }

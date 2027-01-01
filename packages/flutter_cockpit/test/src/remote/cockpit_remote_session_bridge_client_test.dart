@@ -127,6 +127,134 @@ void main() {
       expect(secondChannel.sink.closeCount, 0);
     },
   );
+
+  test(
+    'bridge client recovers after consecutive synchronous connect throws',
+    () async {
+      var attempts = 0;
+      final healthyChannel = _FakeWebSocketChannel(ready: Future<void>.value());
+
+      final client = CockpitRemoteSessionBridgeClient(
+        configuration: const CockpitRemoteSessionConfiguration(
+          enabled: true,
+          autoStart: false,
+          host: '127.0.0.1',
+          port: 59331,
+          routePrefix: '/cockpit',
+        ),
+        protocol: CockpitRemoteSessionBridgeProtocol(
+          requestHandler: (_) async =>
+              const CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+                'ok': true,
+              }),
+        ),
+        reconnectDelay: Duration.zero,
+        delay: (_) async {},
+        channelConnector: (_) {
+          attempts += 1;
+          if (attempts < 3) {
+            throw StateError('sync connect failure #$attempts');
+          }
+          return healthyChannel;
+        },
+      );
+      addTearDown(client.close);
+
+      await client.start();
+      for (var i = 0; i < 6; i += 1) {
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      expect(attempts, 3);
+      expect(healthyChannel.sink.closeCount, 0);
+    },
+  );
+
+  test(
+    'bridge client drops stale responses for concurrent in-flight commands after disconnect',
+    () async {
+      final firstChannel = _FakeWebSocketChannel(ready: Future<void>.value());
+      final secondChannel = _FakeWebSocketChannel(ready: Future<void>.value());
+      var connectCount = 0;
+      final firstGate = Completer<void>();
+      final secondGate = Completer<void>();
+
+      final client = CockpitRemoteSessionBridgeClient(
+        configuration: const CockpitRemoteSessionConfiguration(
+          enabled: true,
+          autoStart: false,
+          host: '127.0.0.1',
+          port: 59331,
+          routePrefix: '/cockpit',
+        ),
+        protocol: CockpitRemoteSessionBridgeProtocol(
+          requestHandler: (request) async {
+            if (request.uri.path.endsWith('/slow-1')) {
+              await firstGate.future;
+            } else if (request.uri.path.endsWith('/slow-2')) {
+              await secondGate.future;
+            }
+            return CockpitRemoteSessionEndpointResponse.json(<String, Object?>{
+              'path': request.uri.path,
+            });
+          },
+        ),
+        reconnectDelay: Duration.zero,
+        delay: (_) async {},
+        channelConnector: (_) {
+          connectCount += 1;
+          return connectCount == 1 ? firstChannel : secondChannel;
+        },
+      );
+      addTearDown(client.close);
+
+      await client.start();
+      for (final id in const <String>['1', '2']) {
+        firstChannel.emit(
+          jsonEncode(
+            CockpitRemoteBridgeRequest(
+              requestId: 'req-$id',
+              method: 'GET',
+              path: '/cockpit/slow-$id',
+            ).toJson(),
+          ),
+        );
+      }
+      await Future<void>.delayed(Duration.zero);
+
+      // Disconnect first channel while both commands are still running.
+      await firstChannel.close();
+      for (var i = 0; i < 4; i += 1) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(connectCount, 2);
+
+      // Complete both stale commands and verify neither writes to either channel.
+      firstGate.complete();
+      secondGate.complete();
+      for (var i = 0; i < 4; i += 1) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(firstChannel.sink.sentMessages, isEmpty);
+      expect(secondChannel.sink.sentMessages, isEmpty);
+
+      // New requests on the reconnected channel still succeed normally.
+      secondChannel.emit(
+        jsonEncode(
+          const CockpitRemoteBridgeRequest(
+            requestId: 'req-3',
+            method: 'GET',
+            path: '/cockpit/fast',
+          ).toJson(),
+        ),
+      );
+      for (var i = 0; i < 4; i += 1) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(secondChannel.sink.sentMessages, hasLength(1));
+      expect('${secondChannel.sink.sentMessages.single}', contains('req-3'));
+    },
+  );
 }
 
 _CockpitRemoteSessionBridgeClientFactory _buildRecordingClient(

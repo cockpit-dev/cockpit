@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -237,6 +238,84 @@ void main() {
         ),
       );
       expect(transport.unmatchedCount, 0);
+    },
+  );
+
+  test(
+    'rejects bodyFile without assetSha256 and handles concurrent swap during delayed send',
+    () async {
+      final transport = CockpitHttpWorldTransport();
+      final assets = CockpitWorldAssetStore();
+      final bridge = CockpitWorldHttpClientBridge(transport: transport);
+
+      await transport.apply(
+        CockpitWorld(
+          world: 'unresolved',
+          http: <CockpitWorldHttpRule>[
+            CockpitWorldHttpRule(
+              id: 'file',
+              path: '/file.bin',
+              bodyFile: 'assets/file.bin',
+            ),
+          ],
+        ),
+        assets,
+      );
+      await expectLater(
+        bridge.send(
+          CockpitWorldHttpRequestData(
+            method: 'GET',
+            uri: Uri.parse('https://api.example.com/file.bin'),
+          ),
+        ),
+        throwsA(
+          isA<CockpitWorldAssetException>().having(
+            (error) => error.code,
+            'code',
+            'assetMissing',
+          ),
+        ),
+      );
+
+      await transport.apply(
+        CockpitWorld(
+          world: 'w1',
+          http: <CockpitWorldHttpRule>[
+            CockpitWorldHttpRule(
+              id: 'slow',
+              path: '/item',
+              body: 'v1',
+              delayMs: 30,
+            ),
+          ],
+        ),
+        assets,
+      );
+      final firstSend = bridge.send(
+        CockpitWorldHttpRequestData(
+          method: 'GET',
+          uri: Uri.parse('https://api.example.com/item'),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await transport.apply(
+        CockpitWorld(
+          world: 'w2',
+          http: <CockpitWorldHttpRule>[
+            CockpitWorldHttpRule(id: 'fast', path: '/item', body: 'v2'),
+          ],
+        ),
+        assets,
+      );
+      final secondSend = await bridge.send(
+        CockpitWorldHttpRequestData(
+          method: 'GET',
+          uri: Uri.parse('https://api.example.com/item'),
+        ),
+      );
+      final firstResponse = await firstSend;
+      expect(utf8.decode(secondSend!.bodyBytes), 'v2');
+      expect(utf8.decode(firstResponse!.bodyBytes), 'v1');
     },
   );
 }

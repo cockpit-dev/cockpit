@@ -518,7 +518,7 @@ final class _CockpitObservedHttpClient implements HttpClient {
     }
     switch (decision) {
       case CockpitHttpRouteMatched(:final worldName, :final routed):
-        return CockpitHttpWorldRequest(
+        final worldRequest = CockpitHttpWorldRequest(
           method: method,
           uri: url,
           worldName: worldName,
@@ -542,6 +542,8 @@ final class _CockpitObservedHttpClient implements HttpClient {
             pending?.setWorldAnswer(answerWorld, ruleId, mode);
           },
         );
+        transport.trackRequest(worldRequest);
+        return worldRequest;
       case CockpitHttpRouteDeferred(:final worldName, :final candidates):
         return CockpitDeferredHttpRequest(
           method: method,
@@ -554,6 +556,7 @@ final class _CockpitObservedHttpClient implements HttpClient {
           networkRedirects: networkRedirects,
           connectionTimeout: _delegate.connectionTimeout,
           onWarning: observer.onWorldWarning,
+          onWorldRequest: transport.trackRequest,
           openHop: (hopMethod, hopUri, hops, sharedRedirects) async =>
               await _routeWorld(
                 hopMethod,
@@ -1576,9 +1579,14 @@ final class _CockpitWsUpgradeCandidateRequest implements HttpClientRequest {
 
   Future<void> _dispatch() async {
     try {
-      final upgrade = headers.value(HttpHeaders.upgradeHeader);
+      final upgradeValues = headers[HttpHeaders.upgradeHeader];
       final isWebSocketUpgrade =
-          upgrade != null && upgrade.toLowerCase() == 'websocket';
+          upgradeValues != null &&
+          upgradeValues.any(
+            (value) => value
+                .split(',')
+                .any((token) => token.trim().toLowerCase() == 'websocket'),
+          );
       final match = isWebSocketUpgrade ? _wsTransport.matchUpgrade(uri) : null;
 
       final HttpClientRequest target;

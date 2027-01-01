@@ -93,4 +93,46 @@ void main() {
       ),
     );
   });
+
+  test('web viewport reports browser ownership and availability', () async {
+    final payload =
+        await cockpitWebHandleViewportMethodCall(
+              const MethodCall('queryViewportAvailability'),
+            )
+            as Map<String, Object?>;
+    expect(payload['available'], isFalse);
+    expect(payload['reason'], 'browserOwnsViewport');
+    expect(payload['alternatives'], const <String>['managedBrowserViewport']);
+  });
+
+  test('web viewport rejects resizeViewport with typed code', () {
+    expect(
+      () => cockpitWebHandleViewportMethodCall(
+        const MethodCall('resizeViewport', <String, Object?>{
+          'width': 390,
+          'height': 844,
+        }),
+      ),
+      throwsA(
+        isA<PlatformException>()
+            .having((error) => error.code, 'code', 'browserOwnsViewport')
+            .having((error) => error.details, 'details', <String, Object?>{
+              'alternatives': const <String>['managedBrowserViewport'],
+            }),
+      ),
+    );
+  });
+
+  test('web viewport rejects unknown methods as unimplemented', () {
+    expect(
+      () => cockpitWebHandleViewportMethodCall(const MethodCall('unknown')),
+      throwsA(
+        isA<PlatformException>().having(
+          (error) => error.code,
+          'code',
+          'unimplemented',
+        ),
+      ),
+    );
+  });
 }

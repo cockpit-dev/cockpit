@@ -47,6 +47,7 @@ import '../runtime/cockpit_hit_test_miss_policy.dart';
 import '../runtime/cockpit_interaction_policy.dart';
 import '../runtime/cockpit_reveal_alignment.dart';
 import '../runtime/cockpit_runtime_observer.dart';
+import '../runtime/cockpit_runtime_tree_visibility.dart';
 import '../runtime/cockpit_scroll_step_result.dart';
 import '../runtime/cockpit_snapshot.dart';
 import '../runtime/cockpit_snapshot_options.dart';
@@ -2688,8 +2689,13 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       waitTick: _waitTickHandler,
       waitForNetworkIdle: _waitForNetworkIdleHandler,
       ensureVisualFrame: _settleCoordinator.ensureVisualFrame,
+      isRouteTransitioning: () => _settleCoordinator.isRouteTransitioning,
       isBusy: () =>
           _extensionRegistry?.collectBusyReasons().isNotEmpty ?? false,
+      maxRepeatingFrameWait: cockpitRepeatingFrameWait(
+        quietWindow: quietWindow,
+        timeout: timeout,
+      ),
       includeNetworkIdle: includeNetworkIdle,
     );
     if (!didGoIdle) {
@@ -2921,6 +2927,16 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
       final selection = current.selection;
       nextText = current.text.replaceRange(selection.start, selection.end, '');
       selectionOffset = selection.start;
+    } else if (current == null && target.control?.obscured == true) {
+      return _failureExecution(
+        command: command,
+        durationMs: stopwatch.elapsedMilliseconds,
+        locatorResolution: resolution.locatorResolution,
+        error: CockpitCommandError.assertionFailed(
+          message:
+              'Cannot erase a character count from an obscured text input without EditableText access.',
+        ),
+      );
     } else {
       final currentText = current?.text ?? target.text ?? '';
       final end =
@@ -6340,13 +6356,37 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
   }
 
   NavigatorState? _findActiveNavigator() {
+    final rootContext = _rootBuildContext();
+    if (rootContext is Element && rootContext.mounted) {
+      NavigatorState? deepest;
+      var deepestDepth = -1;
+      void visit(Element element, int depth) {
+        if (!element.mounted) {
+          return;
+        }
+        if (element is StatefulElement &&
+            element.widget is Navigator &&
+            element.state is NavigatorState &&
+            element.state.mounted &&
+            cockpitIsVisibleInRuntimeTree(element) &&
+            depth >= deepestDepth) {
+          deepest = element.state as NavigatorState;
+          deepestDepth = depth;
+        }
+        element.visitChildElements((child) => visit(child, depth + 1));
+      }
+
+      visit(rootContext, 0);
+      if (deepest != null) {
+        return deepest;
+      }
+    }
     if (FlutterCockpit.isInitialized) {
       final observed = FlutterCockpit.binding.navigatorObserver.navigator;
       if (observed != null && observed.mounted) {
         return observed;
       }
     }
-    final rootContext = _rootBuildContext();
     if (rootContext == null) {
       return null;
     }
@@ -6354,24 +6394,7 @@ final class InAppCockpitCommandExecutor implements CockpitCommandExecutor {
     if (ancestor != null && ancestor.mounted) {
       return ancestor;
     }
-    NavigatorState? found;
-    void visit(Element element) {
-      if (found != null || !element.mounted) {
-        return;
-      }
-      if (element is StatefulElement &&
-          element.state is NavigatorState &&
-          element.state.mounted) {
-        found = element.state as NavigatorState;
-        return;
-      }
-      element.visitChildElements(visit);
-    }
-
-    if (rootContext is Element) {
-      visit(rootContext);
-    }
-    return found;
+    return null;
   }
 
   Future<CockpitCommandExecution> _executeOpenDeepLink(

@@ -506,6 +506,99 @@ void main() {
       await transport.dispose();
       expect(calls, <CockpitWorldViewport?>[viewport, null]);
     });
+
+    test(
+      'reverts fallback setThemeMode and setLocale on omit, clear, and dispose',
+      () async {
+        final calls = <(String, Map<String, Object?>)>[];
+        final transport = CockpitEnvironmentWorldTransport(
+          onFallbackAction: (name, args) async {
+            calls.add((name, args));
+            return true;
+          },
+        );
+
+        await transport.apply(
+          _worldWithEnvironment(
+            CockpitWorldEnvironment(brightness: 'dark', locale: 'zh_Hans_CN'),
+          ),
+          assets,
+        );
+        expect(
+          calls.map((c) => (c.$1, c.$2['mode'], c.$2['locale'])).toList(),
+          <(String, Object?, Object?)>[
+            ('setThemeMode', 'dark', null),
+            ('setLocale', null, 'zh_Hans_CN'),
+          ],
+        );
+
+        // Omitting locale in the next world reverts locale only.
+        calls.clear();
+        await transport.apply(
+          _worldWithEnvironment(CockpitWorldEnvironment(brightness: 'light')),
+          assets,
+        );
+        expect(
+          calls.map((c) => (c.$1, c.$2['mode'], c.$2['locale'])).toList(),
+          <(String, Object?, Object?)>[
+            ('setThemeMode', 'light', null),
+            ('setLocale', null, null),
+          ],
+        );
+
+        // Clearing reverts remaining themeMode fallback.
+        calls.clear();
+        await transport.apply(null, assets);
+        expect(
+          calls.map((c) => (c.$1, c.$2['mode'], c.$2['locale'])).toList(),
+          <(String, Object?, Object?)>[('setThemeMode', 'system', null)],
+        );
+
+        // Clearing again does not fire redundant reverts.
+        calls.clear();
+        await transport.apply(null, assets);
+        expect(calls, isEmpty);
+
+        // dispose() reverts any active fallback overrides.
+        await transport.apply(
+          _worldWithEnvironment(
+            CockpitWorldEnvironment(brightness: 'dark', locale: 'en_US'),
+          ),
+          assets,
+        );
+        calls.clear();
+        await transport.dispose();
+        expect(
+          calls.map((c) => (c.$1, c.$2['mode'], c.$2['locale'])).toList(),
+          <(String, Object?, Object?)>[
+            ('setThemeMode', 'system', null),
+            ('setLocale', null, null),
+          ],
+        );
+
+        // Bound fields are not reverted via fallback.
+        final boundCalls = <(String, Map<String, Object?>)>[];
+        final boundTransport = CockpitEnvironmentWorldTransport(
+          onFallbackAction: (name, args) async {
+            boundCalls.add((name, args));
+            return true;
+          },
+        );
+        await boundTransport.apply(
+          _worldWithEnvironment(
+            CockpitWorldEnvironment(brightness: 'dark', locale: 'fr_FR'),
+          ),
+          assets,
+        );
+        boundTransport
+          ..markThemeModeBound()
+          ..markLocaleBound();
+        boundCalls.clear();
+        await boundTransport.apply(null, assets);
+        expect(boundCalls, isEmpty);
+        await boundTransport.dispose();
+      },
+    );
   });
 }
 

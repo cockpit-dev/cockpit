@@ -6,6 +6,10 @@ final class CockpitNetworkRedactor {
 
   static const String masked = '********';
 
+  static final RegExp _quotedInlineCredential = RegExp(
+    r'''((?:authorization|password|passwd|pwd|secret|token|api[-_ ]?key|access[-_ ]?key|private[-_ ]?key|authorization[-_ ]?code|credential|signature|csrf|xsrf)\s*["']?\s*[=:]\s*)(["'])((?:\\.|(?!\2)[^\r\n])*)(\2|(?=\r|\n)|$)''',
+    caseSensitive: false,
+  );
   static final RegExp _inlineCredential = RegExp(
     r'''((?:bearer|basic)\s+|(?:authorization|password|passwd|pwd|secret|token|api[-_ ]?key|access[-_ ]?key|private[-_ ]?key|authorization[-_ ]?code|credential|signature|csrf|xsrf)\s*["']?\s*[=:]\s*["']?)([^"'\s,;&]+)''',
     caseSensitive: false,
@@ -127,6 +131,10 @@ final class CockpitNetworkRedactor {
       .replaceAllMapped(
         _cookieCredential,
         (match) => '${match.group(1)}$masked',
+      )
+      .replaceAllMapped(
+        _quotedInlineCredential,
+        (match) => '${match.group(1)}${match.group(2)}$masked${match.group(4)}',
       )
       .replaceAllMapped(
         _inlineCredential,

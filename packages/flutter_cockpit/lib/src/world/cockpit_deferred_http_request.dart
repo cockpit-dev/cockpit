@@ -29,6 +29,7 @@ final class CockpitDeferredHttpRequest implements HttpClientRequest {
     required CockpitHttpWorldAnswerCallback answered,
     required void Function(List<CockpitWorldUnmatchedHint> hints) onUnmatched,
     required void Function() onUnmatchedFail,
+    void Function(CockpitHttpWorldRequest request)? onWorldRequest,
     List<RedirectInfo>? networkRedirects,
     this.connectionTimeout,
     this.onWarning,
@@ -41,6 +42,7 @@ final class CockpitDeferredHttpRequest implements HttpClientRequest {
        _answered = answered,
        _onUnmatched = onUnmatched,
        _onUnmatchedFail = onUnmatchedFail,
+       _onWorldRequest = onWorldRequest,
        networkRedirects = networkRedirects ?? <RedirectInfo>[];
 
   static const int defaultMaxBufferBytes = 1024 * 1024;
@@ -58,6 +60,7 @@ final class CockpitDeferredHttpRequest implements HttpClientRequest {
   final CockpitHttpWorldAnswerCallback _answered;
   final void Function(List<CockpitWorldUnmatchedHint> hints) _onUnmatched;
   final void Function() _onUnmatchedFail;
+  final void Function(CockpitHttpWorldRequest request)? _onWorldRequest;
   final Duration? connectionTimeout;
   final void Function(String message)? onWarning;
   final int maxBufferBytes;
@@ -83,6 +86,7 @@ final class CockpitDeferredHttpRequest implements HttpClientRequest {
   final Completer<HttpClientResponse> _doneCompleter =
       Completer<HttpClientResponse>();
   Future<HttpClientRequest>? _spillOpenFuture;
+  Object? _spillOpenError;
   HttpClientRequest? _activeRequest;
   bool _spilled = false;
   bool _closeStarted = false;
@@ -123,7 +127,7 @@ final class CockpitDeferredHttpRequest implements HttpClientRequest {
       final active = _activeRequest;
       if (active != null) {
         active.add(data);
-      } else {
+      } else if (_spillOpenError == null) {
         _spillQueue.add(Uint8List.fromList(data));
       }
       return;
@@ -200,6 +204,8 @@ final class CockpitDeferredHttpRequest implements HttpClientRequest {
     final trace = stackTrace ?? StackTrace.current;
     _abortError = error;
     _abortStackTrace = trace;
+    _buffer.clear();
+    _spillQueue.clear();
     _activeRequest?.abort(error, trace);
     if (!_doneCompleter.isCompleted) {
       _doneCompleter.completeError(error, trace);
@@ -235,12 +241,6 @@ final class CockpitDeferredHttpRequest implements HttpClientRequest {
   }
 
   void _beginSpill(List<int> overflowChunk) {
-    _spilled = true;
-    final existing = _buffer.takeBytes();
-    if (existing.isNotEmpty) {
-      _spillQueue.add(existing);
-    }
-    _spillQueue.add(Uint8List.fromList(overflowChunk));
     _onUnmatched(<CockpitWorldUnmatchedHint>[
       CockpitWorldUnmatchedHint(
         ruleId: candidates.first.rule.id,
@@ -248,18 +248,51 @@ final class CockpitDeferredHttpRequest implements HttpClientRequest {
         detail: 'Request body exceeded $maxBufferBytes byte deferred buffer.',
       ),
     ]);
+    switch (_router.unmatchedPolicy) {
+      case CockpitWorldUnmatchedPolicy.abort:
+        abort(
+          HttpException(
+            'Unmatched request blocked by world unmatchedPolicy: abort',
+            uri: uri,
+          ),
+        );
+        return;
+      case CockpitWorldUnmatchedPolicy.fail:
+        _onUnmatchedFail();
+        abort(
+          HttpException(
+            'Unmatched request blocked by world unmatchedPolicy: fail',
+            uri: uri,
+          ),
+        );
+        return;
+      case CockpitWorldUnmatchedPolicy.passthrough:
+        break;
+    }
+    _spilled = true;
+    final existing = _buffer.takeBytes();
+    if (existing.isNotEmpty) {
+      _spillQueue.add(existing);
+    }
+    _spillQueue.add(Uint8List.fromList(overflowChunk));
     _spillOpenFuture = _openSpilledRequest()..ignore();
   }
 
   Future<HttpClientRequest> _openSpilledRequest() async {
-    final request = await _delegate.openUrl(method, uri);
-    _copyTo(request);
-    _drainSpillQueue(request);
-    _activeRequest = request;
-    if (_aborted) {
-      request.abort(_abortError, _abortStackTrace);
+    try {
+      final request = await _delegate.openUrl(method, uri);
+      _copyTo(request);
+      _drainSpillQueue(request);
+      _activeRequest = request;
+      if (_aborted) {
+        request.abort(_abortError, _abortStackTrace);
+      }
+      return request;
+    } on Object catch (error) {
+      _spillOpenError = error;
+      _spillQueue.clear();
+      rethrow;
     }
-    return request;
   }
 
   Future<HttpClientRequest> _ensureSpilledRequest() =>
@@ -286,7 +319,10 @@ final class CockpitDeferredHttpRequest implements HttpClientRequest {
 
   Future<HttpClientResponse> _evaluateAndDispatch() async {
     final bodyBytes = _buffer.takeBytes();
-    final contentType = headers.value(HttpHeaders.contentTypeHeader);
+    final contentTypeValues = headers[HttpHeaders.contentTypeHeader];
+    final contentType = contentTypeValues == null || contentTypeValues.isEmpty
+        ? null
+        : contentTypeValues.first;
     final headerMap = <String, List<String>>{};
     headers.forEach((name, values) => headerMap[name] = values);
     final result = _router.evaluateDeferredHeaders(
@@ -313,6 +349,7 @@ final class CockpitDeferredHttpRequest implements HttpClientRequest {
       );
       _copyTo(worldRequest);
       _activeRequest = worldRequest;
+      _onWorldRequest?.call(worldRequest);
       if (_aborted) {
         worldRequest.abort(_abortError, _abortStackTrace);
       }

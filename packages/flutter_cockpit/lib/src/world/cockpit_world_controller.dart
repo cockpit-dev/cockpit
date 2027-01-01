@@ -179,6 +179,7 @@ final class CockpitWorldController {
         return;
       }
       _validateSupported(target);
+      _validateAssetsPresent(target);
       await _install(target);
       await _assets.retainOnly(_referencedAssets(target, _recordedWorld));
     });
@@ -336,6 +337,14 @@ final class CockpitWorldController {
   void _validateAssetsPresent(CockpitWorld world) {
     for (final rule in world.http) {
       final sha256 = rule.assetSha256;
+      if (rule.bodyFile != null && sha256 == null) {
+        throw CockpitWorldAssetException(
+          code: 'assetMissing',
+          message:
+              'HTTP rule "${rule.id}" declares bodyFile "${rule.bodyFile}" '
+              'without assetSha256.',
+        );
+      }
       if (sha256 != null && !_assets.contains(sha256)) {
         throw CockpitWorldAssetException(
           code: 'assetMissing',
