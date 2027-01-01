@@ -119,10 +119,12 @@ selected from descriptors (including 12 typed `dev_*` tools: `dev_inspect`,
 `dev_inspect_style`, `dev_describe_app` with optional `namespaces`,
 `dev_network_read`, `dev_errors_read`, `dev_logs_read`, `dev_world`,
 `dev_routes`, `dev_goto`, `dev_actions`, `dev_diagnose`, and `dev_command`).
-Start stdio MCP with:
+Start stdio MCP with (use `--profile readonly` for strict fail-closed read-only
+inspection):
 
 ```bash
 cockpit serve-mcp
+cockpit serve-mcp --profile readonly
 ```
 
 When building another client, use the installed `cockpit_protocol` package for

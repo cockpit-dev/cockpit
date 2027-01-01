@@ -464,6 +464,7 @@ pagination、SSE resume、结构化 API error 和 artifact 完整性校验。
 ```bash
 cockpit serve-mcp
 cockpit_mcp
+cockpit serve-mcp --profile readonly
 cockpit serve-mcp --profile dart
 ```
 
@@ -488,11 +489,11 @@ case/suite 验证执行、run list/get/cancel/events、artifact list 和校验�
 带有有限读取超时并返回 `afterSequence`，活动中的事件流可以继续恢复而不会无限占用 MCP 请求。所有调用都经过认证
 Supervisor HTTP boundary，MCP 进程不直接构造 application services。
 
-profile 用于控制注入的工具域：默认是 `core`，可选 `dart`、`flutter`、`app`、
-`e2e` 和 `all`；`flutter` 包含 `dart`，`e2e` 包含 `app`。可重复使用 `--enable`、
-`--disable` 精确覆盖 feature 或 category。Dart profile 提供 analyze、format、fix、
-test、LSP、pub、package URI/search 和项目创建能力，不嵌入也不转发官方 Dart MCP
-server。
+profile 用于控制注入的工具域：默认是 `core`，`readonly` 仅暴露严格只读工具
+（默认 fail-closed），可选 `dart`、`flutter`、`app`、`e2e` 和 `all`；`flutter` 包含
+`dart`，`e2e` 包含 `app`。可重复使用 `--enable`、`--disable` 精确覆盖 feature 或
+category。Dart profile 提供 analyze、format、fix、test、LSP、pub、package
+URI/search 和项目创建能力，不嵌入也不转发官方 Dart MCP server。
 
 ## 客户端边界
 

@@ -13,6 +13,11 @@
   Supervisor stores, refactored runtime registry modules, and hardened
   workspace sandboxing, app session clients, system-control security,
   multi-monitor coordinates, and Web CDP handling.
+- Added `cockpit serve-mcp --profile readonly` (fail-closed read-only tool
+  exposure), forwarded `world` and `worldTransports` in `session.remote.status`,
+  switched Windows process identity probing to native Win32 FFI, hardened shard
+  `report merge` artifact/collision handling, and fixed iOS `simctl`/desktop
+  `ffmpeg` recording and 16-bit PNG inspection.
 - Bumped `cockpitVersion` and the Android driver `versionName` to
   `5.0.0`, and synchronized cross-package dependencies to `^5.0.0`.
 

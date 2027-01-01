@@ -533,6 +533,7 @@ Run the CLI command or the dedicated executable:
 ```bash
 cockpit serve-mcp
 cockpit_mcp
+cockpit serve-mcp --profile readonly
 cockpit serve-mcp --profile dart
 ```
 
@@ -561,12 +562,13 @@ resumed without keeping an MCP request open indefinitely.
 Every tool crosses the authenticated Supervisor HTTP boundary; the MCP process
 does not construct application services.
 
-Profiles keep tool injection intentional: `core` is the default, while `dart`,
-`flutter`, `app`, `e2e`, and `all` add their capability domains. `flutter`
-includes `dart`; `e2e` includes `app`. Use repeatable `--enable` and `--disable`
-overrides for exact feature names or categories. The Dart profile provides
-analyze, format, fix, test, LSP, pub, package URI/search, and project creation
-without embedding or forwarding the official Dart MCP server.
+Profiles keep tool injection intentional: `core` is the default, `readonly`
+exposes strictly read-only tools (fail-closed), while `dart`, `flutter`, `app`,
+`e2e`, and `all` add their capability domains. `flutter` includes `dart`;
+`e2e` includes `app`. Use repeatable `--enable` and `--disable` overrides for
+exact feature names or categories. The Dart profile provides analyze, format,
+fix, test, LSP, pub, package URI/search, and project creation without embedding
+or forwarding the official Dart MCP server.
 
 ## Client Boundary
 
