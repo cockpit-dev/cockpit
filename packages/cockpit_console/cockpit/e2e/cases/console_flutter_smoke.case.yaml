@@ -18,6 +18,12 @@ defaults:
     snapshot: onFailure
     failurePolicy: recordWarning
 steps:
+  - stepId: waitForDashboard
+    action:
+      type: waitFor
+      condition:
+        type: visible
+        locator: {testId: dashboard}
   - stepId: openDashboard
     action:
       type: tap

@@ -1013,7 +1013,7 @@ jobs:
       - name: Run Android Kotlin unit tests and compile black-box driver
         if: matrix.os == 'ubuntu-latest'
         run: |
-          (cd examples/cockpit_demo/cockpit && flutter pub get && flutter build apk --config-only)
+          (cd examples/cockpit_demo/cockpit && flutter build apk --config-only --no-pub -t main.dart)
           gradle -p examples/cockpit_demo/cockpit/android :flutter_cockpit:testDebugUnitTest --no-daemon
           gradle -p packages/cockpit/tool/android_driver compileDebugAndroidTestJavaWithJavac --no-daemon
 

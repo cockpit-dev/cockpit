@@ -4,9 +4,10 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 const Duration _frameInterval = Duration(milliseconds: 16);
-const Duration _maxAnimateDuration = Duration(milliseconds: 360);
-const Duration _defaultBudget = Duration(milliseconds: 640);
-const Duration _defaultStallTimeout = Duration(milliseconds: 50);
+const Duration _syntheticTimeStampLag = Duration(milliseconds: 120);
+const Duration _maxAnimateDuration = Duration(milliseconds: 480);
+const Duration _defaultBudget = Duration(milliseconds: 800);
+const Duration _defaultStallTimeout = Duration(milliseconds: 150);
 
 Future<bool>? _visualFrameFlight;
 bool _visualFrameFlightMayAnimate = false;
@@ -27,6 +28,18 @@ final class _SyntheticFrameClock {
       return null;
     }
     return anchor + watch.elapsed;
+  }
+
+  /// Conservative synthetic timestamp trailing wall-clock engine time by
+  /// [_syntheticTimeStampLag] so queued CVDisplayLink/vsync frames cannot
+  /// precede a synthetic frame and trigger negative AnimationController elapsed time.
+  Duration? get laggedEstimatedRealTimeStamp {
+    final estimated = estimatedRealTimeStamp;
+    if (estimated == null) {
+      return null;
+    }
+    final lagged = estimated - _syntheticTimeStampLag;
+    return lagged < Duration.zero ? Duration.zero : lagged;
   }
 
   void observeRealFrame(Duration systemTimeStamp, {Stopwatch? elapsedSince}) {
@@ -172,6 +185,24 @@ Future<bool> _driveSyntheticFrames(
   if (budget <= Duration.zero) return false;
   clock.observeRealFrame(binding.currentSystemFrameTimeStamp);
 
+  if (!mayAnimate) {
+    final systemTs = binding.currentSystemFrameTimeStamp;
+    final lastSynthetic = clock.lastSyntheticTimeStamp;
+    // Never advance past the engine's last delivered frame timestamp (and
+    // never step backward below an earlier synthetic frame timestamp) so a
+    // queued real vsync frame cannot precede this synthetic commit.
+    final commitTs = lastSynthetic != null && lastSynthetic > systemTs
+        ? lastSynthetic
+        : systemTs;
+    binding.handleBeginFrame(commitTs);
+    await Future<void>.microtask(() {});
+    if (binding.schedulerPhase == SchedulerPhase.midFrameMicrotasks) {
+      binding.handleDrawFrame();
+    }
+    await Future<void>.microtask(() {});
+    return true;
+  }
+
   final maxDriveDuration = _maxAnimateDuration <= budget
       ? _maxAnimateDuration
       : budget;
@@ -180,19 +211,31 @@ Future<bool> _driveSyntheticFrames(
 
   while (driven == 0 || driveWatch.elapsed < maxDriveDuration) {
     if (binding.schedulerPhase != SchedulerPhase.idle) break;
-    var candidateTs = clock.estimatedRealTimeStamp!;
+    final systemTs = binding.currentSystemFrameTimeStamp;
+    clock.observeRealFrame(systemTs);
     final lastSynthetic = clock.lastSyntheticTimeStamp;
-    if (lastSynthetic != null && candidateTs <= lastSynthetic) {
+    final floorTs = lastSynthetic != null && lastSynthetic > systemTs
+        ? lastSynthetic
+        : systemTs;
+    var candidateTs = clock.laggedEstimatedRealTimeStamp!;
+    if (driven == 0 && (lastSynthetic == null || systemTs > lastSynthetic)) {
+      if (candidateTs < floorTs) {
+        candidateTs = floorTs;
+      }
+    } else if (lastSynthetic != null && candidateTs <= lastSynthetic) {
       final delta = lastSynthetic - candidateTs;
       final waitDuration = delta < _frameInterval
           ? delta + const Duration(milliseconds: 1)
           : _frameInterval;
       await Future<void>.delayed(waitDuration);
       if (binding.schedulerPhase != SchedulerPhase.idle) break;
-      candidateTs = clock.estimatedRealTimeStamp!;
+      clock.observeRealFrame(binding.currentSystemFrameTimeStamp);
+      candidateTs = clock.laggedEstimatedRealTimeStamp!;
       if (candidateTs <= lastSynthetic) {
         continue;
       }
+    } else if (candidateTs < floorTs) {
+      candidateTs = floorTs;
     }
 
     clock.lastSyntheticTimeStamp = candidateTs;
