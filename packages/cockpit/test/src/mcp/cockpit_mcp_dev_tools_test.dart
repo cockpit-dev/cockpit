@@ -498,6 +498,83 @@ void main() {
       expect(assetFile.readAsBytesSync(), pngBytes);
     },
   );
+
+  test(
+    'dev_world capture records failed network.body ops and skips continuing responses as truncated',
+    () async {
+      final stub = await _DevSupervisorStub.create();
+      addTearDown(stub.dispose);
+      stub.operationOutputs['network.read'] = <String, Object?>{
+        'entries': <Object?>[
+          CockpitNetworkEntry(
+            requestId: 'req-fail',
+            method: 'GET',
+            uri: 'https://api.example.com/failing',
+            startedAt: DateTime.utc(2026),
+            durationMs: 12,
+            statusCode: 200,
+            responseBodyTruncated: true,
+          ).toJson(),
+          CockpitNetworkEntry(
+            requestId: 'req-partial',
+            method: 'GET',
+            uri: 'https://api.example.com/streaming',
+            startedAt: DateTime.utc(2026),
+            durationMs: 12,
+            statusCode: 200,
+            responseBodyPreview: '{"partial":',
+            responseBodyTruncated: true,
+          ).toJson(),
+        ],
+      };
+      stub.failOperationKinds.add('network.body');
+      final tools = <String, CockpitMcpTool>{
+        for (final tool in cockpitMcpDevTools(() async => stub.client))
+          tool.name: tool,
+      };
+      final failedCapture =
+          (await tools['dev_world']!.call(const <String, Object?>{
+                'workspaceId': 'ws-1',
+                'sessionId': 'sess-1',
+                'action': 'capture',
+              }))['structuredContent']!
+              as Map<String, Object?>;
+      expect(failedCapture['bodyFetchErrors'], hasLength(2));
+
+      stub.failOperationKinds.clear();
+      stub.operationOutputs['network.read'] = <String, Object?>{
+        'entries': <Object?>[
+          CockpitNetworkEntry(
+            requestId: 'req-partial',
+            method: 'GET',
+            uri: 'https://api.example.com/streaming',
+            startedAt: DateTime.utc(2026),
+            durationMs: 12,
+            statusCode: 200,
+            responseBodyPreview: '{"partial":',
+            responseBodyTruncated: false,
+          ).toJson(),
+        ],
+      };
+      stub.operationOutputs['network.body'] = const <String, Object?>{
+        'continuing': true,
+      };
+      final partialCapture =
+          (await tools['dev_world']!.call(const <String, Object?>{
+                'workspaceId': 'ws-1',
+                'sessionId': 'sess-1',
+                'action': 'capture',
+              }))['structuredContent']!
+              as Map<String, Object?>;
+      expect(partialCapture['ruleCount'], 0);
+      expect(partialCapture['skipped'], <Object?>[
+        <String, Object?>{
+          'uri': 'https://api.example.com/streaming',
+          'reason': 'truncated',
+        },
+      ]);
+    },
+  );
 }
 
 final class _DevSupervisorStub {
@@ -509,6 +586,7 @@ final class _DevSupervisorStub {
   final List<Map<String, Object?>> calls = <Map<String, Object?>>[];
   final Map<String, Map<String, Object?>> operationOutputs =
       <String, Map<String, Object?>>{};
+  final Set<String> failOperationKinds = <String>{};
   String? workspacePath;
   List<int>? artifactBytes;
 
@@ -588,21 +666,37 @@ final class _DevSupervisorStub {
               as Map<Object?, Object?>,
         );
         stub.calls.add(payload);
+        final kind = payload['kind']! as String;
+        final failed = stub.failOperationKinds.contains(kind);
         _writeJson(
           response,
           HttpStatus.ok,
           CockpitOperationResult(
             operationId: 'op-${stub.calls.length}',
-            kind: payload['kind']! as String,
+            kind: kind,
             workspaceId: 'ws-1',
             lifecycle: CockpitOperationLifecycle.completed,
-            outcome: CockpitOperationOutcome.succeeded,
+            outcome: failed
+                ? CockpitOperationOutcome.failed
+                : CockpitOperationOutcome.succeeded,
             submittedAt: now,
             startedAt: now,
             finishedAt: now,
-            output:
-                stub.operationOutputs[payload['kind']! as String] ??
-                const <String, Object?>{'ok': true},
+            output: failed
+                ? null
+                : stub.operationOutputs[kind] ??
+                      const <String, Object?>{'ok': true},
+            failure: failed
+                ? CockpitFailure(
+                    primary: CockpitApiError(
+                      code: 'bodyUnavailable',
+                      category: CockpitErrorCategory.application,
+                      message: 'Captured body missing.',
+                      retryable: false,
+                      responsibleLayer: CockpitResponsibleLayer.application,
+                    ),
+                  )
+                : null,
           ).toJson(),
         );
         return;

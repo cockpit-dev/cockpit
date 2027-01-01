@@ -107,10 +107,15 @@ CockpitLeafCommand cockpitDoctorCommand(
     final macOS = isMacOS ?? Platform.isMacOS;
     final windows = isWindows ?? Platform.isWindows;
     final runner = processRunner ?? _defaultProcessRunner;
-    final projectRoot = fileSystem.pathContext.normalize(
-      fileSystem.pathContext.absolute(
-        arguments.option('dir') ?? runtime.workingDirectory,
-      ),
+    final pathContext = fileSystem.pathContext;
+    final rawDir = arguments.option('dir');
+    final resolvedDir = rawDir == null
+        ? runtime.workingDirectory
+        : pathContext.isAbsolute(rawDir)
+        ? rawDir
+        : pathContext.join(runtime.workingDirectory, rawDir);
+    final projectRoot = pathContext.normalize(
+      pathContext.absolute(resolvedDir),
     );
 
     CockpitProjectLayout? layout;

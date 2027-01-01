@@ -160,7 +160,10 @@ final class CockpitDaemonCommand extends Command<int> {
           }
           if (format == CockpitCliFormat.json ||
               format == CockpitCliFormat.yaml ||
-              format == CockpitCliFormat.path) {
+              format == CockpitCliFormat.path ||
+              format == CockpitCliFormat.none ||
+              (format == CockpitCliFormat.lon &&
+                  arguments.wasParsed('format'))) {
             throw const FormatException(
               '--follow requires --format jsonl or default text output.',
             );
@@ -246,22 +249,35 @@ Future<void> _followDaemonLog(
   }
 
   var offset = 0;
-  final pending = StringBuffer();
+  final pendingBytes = <int>[];
 
   void emitLine(String line) {
     if (line.length <= _followLogLineLimitChars) {
       emit(line);
       return;
     }
-    emit(
-      '…[truncated]${line.substring(line.length - _followLogLineLimitChars)}',
+    var start = line.length - _followLogLineLimitChars;
+    final first = line.codeUnitAt(start);
+    if (first >= 0xDC00 && first <= 0xDFFF && start + 1 < line.length) {
+      start += 1;
+    }
+    emit('…[truncated]${line.substring(start)}');
+  }
+
+  String decodeLine(List<int> bytes, int start, int end) {
+    final trimmedEnd = end > start && bytes[end - 1] == 0x0D ? end - 1 : end;
+    return utf8.decode(
+      start == 0 && trimmedEnd == bytes.length
+          ? bytes
+          : bytes.sublist(start, trimmedEnd),
+      allowMalformed: true,
     );
   }
 
   Future<void> readAppended({required bool initial}) async {
     if (!await file.exists()) {
       offset = 0;
-      pending.clear();
+      pendingBytes.clear();
       return;
     }
     final handle = await file.open();
@@ -276,24 +292,27 @@ Future<void> _followDaemonLog(
             await handle.setPosition(startOffset);
           }
           final bytes = await handle.read(length - startOffset);
-          var text = utf8.decode(bytes, allowMalformed: true);
+          var scanStart = 0;
           if (startOffset > 0) {
-            final firstNewline = text.indexOf('\n');
-            text = firstNewline < 0 ? '' : text.substring(firstNewline + 1);
+            final firstNewline = bytes.indexOf(0x0A);
+            scanStart = firstNewline < 0 ? bytes.length : firstNewline + 1;
           }
-          final endsWithNewline = text.endsWith('\n');
-          final lines = const LineSplitter().convert(text);
-          final completeLines = endsWithNewline || lines.isEmpty
-              ? lines
-              : lines.sublist(0, lines.length - 1);
+          final completeLines = <String>[];
+          var lineStart = scanStart;
+          for (var i = scanStart; i < bytes.length; i += 1) {
+            if (bytes[i] == 0x0A) {
+              completeLines.add(decodeLine(bytes, lineStart, i));
+              lineStart = i + 1;
+            }
+          }
           final start = completeLines.length > initialLines
               ? completeLines.length - initialLines
               : 0;
           for (var i = start; i < completeLines.length; i += 1) {
             emitLine(completeLines[i]);
           }
-          if (!endsWithNewline && lines.isNotEmpty) {
-            pending.write(lines.last);
+          if (lineStart < bytes.length) {
+            pendingBytes.addAll(bytes.sublist(lineStart));
           }
         }
         offset = length;
@@ -302,7 +321,7 @@ Future<void> _followDaemonLog(
 
       if (length < offset) {
         offset = 0;
-        pending.clear();
+        pendingBytes.clear();
       }
       if (length == offset) {
         return;
@@ -313,18 +332,16 @@ Future<void> _followDaemonLog(
       if (chunk.isEmpty) {
         return;
       }
-      final combined =
-          '${pending.toString()}${utf8.decode(chunk, allowMalformed: true)}';
-      pending.clear();
-      final parts = combined.split('\n');
-      final trailing = parts.removeLast();
-      for (final line in parts) {
-        emitLine(
-          line.endsWith('\r') ? line.substring(0, line.length - 1) : line,
-        );
+      pendingBytes.addAll(chunk);
+      var lineStart = 0;
+      for (var i = 0; i < pendingBytes.length; i += 1) {
+        if (pendingBytes[i] == 0x0A) {
+          emitLine(decodeLine(pendingBytes, lineStart, i));
+          lineStart = i + 1;
+        }
       }
-      if (trailing.isNotEmpty) {
-        pending.write(trailing);
+      if (lineStart > 0) {
+        pendingBytes.removeRange(0, lineStart);
       }
     } finally {
       await handle.close();
@@ -340,14 +357,9 @@ Future<void> _followDaemonLog(
       ]);
       await readAppended(initial: false);
     }
-    if (pending.isNotEmpty) {
-      final finalLine = pending.toString();
-      pending.clear();
-      emitLine(
-        finalLine.endsWith('\r')
-            ? finalLine.substring(0, finalLine.length - 1)
-            : finalLine,
-      );
+    if (pendingBytes.isNotEmpty) {
+      emitLine(decodeLine(pendingBytes, 0, pendingBytes.length));
+      pendingBytes.clear();
     }
   } finally {
     timeoutTimer?.cancel();

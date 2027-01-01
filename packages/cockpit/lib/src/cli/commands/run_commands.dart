@@ -63,7 +63,13 @@ final class CockpitCaseCommand extends Command<int> {
             help: 'Input document format; inferred from the file, then JSON.',
           ),
         action: (arguments) async {
-          final file = File(arguments.option('file')!);
+          final rawFile = arguments.option('file')!;
+          final filePath = p.normalize(
+            p.isAbsolute(rawFile)
+                ? rawFile
+                : p.join(runtime.workingDirectory, rawFile),
+          );
+          final file = File(filePath);
           if (await file.length() > cockpitSupervisorMaximumResponseBytes) {
             throw const FormatException('Case document exceeds 1 MiB.');
           }
@@ -294,7 +300,13 @@ final class CockpitSuiteCommand extends Command<int> {
             help: 'Input document format; inferred from the file, then JSON.',
           ),
         action: (arguments) async {
-          final file = File(arguments.option('file')!);
+          final rawFile = arguments.option('file')!;
+          final filePath = p.normalize(
+            p.isAbsolute(rawFile)
+                ? rawFile
+                : p.join(runtime.workingDirectory, rawFile),
+          );
+          final file = File(filePath);
           if (await file.length() > cockpitSupervisorMaximumResponseBytes) {
             throw const FormatException('Suite document exceeds 1 MiB.');
           }

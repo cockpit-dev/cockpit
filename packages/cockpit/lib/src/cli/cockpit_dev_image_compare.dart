@@ -71,9 +71,18 @@ final class CockpitDevImageComparator {
     required String diffPath,
     required int pixelTolerance,
     required int maximumChangedPixels,
+    String? workingDirectory,
   }) async {
-    final actual = await _readPng(actualPath, 'actual screenshot');
-    final baseline = await _readPng(baselinePath, 'screenshot baseline');
+    final actual = await _readPng(
+      actualPath,
+      'actual screenshot',
+      workingDirectory: workingDirectory,
+    );
+    final baseline = await _readPng(
+      baselinePath,
+      'screenshot baseline',
+      workingDirectory: workingDirectory,
+    );
     final width = actual.image.width > baseline.image.width
         ? actual.image.width
         : baseline.image.width;
@@ -115,7 +124,11 @@ final class CockpitDevImageComparator {
         }
       }
     }
-    final diffEvidence = await _writePng(diffPath, img.encodePng(diff));
+    final diffEvidence = await _writePng(
+      diffPath,
+      img.encodePng(diff),
+      workingDirectory: workingDirectory,
+    );
     final dimensionMismatch =
         actual.image.width != baseline.image.width ||
         actual.image.height != baseline.image.height;
@@ -132,11 +145,20 @@ final class CockpitDevImageComparator {
     );
   }
 
+  String _resolvePath(String path, String? workingDirectory) => p.normalize(
+    p.isAbsolute(path)
+        ? path
+        : workingDirectory == null
+        ? p.absolute(path)
+        : p.join(workingDirectory, path),
+  );
+
   Future<({img.Image image, CockpitDevImageEvidence evidence})> _readPng(
     String path,
-    String label,
-  ) async {
-    final file = File(p.normalize(p.absolute(path)));
+    String label, {
+    String? workingDirectory,
+  }) async {
+    final file = File(_resolvePath(path, workingDirectory));
     if (!await file.exists()) {
       throw FileSystemException('$label not found.', path);
     }
@@ -164,16 +186,21 @@ final class CockpitDevImageComparator {
 
   Future<CockpitDevImageEvidence> _writePng(
     String path,
-    List<int> bytes,
-  ) async {
-    final destination = File(p.normalize(p.absolute(path)));
+    List<int> bytes, {
+    String? workingDirectory,
+  }) async {
+    final destination = File(_resolvePath(path, workingDirectory));
     await destination.parent.create(recursive: true);
     final temporary = File(
       '${destination.path}.part-$pid-${DateTime.now().microsecondsSinceEpoch}',
     );
     await temporary.writeAsBytes(bytes, flush: true);
-    if (await destination.exists()) await destination.delete();
-    await temporary.rename(destination.path);
+    try {
+      await temporary.rename(destination.path);
+    } on FileSystemException {
+      if (await temporary.exists()) await temporary.delete();
+      rethrow;
+    }
     return (await _readPng(destination.path, 'screenshot diff')).evidence;
   }
 }

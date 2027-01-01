@@ -252,7 +252,7 @@ final class CockpitDevWorldService {
             responseBody = fetched.text;
             responseBodyBytes = fetched.bytes;
             isBinary = fetched.isBinary;
-            truncated = false;
+            truncated = fetched.truncated;
           }
         }
         exchanges.add(
@@ -323,10 +323,8 @@ final class CockpitDevWorldService {
     );
   }
 
-  Future<({String? text, List<int>? bytes, bool isBinary})?> _fetchResponseBody(
-    CockpitCliSessionHandle session,
-    String requestId,
-  ) async {
+  Future<({String? text, List<int>? bytes, bool isBinary, bool truncated})?>
+  _fetchResponseBody(CockpitCliSessionHandle session, String requestId) async {
     final captured = await dev.invoke(
       session,
       'network.body',
@@ -340,6 +338,9 @@ final class CockpitDevWorldService {
       return null;
     }
     final output = captured.output;
+    if (output?['continuing'] == true) {
+      return (text: null, bytes: null, isBinary: false, truncated: true);
+    }
     final responsePart = output?['response'];
     final responseMap = responsePart is Map<Object?, Object?>
         ? responsePart
@@ -371,9 +372,10 @@ final class CockpitDevWorldService {
         text: decoded,
         bytes: isBinary ? bytes : null,
         isBinary: isBinary,
+        truncated: false,
       );
     } on FormatException {
-      return (text: null, bytes: bytes, isBinary: true);
+      return (text: null, bytes: bytes, isBinary: true, truncated: false);
     }
   }
 

@@ -379,7 +379,26 @@ def _run_desktop(
             env=env,
             label="cockpit doctor --format json",
         )
-        json.loads(doctor_proc.stdout)
+        doctor_payload = json.loads(doctor_proc.stdout)
+        if not isinstance(doctor_payload, dict):
+            raise RuntimeError(f"Expected doctor JSON object, got: {doctor_payload}")
+        if doctor_payload.get("healthy") is not True:
+            raise RuntimeError(f"Expected healthy cockpit doctor payload: {doctor_payload}")
+        summary = doctor_payload.get("summary")
+        if not isinstance(summary, dict) or summary.get("errors") != 0:
+            raise RuntimeError(f"Expected doctor summary with 0 errors: {doctor_payload}")
+        checks = doctor_payload.get("checks")
+        if not isinstance(checks, list) or not checks:
+            raise RuntimeError(f"Expected non-empty doctor checks list: {doctor_payload}")
+        for check in checks:
+            if (
+                not isinstance(check, dict)
+                or not check.get("id")
+                or check.get("status") not in ("ok", "warning", "error", "skipped")
+            ):
+                raise RuntimeError(f"Invalid doctor check entry: {check}")
+            if check.get("required") is True and check.get("status") == "error":
+                raise RuntimeError(f"Required doctor check failed: {check}")
 
     return {
         "mergedSmoke": {"tests": tests, "failures": failures, "errors": errors, **merge_artifacts},

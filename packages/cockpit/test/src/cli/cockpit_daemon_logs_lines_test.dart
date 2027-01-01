@@ -220,6 +220,84 @@ void main() {
       expect(stderr, contains('--follow requires --format jsonl'));
     },
   );
+
+  test(
+    'daemon logs --follow rejects --format none and explicit --format lon and preserves split UTF-8 bytes',
+    () async {
+      for (final format in const <String>['none', 'lon']) {
+        final stdout = StringBuffer();
+        final stderr = StringBuffer();
+        final runner = CockpitCommandRunner(
+          runtime: CockpitCliRuntime(
+            stdoutSink: stdout,
+            stderrSink: stderr,
+            clientProvider: () async => client,
+          ),
+        );
+        final exitCode = await runner.run(<String>[
+          'daemon',
+          'logs',
+          '--follow',
+          '--format',
+          format,
+        ]);
+        expect(exitCode, cockpitDataExitCode, reason: '--format $format');
+        expect(stderr.toString(), contains('--follow requires --format jsonl'));
+      }
+
+      final logFile = File('${home.path}${Platform.pathSeparator}daemon.log');
+      await logFile.writeAsBytes(utf8.encode('boot\n'));
+      final stdout = StringBuffer();
+      final stop = Completer<void>();
+      final runner = CommandRunner<int>('cockpit', 'test')
+        ..addCommand(
+          CockpitDaemonCommand(
+            CockpitCliRuntime(
+              stdoutSink: stdout,
+              stderrSink: StringBuffer(),
+              clientProvider: () async => client,
+            ),
+            followStopSignal: () => stop.future,
+            followPollInterval: const Duration(milliseconds: 10),
+          ),
+        );
+
+      final future = runner.run(const <String>[
+        'daemon',
+        'logs',
+        '--lines',
+        '1',
+        '--follow',
+      ]);
+      final fullBytes = utf8.encode('你好🚀世界\n');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      // Split right inside both 3-byte CJK and 4-byte emoji UTF-8 sequences.
+      await logFile.writeAsBytes(
+        fullBytes.sublist(0, 2),
+        mode: FileMode.append,
+        flush: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await logFile.writeAsBytes(
+        fullBytes.sublist(2, 8),
+        mode: FileMode.append,
+        flush: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await logFile.writeAsBytes(
+        fullBytes.sublist(8),
+        mode: FileMode.append,
+        flush: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      stop.complete();
+
+      expect(await future, cockpitSuccessExitCode);
+      final lines = const LineSplitter().convert(stdout.toString());
+      expect(lines, <String>['boot', '你好🚀世界']);
+      expect(stdout.toString(), isNot(contains('\uFFFD')));
+    },
+  );
 }
 
 final class _NoopDirectorySyncer implements CockpitDirectorySyncer {

@@ -68,7 +68,12 @@ final class CockpitRootCommand extends Command<int> {
           ..addOption('path', mandatory: true)
           ..addOption('label'),
         action: (arguments) async {
-          final path = p.normalize(p.absolute(arguments.option('path')!));
+          final rawPath = arguments.option('path')!;
+          final path = p.normalize(
+            p.isAbsolute(rawPath)
+                ? rawPath
+                : p.join(runtime.workingDirectory, rawPath),
+          );
           final root = await (await runtime.client()).registerRoot(
             CockpitRootRegistration(
               path: await Directory(path).resolveSymbolicLinks(),
@@ -199,9 +204,12 @@ final class CockpitWorkspaceCommand extends Command<int> {
         action: (arguments) async {
           final requested =
               arguments.option('path') ?? runtime.workingDirectory;
-          final canonical = await Directory(
-            p.normalize(p.absolute(requested)),
-          ).resolveSymbolicLinks();
+          final resolved = p.normalize(
+            p.isAbsolute(requested)
+                ? requested
+                : p.join(runtime.workingDirectory, requested),
+          );
+          final canonical = await Directory(resolved).resolveSymbolicLinks();
           final workspace = await (await runtime.client()).registerWorkspace(
             CockpitWorkspaceRegistration(
               rootId: arguments.option('root-id')!,
@@ -223,9 +231,13 @@ final class CockpitWorkspaceCommand extends Command<int> {
           ..addOption('path', mandatory: true)
           ..addOption('expected-checkout-id', mandatory: true),
         action: (arguments) async {
-          final path = await Directory(
-            p.normalize(p.absolute(arguments.option('path')!)),
-          ).resolveSymbolicLinks();
+          final requested = arguments.option('path')!;
+          final resolved = p.normalize(
+            p.isAbsolute(requested)
+                ? requested
+                : p.join(runtime.workingDirectory, requested),
+          );
+          final path = await Directory(resolved).resolveSymbolicLinks();
           final workspace = await (await runtime.client()).rebindWorkspace(
             arguments.option('workspace-id')!,
             CockpitWorkspaceRebind(

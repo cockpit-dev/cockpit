@@ -834,13 +834,13 @@ final class CockpitDevRuntime {
       session = read.session;
       final result = read.result!;
       final output = result.output ?? const <String, Object?>{};
-      final targetIndex = _locatorResult(output);
+      final ok = _operationSucceeded(result);
       return writeOperation(
         action: 'tree',
         session: session,
         result: result,
-        state: _operationSucceeded(result)
-            ? <String, Object?>{'profile': 'brief', ...targetIndex}
+        state: ok
+            ? <String, Object?>{'profile': 'brief', ..._locatorResult(output)}
             : output,
         changed: read.changed,
       );
@@ -1991,7 +1991,9 @@ final class CockpitDevRuntime {
     String? next,
     int failureExitCode = cockpitDataExitCode,
   }) async {
-    if (!ok && runtime.usesPathOutput) {
+    if (!ok &&
+        (runtime.usesPathOutput ||
+            runtime.outputSelection.format == CockpitCliFormat.none)) {
       final failure = _pathOutputFailure(errors, action: action);
       runtime.error(
         code: failure.code,

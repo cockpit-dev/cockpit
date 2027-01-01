@@ -975,6 +975,199 @@ void main() {
       expect(exported.toDocument()['bodyFetchErrors'], hasLength(1));
     },
   );
+
+  test(
+    'supervised network.body continuing=true marks exchange truncated and skips it',
+    () async {
+      final service = CockpitInteractionRecordingService.forOperations(
+        sessionId: 'sess-1',
+        artifactReader:
+            ({
+              required String artifactId,
+              required String name,
+              required String mediaType,
+            }) async => throw StateError('must not download partial artifact'),
+        execute: (kind, _) async {
+          if (kind == 'recorder.export') {
+            return _succeeded(kind, <String, Object?>{
+              'session': CockpitInteractionRecordingSession(
+                sessionId: 'rec-1',
+                phase: CockpitRecorderPhase.stopped,
+                startedAt: DateTime.utc(2026),
+                stepCount: 0,
+              ).toJson(),
+              'steps': const <Object?>[],
+              'caseDocument': CockpitTestCase(
+                id: 'rec-case',
+                target: CockpitTestTargetRequirements(
+                  platform: 'flutter',
+                  targetKind: 'flutterApp',
+                  plane: CockpitTestPlane.semantic,
+                ),
+                steps: <CockpitTestStepTemplate>[
+                  CockpitTestStepTemplate(
+                    stepId: 'st1',
+                    operation: CockpitTestActionOperationTemplate(
+                      CockpitTestActionTemplate(
+                        kind: CockpitTestActionKind.tap,
+                        locator: CockpitTestLocatorTemplate(
+                          testId: CockpitTestTemplateValue.literal(
+                            'go',
+                            expectedType: CockpitTestValueType.string,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ).toJson(),
+              'caseYaml': 'schemaVersion: cockpit.test/v2\n',
+            });
+          }
+          if (kind == 'network.read') {
+            return _succeeded(kind, <String, Object?>{
+              'entries': <Object?>[
+                CockpitNetworkEntry(
+                  requestId: 'req-1',
+                  method: 'GET',
+                  uri: 'https://api.example.com/stream',
+                  startedAt: DateTime.utc(2026),
+                  durationMs: 10,
+                  statusCode: 200,
+                ).toJson(),
+              ],
+            });
+          }
+          if (kind == 'network.body') {
+            return _succeeded(kind, const <String, Object?>{
+              'continuing': true,
+            });
+          }
+          throw StateError('Unexpected op $kind');
+        },
+      );
+
+      final exported = await service.exportFlow(captureWorld: true);
+      expect(exported.worldCapture!.world.http, isEmpty);
+      expect(exported.worldCapture!.skipped.single.reason, 'truncated');
+    },
+  );
+
+  test(
+    'direct captured-body preserves base64 binary bytes and marks continuing responses truncated',
+    () async {
+      final pngBytes = <int>[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        final uri = request.uri;
+        switch ((request.method, uri.path)) {
+          case ('GET', '/recorder/export'):
+            request.response.write(
+              jsonEncode(<String, Object?>{
+                'session': CockpitInteractionRecordingSession(
+                  sessionId: 'rec-bin',
+                  phase: CockpitRecorderPhase.stopped,
+                  startedAt: DateTime.utc(2026),
+                  stepCount: 0,
+                ).toJson(),
+                'steps': const <Object?>[],
+                'caseDocument': CockpitTestCase(
+                  id: 'rec-bin',
+                  target: CockpitTestTargetRequirements(
+                    platform: 'flutter',
+                    targetKind: 'flutterApp',
+                    plane: CockpitTestPlane.semantic,
+                  ),
+                  steps: <CockpitTestStepTemplate>[
+                    CockpitTestStepTemplate(
+                      stepId: 'st1',
+                      operation: CockpitTestActionOperationTemplate(
+                        CockpitTestActionTemplate(
+                          kind: CockpitTestActionKind.tap,
+                          locator: CockpitTestLocatorTemplate(
+                            testId: CockpitTestTemplateValue.literal(
+                              'go',
+                              expectedType: CockpitTestValueType.string,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ).toJson(),
+                'caseYaml': 'schemaVersion: cockpit.test/v2\n',
+              }),
+            );
+          case ('GET', '/snapshot'):
+            request.response.write(
+              jsonEncode(
+                CockpitSnapshot(
+                  routeName: '/home',
+                  network: CockpitNetworkSnapshot(
+                    totalEntryCount: 2,
+                    capturedEntryCount: 2,
+                    failureCount: 0,
+                    entries: <CockpitNetworkEntry>[
+                      CockpitNetworkEntry(
+                        requestId: 'bin-1',
+                        method: 'GET',
+                        uri: 'https://api.example.com/icon.png',
+                        startedAt: DateTime.utc(2026),
+                        durationMs: 10,
+                        statusCode: 200,
+                        responseHeaders: const <String, String>{
+                          'content-type': 'image/png',
+                        },
+                      ),
+                      CockpitNetworkEntry(
+                        requestId: 'part-1',
+                        method: 'GET',
+                        uri: 'https://api.example.com/partial',
+                        startedAt: DateTime.utc(2026),
+                        durationMs: 10,
+                        statusCode: 200,
+                      ),
+                    ],
+                  ),
+                ).toJson(),
+              ),
+            );
+          case ('GET', '/network/captured-body'):
+            if (uri.queryParameters['requestId'] == 'bin-1') {
+              request.response.write(
+                jsonEncode(<String, Object?>{
+                  'body': base64Encode(pngBytes),
+                  'isBinary': true,
+                  'encoding': 'base64',
+                }),
+              );
+            } else {
+              request.response.write(
+                jsonEncode(const <String, Object?>{'continuing': true}),
+              );
+            }
+          default:
+            request.response.statusCode = HttpStatus.notFound;
+        }
+        await request.response.close();
+      });
+
+      final service = CockpitInteractionRecordingService.forBaseUri(
+        Uri.parse('http://127.0.0.1:${server.port}'),
+      );
+      final exported = await service.exportFlow(
+        captureWorld: true,
+        worldCaptureConfig: const CockpitWorldCaptureConfig(
+          includeBinary: true,
+          includeAssets: true,
+        ),
+      );
+      expect(exported.worldCapture!.assets, hasLength(1));
+      expect(exported.worldCapture!.assets.single.bytes, pngBytes);
+      expect(exported.worldCapture!.skipped.single.reason, 'truncated');
+    },
+  );
 }
 
 CockpitOperationResult _succeeded(String kind, Map<String, Object?> output) {

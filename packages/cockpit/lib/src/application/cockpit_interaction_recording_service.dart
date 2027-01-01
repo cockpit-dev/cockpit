@@ -198,6 +198,7 @@ final class CockpitInteractionRecordingService {
        _sessionId = sessionId,
        _client = null,
        _authToken = '',
+       _requestTimeout = const Duration(seconds: 30),
        _artifactReader = artifactReader,
        _httpExchangeProvider = httpExchangeProvider;
 
@@ -213,17 +214,20 @@ final class CockpitInteractionRecordingService {
       requestTimeout: requestTimeout,
     ),
     authToken: authToken,
+    requestTimeout: requestTimeout,
     httpExchangeProvider: httpExchangeProvider,
   );
 
   CockpitInteractionRecordingService._direct(
     CockpitRemoteSessionClient client, {
     String authToken = '',
+    Duration requestTimeout = const Duration(seconds: 30),
     CockpitRecorderHttpExchangeProvider? httpExchangeProvider,
   }) : _execute = null,
        _sessionId = null,
        _client = client,
        _authToken = authToken,
+       _requestTimeout = requestTimeout,
        _artifactReader = null,
        _httpExchangeProvider = httpExchangeProvider;
 
@@ -231,6 +235,7 @@ final class CockpitInteractionRecordingService {
   final String? _sessionId;
   final CockpitRemoteSessionClient? _client;
   final String _authToken;
+  final Duration _requestTimeout;
   final CockpitRecorderArtifactReader? _artifactReader;
   final CockpitRecorderHttpExchangeProvider? _httpExchangeProvider;
 
@@ -537,7 +542,7 @@ final class CockpitInteractionRecordingService {
             responseBody = captured.text;
             responseBodyBytes = captured.bytes;
             isBinary = captured.isBinary;
-            truncated = false;
+            truncated = captured.truncated;
           }
         }
         exchanges.add(
@@ -592,7 +597,7 @@ final class CockpitInteractionRecordingService {
           responseBody = fetched.text;
           responseBodyBytes = fetched.bytes;
           isBinary = fetched.isBinary;
-          truncated = false;
+          truncated = fetched.truncated;
         }
       }
       exchanges.add(
@@ -613,7 +618,7 @@ final class CockpitInteractionRecordingService {
     return exchanges;
   }
 
-  Future<({String? text, List<int>? bytes, bool isBinary})?>
+  Future<({String? text, List<int>? bytes, bool isBinary, bool truncated})?>
   _fetchSupervisedBody(
     String requestId, {
     required Uri entryUri,
@@ -624,6 +629,9 @@ final class CockpitInteractionRecordingService {
         'requestId': requestId,
         'body': 'response',
       });
+      if (output['continuing'] == true) {
+        return (text: null, bytes: null, isBinary: false, truncated: true);
+      }
       final responsePart = output['response'];
       final responseMap = responsePart is Map<Object?, Object?>
           ? responsePart
@@ -652,9 +660,10 @@ final class CockpitInteractionRecordingService {
           text: decoded,
           bytes: isBinary ? bytes : null,
           isBinary: isBinary,
+          truncated: false,
         );
       } on FormatException {
-        return (text: null, bytes: bytes, isBinary: true);
+        return (text: null, bytes: bytes, isBinary: true, truncated: false);
       }
     } on Object catch (error) {
       bodyFetchErrors.add(<String, Object?>{
@@ -666,14 +675,14 @@ final class CockpitInteractionRecordingService {
     }
   }
 
-  Future<({String? text, List<int>? bytes, bool isBinary})?>
+  Future<({String? text, List<int>? bytes, bool isBinary, bool truncated})?>
   _fetchDirectCapturedBody(
     Uri baseUri,
     String requestId, {
     required Uri entryUri,
     required List<Map<String, Object?>> bodyFetchErrors,
   }) async {
-    final client = HttpClient();
+    final client = HttpClient()..connectionTimeout = _requestTimeout;
     try {
       final uri = baseUri.resolveUri(
         Uri(
@@ -681,13 +690,13 @@ final class CockpitInteractionRecordingService {
           queryParameters: <String, String>{'requestId': requestId},
         ),
       );
-      final request = await client.getUrl(uri);
+      final request = await client.getUrl(uri).timeout(_requestTimeout);
       if (_authToken.isNotEmpty) {
         request.headers.set('x-cockpit-token', _authToken);
       }
-      final response = await request.close();
+      final response = await request.close().timeout(_requestTimeout);
       if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>();
+        await response.drain<void>().timeout(_requestTimeout);
         bodyFetchErrors.add(<String, Object?>{
           'requestId': requestId,
           'uri': entryUri.toString(),
@@ -697,7 +706,9 @@ final class CockpitInteractionRecordingService {
         });
         return null;
       }
-      final decoded = jsonDecode(await utf8.decoder.bind(response).join());
+      final decoded = jsonDecode(
+        await utf8.decoder.bind(response).join().timeout(_requestTimeout),
+      );
       if (decoded is! Map<Object?, Object?>) {
         bodyFetchErrors.add(<String, Object?>{
           'requestId': requestId,
@@ -706,10 +717,25 @@ final class CockpitInteractionRecordingService {
         });
         return null;
       }
-      final body = decoded['body'];
+      final truncated =
+          decoded['continuing'] == true ||
+          decoded['truncated'] == true ||
+          decoded['responseBodyTruncated'] == true;
+      if (truncated) {
+        return (text: null, bytes: null, isBinary: false, truncated: true);
+      }
+      final body = decoded['body'] ?? decoded['responseBody'];
       if (body is String) {
         final isBinary = decoded['isBinary'] == true || body.contains('\u0000');
-        return (text: body, bytes: null, isBinary: isBinary);
+        final isBase64 = decoded['encoding'] == 'base64';
+        return (
+          text: isBase64 ? null : body,
+          bytes: isBinary
+              ? (isBase64 ? base64Decode(body) : utf8.encode(body))
+              : null,
+          isBinary: isBinary,
+          truncated: false,
+        );
       }
       return null;
     } on Object catch (error) {

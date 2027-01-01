@@ -1,8 +1,11 @@
 import 'cockpit_mcp_feature_category.dart';
 import 'cockpit_mcp_feature_descriptor.dart';
+import 'cockpit_mcp_resource_definition.dart';
+import 'cockpit_mcp_tool_definition.dart';
 
 enum CockpitMcpProfile {
   core,
+  readonly,
   dart,
   flutter,
   app,
@@ -21,6 +24,7 @@ final class CockpitMcpFeatureConfiguration {
   const CockpitMcpFeatureConfiguration({
     this.enabledNames = const <String>{},
     this.disabledNames = const <String>{},
+    this.readOnlyOnly = false,
   });
 
   factory CockpitMcpFeatureConfiguration.forProfile(
@@ -30,6 +34,7 @@ final class CockpitMcpFeatureConfiguration {
   }) {
     final profileNames = switch (profile) {
       CockpitMcpProfile.core => const <String>{},
+      CockpitMcpProfile.readonly => const <String>{'all'},
       CockpitMcpProfile.dart => const <String>{'dart'},
       CockpitMcpProfile.flutter => const <String>{'dart', 'flutter'},
       CockpitMcpProfile.app => const <String>{'app'},
@@ -39,13 +44,24 @@ final class CockpitMcpFeatureConfiguration {
     return CockpitMcpFeatureConfiguration(
       enabledNames: <String>{...profileNames, ...enabledNames},
       disabledNames: disabledNames,
+      readOnlyOnly: profile == CockpitMcpProfile.readonly,
     );
   }
 
   final Set<String> enabledNames;
   final Set<String> disabledNames;
+  final bool readOnlyOnly;
 
   bool isEnabled(CockpitMcpFeatureDescriptor definition) {
+    if (readOnlyOnly) {
+      if (definition is CockpitMcpToolDefinition) {
+        if (!definition.annotations.readOnly) {
+          return false;
+        }
+      } else if (definition is! CockpitMcpResourceDefinition) {
+        return false;
+      }
+    }
     if (disabledNames.contains(definition.name)) {
       return false;
     }

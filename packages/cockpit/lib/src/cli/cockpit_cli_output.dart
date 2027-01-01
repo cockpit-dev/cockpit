@@ -129,36 +129,49 @@ final class CockpitCliOutputRenderer {
     required String command,
     required Object? data,
     required CockpitCliOutputView view,
-  }) => cockpitCompactJsonText(
-    _semanticValue(command: command, data: data, view: view),
+  }) => _renderEncoded(
+    command: command,
+    data: data,
+    view: view,
+    encode: cockpitCompactJsonText,
   );
 
   String renderYaml({
     required String command,
     required Object? data,
     required CockpitCliOutputView view,
-  }) {
-    final editor = YamlEditor('');
-    editor.update(
-      const <Object?>[],
-      _semanticValue(command: command, data: data, view: view),
-    );
-    return editor.toString();
-  }
+  }) => _renderEncoded(
+    command: command,
+    data: data,
+    view: view,
+    encode: _encodeYaml,
+  );
 
   String renderAi({
     required String command,
     required Object? data,
     required CockpitCliOutputView view,
-  }) => lon.encode(_semanticValue(command: command, data: data, view: view));
+  }) => _renderEncoded(
+    command: command,
+    data: data,
+    view: view,
+    encode: lon.encode,
+  );
 
-  Object? _semanticValue({
+  String _encodeYaml(Object? value) {
+    final editor = YamlEditor('');
+    editor.update(const <Object?>[], value);
+    return editor.toString();
+  }
+
+  String _renderEncoded({
     required String command,
     required Object? data,
     required CockpitCliOutputView view,
+    required String Function(Object? value) encode,
   }) {
     if (view == CockpitCliOutputView.full) {
-      return cockpitCompactJsonValue(_conciseCliValue(data));
+      return encode(cockpitCompactJsonValue(_conciseCliValue(data)));
     }
     final isTree = command == 'dev.tree';
     final isInspect = command == 'dev.inspect';
@@ -237,15 +250,50 @@ final class CockpitCliOutputRenderer {
           ),
         ),
       );
-      if (utf8.encode(lon.encode(value)).length <= maximumBytes) return value;
+      final rendered = encode(value);
+      if (utf8.encode(rendered).length <= maximumBytes) return rendered;
     }
-    return cockpitCompactJsonValue(
-      _conciseCliValue(<String, Object?>{
-        'command': command,
-        'truncated': true,
-        'reason': 'outputBudgetExceeded',
-        'maximumBytes': maximumBytes,
-      }),
+    if (command == 'error' && data is Map<Object?, Object?>) {
+      final rawError = data['error'];
+      if (rawError is Map<Object?, Object?>) {
+        final baseError = _compactFailure(
+          rawError,
+          more: view == CockpitCliOutputView.more,
+        );
+        final rawMessage = '${baseError['message'] ?? ''}';
+        if (baseError['code'] is String) {
+          baseError['code'] = cockpitTruncateUtf16Safe(
+            baseError['code']! as String,
+            64,
+          );
+        }
+        baseError['truncated'] = true;
+        var maxMessage = min(rawMessage.length, maximumBytes);
+        while (true) {
+          baseError['message'] = maxMessage < rawMessage.length
+              ? '${cockpitTruncateUtf16Safe(rawMessage, maxMessage)}...'
+              : rawMessage;
+          final rendered = encode(
+            cockpitCompactJsonValue(
+              _conciseCliValue(<String, Object?>{'error': baseError}),
+            ),
+          );
+          if (utf8.encode(rendered).length <= maximumBytes || maxMessage == 0) {
+            return rendered;
+          }
+          maxMessage = maxMessage > 16 ? maxMessage ~/ 2 : 0;
+        }
+      }
+    }
+    return encode(
+      cockpitCompactJsonValue(
+        _conciseCliValue(<String, Object?>{
+          'command': command,
+          'truncated': true,
+          'reason': 'outputBudgetExceeded',
+          'maximumBytes': maximumBytes,
+        }),
+      ),
     );
   }
 
@@ -258,21 +306,19 @@ final class CockpitCliOutputRenderer {
     Map<String, Object?> details = const <String, Object?>{},
     CockpitCliOutputView view = CockpitCliOutputView.brief,
   }) {
-    return lon.encode(
-      _semanticValue(
-        command: 'error',
-        data: <String, Object?>{
-          'error': <String, Object?>{
-            'code': code,
-            'message': message,
-            'retryable': retryable,
-            'category': ?category,
-            'responsibleLayer': ?responsibleLayer,
-            if (details.isNotEmpty) 'details': details,
-          },
+    return renderAi(
+      command: 'error',
+      data: <String, Object?>{
+        'error': <String, Object?>{
+          'code': code,
+          'message': message,
+          'retryable': retryable,
+          'category': ?category,
+          'responsibleLayer': ?responsibleLayer,
+          if (details.isNotEmpty) 'details': details,
         },
-        view: view,
-      ),
+      },
+      view: view,
     );
   }
 }
@@ -618,15 +664,17 @@ void _rejectInlineArtifactContent(Object? value, {String path = r'$'}) {
   if (value case final Map<Object?, Object?> map) {
     for (final entry in map.entries) {
       final key = '${entry.key}';
+      final entryValue = entry.value;
       final normalized = key
           .replaceAll(RegExp('[^a-zA-Z0-9]'), '')
           .toLowerCase();
-      if (_inlineArtifactKeys.any(normalized.contains) && entry.value != null) {
+      if (_isInlineArtifactPayloadValue(entryValue) &&
+          _isInlineArtifactKey(normalized)) {
         throw FormatException(
           'Artifact or file content is forbidden in CLI output at $path.$key.',
         );
       }
-      _rejectInlineArtifactContent(entry.value, path: '$path.$key');
+      _rejectInlineArtifactContent(entryValue, path: '$path.$key');
     }
     return;
   }
@@ -642,6 +690,13 @@ void _rejectInlineArtifactContent(Object? value, {String path = r'$'}) {
     throw FormatException('Data URIs are forbidden in CLI output at $path.');
   }
 }
+
+bool _isInlineArtifactPayloadValue(Object? value) =>
+    value != null && value is! bool && value is! num;
+
+bool _isInlineArtifactKey(String normalized) => _inlineArtifactKeys.any(
+  (key) => normalized.endsWith(key) || normalized.endsWith('${key}s'),
+);
 
 const Set<String> _inlineArtifactKeys = <String>{
   'artifactpayload',
@@ -691,6 +746,19 @@ final class _ProjectionLimits {
   final int maximumDepth;
 }
 
+/// Truncates [text] to at most [maxCodeUnits] UTF-16 code units without
+/// splitting a surrogate pair.
+String cockpitTruncateUtf16Safe(String text, int maxCodeUnits) {
+  if (maxCodeUnits <= 0) return '';
+  if (text.length <= maxCodeUnits) return text;
+  var end = maxCodeUnits;
+  final last = text.codeUnitAt(end - 1);
+  if (last >= 0xD800 && last <= 0xDBFF) {
+    end -= 1;
+  }
+  return text.substring(0, end);
+}
+
 final class _Projection {
   _Projection(this.limits);
 
@@ -700,8 +768,12 @@ final class _Projection {
   Object? value(Object? source, String path, {int depth = 0}) {
     if (source is String) {
       if (source.length <= limits.maximumStringLength) return source;
-      omitted[path] = source.length - limits.maximumStringLength;
-      return '${source.substring(0, limits.maximumStringLength)}...';
+      final truncated = cockpitTruncateUtf16Safe(
+        source,
+        limits.maximumStringLength,
+      );
+      omitted[path] = source.length - truncated.length;
+      return '$truncated...';
     }
     if (source is List<Object?>) {
       if (depth >= limits.maximumDepth) {

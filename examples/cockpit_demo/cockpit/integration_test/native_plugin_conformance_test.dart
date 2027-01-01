@@ -105,8 +105,10 @@ void main() {
         recordingReport['postFinalizeStopState'] = postFinalize.state.name;
         expect(recordingReport['postFinalizeStopRejected'], isTrue);
       } else {
-        recordingReport['unavailableBranchTested'] = true;
-        recordingReport['reason'] = capabilities.supportsNativeRecording
+        final consentRequired = capabilities.supportsNativeRecording;
+        recordingReport['unavailableBranchTested'] = !consentRequired;
+        recordingReport['recordingSkipped'] = consentRequired;
+        recordingReport['reason'] = consentRequired
             ? 'recordingConsentRequired'
             : 'recordingUnavailable';
         // MediaProjection/screen-recording prompts belong to the host/system

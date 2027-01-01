@@ -487,7 +487,7 @@ Future<int> _verifyExportedDocuments(
           'Replay verification cannot run because no export verifier is '
           'configured.',
     );
-    return 1;
+    return cockpitUnavailableExitCode;
   }
   final outcome = await exportVerifier(
     CockpitRecordVerificationInput(

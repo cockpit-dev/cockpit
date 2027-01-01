@@ -10,6 +10,8 @@ final class CockpitMcpRootsTracker {
   final bool forceFallback;
 
   bool _clientSupportsRoots = false;
+  bool _disposed = false;
+  int _refreshGeneration = 0;
   final List<Root> _nativeRoots = <Root>[];
   final List<Root> _fallbackRoots = <Root>[];
   StreamSubscription<void>? _rootsChangedSubscription;
@@ -49,19 +51,25 @@ final class CockpitMcpRootsTracker {
     required CockpitMcpRootsReader readRoots,
     Stream<void>? rootsChanged,
   }) async {
-    await _rootsChangedSubscription?.cancel();
+    if (_disposed) return;
+    final bindGeneration = ++_refreshGeneration;
+    final previousSubscription = _rootsChangedSubscription;
+    _rootsChangedSubscription = null;
+    await previousSubscription?.cancel();
+    if (_disposed || bindGeneration != _refreshGeneration) return;
     _clientSupportsRoots = clientSupportsRoots;
 
     if (!fallbackActive) {
-      await _refresh(readRoots);
+      final applied = await _refresh(readRoots);
+      if (!applied || _disposed) return;
       _rootsChangedSubscription = rootsChanged?.listen((_) {
-        unawaited(_refresh(readRoots));
+        unawaited(_refresh(readRoots).catchError((Object _) => false));
       });
       return;
     }
 
     _nativeRoots.clear();
-    _changes.add(null);
+    _notifyChanged();
   }
 
   void addFallbackRoots(Iterable<Root> roots) {
@@ -76,7 +84,7 @@ final class CockpitMcpRootsTracker {
       }
     }
     if (changed) {
-      _changes.add(null);
+      _notifyChanged();
     }
   }
 
@@ -84,20 +92,36 @@ final class CockpitMcpRootsTracker {
     final before = _fallbackRoots.length;
     _fallbackRoots.removeWhere((root) => uris.contains(root.uri));
     if (_fallbackRoots.length != before) {
-      _changes.add(null);
+      _notifyChanged();
     }
   }
 
   Future<void> dispose() async {
-    await _rootsChangedSubscription?.cancel();
+    if (_disposed) return;
+    _disposed = true;
+    _refreshGeneration += 1;
+    final subscription = _rootsChangedSubscription;
+    _rootsChangedSubscription = null;
+    await subscription?.cancel();
     await _changes.close();
   }
 
-  Future<void> _refresh(CockpitMcpRootsReader readRoots) async {
+  Future<bool> _refresh(CockpitMcpRootsReader readRoots) async {
+    final generation = ++_refreshGeneration;
     final roots = await readRoots();
+    if (_disposed || generation != _refreshGeneration) {
+      return false;
+    }
     _nativeRoots
       ..clear()
       ..addAll(roots);
-    _changes.add(null);
+    _notifyChanged();
+    return true;
+  }
+
+  void _notifyChanged() {
+    if (!_disposed && !_changes.isClosed) {
+      _changes.add(null);
+    }
   }
 }

@@ -75,4 +75,38 @@ void main() {
       expect(result.changedPixelCount, 2);
     },
   );
+
+  test(
+    'resolves relative paths with spaces against workingDirectory and atomically overwrites existing diff',
+    () async {
+      final workDir = await Directory(
+        p.join(temporary.path, 'dir with spaces'),
+      ).create(recursive: true);
+      final image = img.Image(width: 2, height: 2);
+      img.fill(image, color: img.ColorRgba8(10, 20, 30, 255));
+      await File(
+        p.join(workDir.path, 'actual shot.png'),
+      ).writeAsBytes(img.encodePng(image));
+      await File(
+        p.join(workDir.path, 'base shot.png'),
+      ).writeAsBytes(img.encodePng(image));
+      final existingDiff = File(p.join(workDir.path, 'diff out.png'));
+      await existingDiff.writeAsBytes(const <int>[1, 2, 3]);
+
+      final result = await const CockpitDevImageComparator().compare(
+        actualPath: 'actual shot.png',
+        baselinePath: 'base shot.png',
+        diffPath: 'diff out.png',
+        pixelTolerance: 0,
+        maximumChangedPixels: 0,
+        workingDirectory: workDir.path,
+      );
+      expect(result.matched, isTrue);
+      expect(
+        result.diff.path,
+        p.normalize(await existingDiff.resolveSymbolicLinks()),
+      );
+      expect(await existingDiff.length(), greaterThan(3));
+    },
+  );
 }

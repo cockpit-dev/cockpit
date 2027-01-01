@@ -863,9 +863,18 @@ jobs:
         if: matrix.platform == 'macos'
         working-directory: examples/cockpit_demo/cockpit
         shell: bash
-        run: >-
-          flutter test --no-pub integration_test/native_plugin_conformance_test.dart
-          -d macos
+        run: |
+          set -euo pipefail
+          REPORT_PATH="$ACCEPTANCE_OUTPUT/native-conformance.json"
+          COCKPIT_NATIVE_REPORT_PATH="$REPORT_PATH" \
+            flutter drive --no-dds \
+            --driver=integration_test/driver.dart \
+            --target=integration_test/native_plugin_conformance_test.dart \
+            -d macos
+          python3 "$GITHUB_WORKSPACE/.github/scripts/validate-native-conformance-report.py" \
+            "$REPORT_PATH" \
+            --platform macos \
+            --allow-consent-skip
 
       - name: Run headless regression
         if: matrix.platform == 'linux' || matrix.platform == 'web'

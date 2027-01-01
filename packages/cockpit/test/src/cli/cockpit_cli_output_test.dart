@@ -3138,4 +3138,110 @@ void main() {
     );
     expect((mounted[1]! as Map<Object?, Object?>)['tap'], 'label');
   });
+
+  test(
+    'output budget measures actual rendered format and preserves bounded error summary',
+    () {
+      const renderer = CockpitCliOutputRenderer(briefMaximumBytes: 180);
+      final errorJson =
+          jsonDecode(
+                renderer.renderJson(
+                  command: 'error',
+                  data: <String, Object?>{
+                    'error': <String, Object?>{
+                      'code': 'boomError',
+                      'message': '你好🚀' * 120,
+                      'retryable': true,
+                      'details': <String, Object?>{'huge': 'z' * 500},
+                    },
+                  },
+                  view: CockpitCliOutputView.brief,
+                ),
+              )
+              as Map<String, Object?>;
+      final error = errorJson['error']! as Map<String, Object?>;
+      expect(error['code'], 'boomError');
+      expect(error['message'], isA<String>());
+      expect(error['message']! as String, isNotEmpty);
+      expect(error['partial'], isTrue);
+      expect(utf8.encode(jsonEncode(errorJson)).length, lessThanOrEqualTo(180));
+
+      final emojiClip = cockpitTruncateUtf16Safe('ab🚀cd', 3);
+      expect(emojiClip, 'ab');
+      expect(cockpitTruncateUtf16Safe('ab🚀cd', 4), 'ab🚀');
+      expect(cockpitTruncateUtf16Safe('你好世界', 2), '你好');
+    },
+  );
+
+  test(
+    'inline artifact filter permits benign metadata keys while rejecting payloads',
+    () async {
+      final stdout = StringBuffer();
+      final writer = CockpitCliOutputWriter(stdoutSink: stdout);
+      await writer.writeSuccess(
+        command: 'dev.inspect',
+        data: const <String, Object?>{
+          'isBase64': true,
+          'hasFileContent': false,
+          'fileContentType': 'text/plain',
+          'base64Length': 128,
+        },
+        selection: const CockpitCliOutputSelection(
+          format: CockpitCliFormat.json,
+          view: CockpitCliOutputView.full,
+        ),
+      );
+      expect(jsonDecode(stdout.toString()), containsPair('isBase64', true));
+
+      await expectLater(
+        writer.writeSuccess(
+          command: 'dev.screenshot',
+          data: const <String, Object?>{'base64': 'iVBORw0KGgoAAAANSUhEUg=='},
+          selection: const CockpitCliOutputSelection(
+            format: CockpitCliFormat.json,
+          ),
+        ),
+        throwsA(isA<FormatException>()),
+      );
+      await expectLater(
+        writer.writeSuccess(
+          command: 'dev.inspect',
+          data: const <String, Object?>{
+            'label': 'data:image/png;base64,iVBORw0KGgo=',
+          },
+          selection: const CockpitCliOutputSelection(
+            format: CockpitCliFormat.json,
+          ),
+        ),
+        throwsA(isA<FormatException>()),
+      );
+    },
+  );
+
+  test(
+    'writer handles Unicode/CJK/emoji and output paths with spaces',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('cockpit cli spaces ');
+      addTearDown(() async => dir.delete(recursive: true));
+      final stdout = StringBuffer();
+      final writer = CockpitCliOutputWriter(
+        stdoutSink: stdout,
+        workingDirectory: dir.path,
+      );
+      await writer.writeSuccess(
+        command: 'dev.type',
+        data: const <String, Object?>{'text': '你好🚀世界'},
+        selection: const CockpitCliOutputSelection(
+          format: CockpitCliFormat.json,
+          view: CockpitCliOutputView.full,
+          outputPath: 'sub dir/out file.json',
+        ),
+      );
+      final written = File('${dir.path}/sub dir/out file.json');
+      expect(await written.exists(), isTrue);
+      expect(jsonDecode(await written.readAsString()), <String, Object?>{
+        'text': '你好🚀世界',
+      });
+    },
+  );
 }

@@ -743,7 +743,10 @@ List<CockpitMcpTool> _runTools(
             case CockpitRunStreamEvent(:final event):
               nextSequence = event.sequence;
             case CockpitRunStreamGap(:final boundary):
-              nextSequence = boundary.requestedAfterSequence;
+              final resumed = boundary.earliestAvailableSequence - 1;
+              if (resumed > nextSequence) {
+                nextSequence = resumed;
+              }
             case CockpitRunStreamTerminal(:final afterSequence):
               nextSequence = afterSequence;
               complete = true;
@@ -1063,7 +1066,7 @@ void _only(Map<String, Object?> arguments, Set<String> allowed) {
 
 String _requiredString(Map<String, Object?> arguments, String name) {
   final value = arguments[name];
-  if (value is! String || value.isEmpty) {
+  if (value is! String || value.trim().isEmpty) {
     throw CockpitMcpError.invalidArguments('$name must be a non-empty string.');
   }
   return value;

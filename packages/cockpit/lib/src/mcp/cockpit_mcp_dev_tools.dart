@@ -373,7 +373,7 @@ CockpitMcpApiTool _devWorldTool(
       'Inspect, apply, clear, or capture a deterministic cockpit.world/v1 '
       'world for one live development session.',
   toolAnnotations: _devCommandWrite,
-  featureCategories: _devReadCategories,
+  featureCategories: _devCommandCategories,
   inputSchema: _schema(
     properties: <String, Object?>{
       'workspaceId': _string(),
@@ -589,6 +589,7 @@ CockpitMcpApiTool _devWorldTool(
                 );
                 if (bodyOp.lifecycle == CockpitOperationLifecycle.completed &&
                     bodyOp.outcome == CockpitOperationOutcome.succeeded) {
+                  final continuing = bodyOp.output?['continuing'] == true;
                   final ref =
                       ((bodyOp.output?['response']
                                   as Map<Object?, Object?>?)?['artifact']
@@ -597,7 +598,9 @@ CockpitMcpApiTool _devWorldTool(
                   final artifactId = ref?['artifactId'];
                   final artifactName = ref?['name'];
                   final mediaType = ref?['mediaType'];
-                  if (artifactId is String &&
+                  if (continuing) {
+                    truncated = true;
+                  } else if (artifactId is String &&
                       artifactName is String &&
                       mediaType is String) {
                     final tempDir = await Directory.systemTemp.createTemp(
@@ -636,6 +639,16 @@ CockpitMcpApiTool _devWorldTool(
                       }
                     }
                   }
+                } else {
+                  final failure = bodyOp.failure?.primary;
+                  bodyFetchErrors.add(<String, Object?>{
+                    'requestId': entry.requestId,
+                    'uri': entry.uri,
+                    'error': failure == null
+                        ? 'network.body did not complete '
+                              '(${bodyOp.outcome?.name ?? bodyOp.lifecycle.name}).'
+                        : '${failure.code}: ${failure.message}',
+                  });
                 }
               } on Object catch (error) {
                 bodyFetchErrors.add(<String, Object?>{

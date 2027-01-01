@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import '../application/cockpit_application_service_exception.dart';
 import '../supervisor/cockpit_supervisor_api_client.dart';
@@ -55,11 +56,20 @@ final class CockpitMcpApiTool extends CockpitMcpTool {
   Future<Map<String, Object?>> call(Map<String, Object?> arguments) async {
     try {
       final value = await _action(await client(), arguments);
-      if (utf8.encode(jsonEncode(value)).length >
-          cockpitSupervisorMaximumResponseBytes) {
-        throw const CockpitMcpError(
+      final encodedBytes = utf8.encode(jsonEncode(value)).length;
+      if (encodedBytes > cockpitSupervisorMaximumResponseBytes) {
+        throw CockpitMcpError(
           code: -32000,
           message: 'MCP tool output exceeds 1 MiB.',
+          data: <String, Object?>{
+            'code': 'outputTooLarge',
+            'actualBytes': encodedBytes,
+            'maxBytes': cockpitSupervisorMaximumResponseBytes,
+            'hint':
+                'Narrow output using smaller maxLines/maxErrors/maxEntries/limit '
+                'or view/profile: brief, or write large payloads via artifact_read '
+                'or CLI --save/--output.',
+          },
         );
       }
       return <String, Object?>{
@@ -89,8 +99,48 @@ final class CockpitMcpApiTool extends CockpitMcpTool {
       );
     } on FormatException catch (error) {
       throw CockpitMcpError.invalidArguments(error.message);
+    } on ArgumentError catch (error) {
+      throw CockpitMcpError.invalidArguments(
+        error.message?.toString() ?? error.toString(),
+        details: const <String, Object?>{
+          'code': 'invalidArgument',
+          'hint': 'Verify argument values and formats against inputSchema.',
+        },
+      );
+    } on StateError catch (error) {
+      throw CockpitMcpError.internal(
+        error.message,
+        details: const <String, Object?>{
+          'code': 'invalidState',
+          'hint': 'Check daemon, workspace, and session state before retrying.',
+        },
+      );
+    } on FileSystemException catch (error) {
+      throw CockpitMcpError.internal(
+        '${error.message}'
+        '${error.osError == null ? '' : ': ${error.osError!.message}'}',
+        details: <String, Object?>{
+          'code': 'fileSystemError',
+          if (error.path != null) 'path': error.path!,
+          'hint':
+              'Verify the path exists, is accessible, and is inside an allowed root.',
+        },
+      );
     }
   }
+}
+
+/// Truncates [text] to at most [maxCodeUnits] UTF-16 code units without
+/// splitting a surrogate pair.
+String _truncateUtf16Safe(String text, int maxCodeUnits) {
+  if (maxCodeUnits <= 0) return '';
+  if (text.length <= maxCodeUnits) return text;
+  var end = maxCodeUnits;
+  final last = text.codeUnitAt(end - 1);
+  if (last >= 0xD800 && last <= 0xDBFF) {
+    end -= 1;
+  }
+  return text.substring(0, end);
 }
 
 String cockpitMcpCompactToolSummary(
@@ -99,7 +149,7 @@ String cockpitMcpCompactToolSummary(
 ) {
   const maxLength = 512;
   String clip(String text, int limit) =>
-      text.length <= limit ? text : '${text.substring(0, limit - 3)}...';
+      text.length <= limit ? text : '${_truncateUtf16Safe(text, limit - 3)}...';
 
   final facts = <String>[];
   void add(String key, Object? candidate) {

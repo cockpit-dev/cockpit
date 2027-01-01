@@ -343,4 +343,81 @@ void main() {
       );
     },
   );
+
+  test(
+    'redacts numeric/boolean secrets and sensitive query params, handles duplicate queries, and reports assetsRequired',
+    () {
+      final result = cockpitBuildCapturedWorld(
+        worldName: 'edge-capture',
+        includeBinary: true,
+        includeAssets: false,
+        exchanges: <CockpitCapturedHttpExchange>[
+          CockpitCapturedHttpExchange(
+            method: 'GET',
+            uri: Uri.parse(
+              'https://api.example.com/items?tag=a&tag=b&api_key=live-key-1',
+            ),
+            statusCode: 200,
+            responseHeaders: const <String, String>{
+              'content-type': 'application/json',
+            },
+            responseBody: jsonEncode(<String, Object?>{
+              'pin': 1234,
+              'otp': 654321,
+              'cvv': 999,
+              'password': true,
+              'ok': true,
+            }),
+          ),
+          CockpitCapturedHttpExchange(
+            method: 'GET',
+            uri: Uri.parse(
+              'https://api.example.com/items?tag=a&tag=c&api_key=live-key-1',
+            ),
+            statusCode: 200,
+            responseHeaders: const <String, String>{
+              'content-type': 'application/json',
+            },
+            responseBody: '{"distinct":true}',
+          ),
+          CockpitCapturedHttpExchange(
+            method: 'GET',
+            uri: Uri.parse('https://api.example.com/blob.bin'),
+            statusCode: 200,
+            responseHeaders: const <String, String>{
+              'content-type': 'application/octet-stream',
+            },
+            responseBodyBytes: const <int>[0x89, 0x50, 0x4e, 0x47, 0xff],
+            isBinary: true,
+          ),
+        ],
+      );
+
+      expect(result.world.http, hasLength(2));
+      final first = result.world.http[0];
+      expect(first.query['tag'], 'a');
+      expect(first.query['api_key'], 'mock-key-1');
+      expect(first.times, isNull);
+      expect(first.json, <String, Object?>{
+        'pin': 'mock-token-1',
+        'otp': 'mock-token-2',
+        'cvv': 'mock-token-3',
+        'password': 'mock-password-1',
+        'ok': true,
+      });
+
+      final second = result.world.http[1];
+      expect(second.query['tag'], 'a');
+      expect(second.query['api_key'], 'mock-key-1');
+      expect(second.times, isNull);
+      expect(second.json, <String, Object?>{'distinct': true});
+
+      expect(result.skipped, hasLength(1));
+      expect(result.skipped.single.reason, 'assetsRequired');
+      expect(
+        cockpitDecodeWorld(result.yaml, path: 'edge.yaml'),
+        equals(result.world),
+      );
+    },
+  );
 }

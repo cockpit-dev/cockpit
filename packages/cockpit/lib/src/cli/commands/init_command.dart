@@ -159,7 +159,13 @@ CockpitLeafCommand cockpitInitCommand(
       help: 'Show files that would be created without writing them.',
     ),
   action: (arguments) async {
-    final targetDir = arguments.option('dir') ?? runtime.workingDirectory;
+    final context = fileSystem.pathContext;
+    final rawDir = arguments.option('dir');
+    final targetDir = rawDir == null
+        ? runtime.workingDirectory
+        : context.isAbsolute(rawDir)
+        ? rawDir
+        : context.join(runtime.workingDirectory, rawDir);
     final result = cockpitScaffoldProject(
       projectDirectory: targetDir,
       force: arguments.flag('force'),

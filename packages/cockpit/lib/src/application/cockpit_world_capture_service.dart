@@ -224,7 +224,12 @@ CockpitCapturedWorldResult cockpitBuildCapturedWorld({
           }
           bodyText = rawBody;
         } else {
-          skipped.add(CockpitCapturedWorldSkip(uri: uriText, reason: 'binary'));
+          skipped.add(
+            CockpitCapturedWorldSkip(
+              uri: uriText,
+              reason: includeBinary ? 'assetsRequired' : 'binary',
+            ),
+          );
           continue;
         }
       } else {
@@ -298,7 +303,8 @@ CockpitCapturedWorldResult cockpitBuildCapturedWorld({
 
     final normalizedHost = _normalizeHostForRule(uri);
     final port = _nonDefaultPort(uri, normalizedHost: normalizedHost);
-    final query = _extractQuery(uri);
+    final extractedQuery = _extractQuery(uri, placeholders);
+    final query = extractedQuery.ruleQuery;
 
     // Omit content-type when it equals the rule's implicit default.
     final implicitContentType = jsonPayload != null
@@ -317,7 +323,13 @@ CockpitCapturedWorldResult cockpitBuildCapturedWorld({
         : jsonPayload != null
         ? '$status|json|${jsonEncode(jsonPayload)}'
         : '$status|text|${bodyText ?? ''}';
-    final groupKey = _groupKey(method, normalizedHost, port, path, query);
+    final groupKey = _groupKey(
+      method,
+      normalizedHost,
+      port,
+      path,
+      extractedQuery.groupQuery,
+    );
     groups
         .putIfAbsent(groupKey, () => <_PreparedExchange>[])
         .add(
@@ -524,9 +536,10 @@ Object? _redactJsonValue(Object? value, _SecretPlaceholderMap placeholders) {
       }
       final child = entry.value;
       final prefix = _sensitivePlaceholderPrefix(key);
-      if (prefix != null && child is String) {
+      if (prefix != null &&
+          (child is String || child is num || child is bool)) {
         final normalized = _normalizeKey(key);
-        out[key] = placeholders.placeholderFor(prefix, normalized, child);
+        out[key] = placeholders.placeholderFor(prefix, normalized, '$child');
       } else {
         out[key] = _redactJsonValue(child, placeholders);
       }
@@ -659,23 +672,45 @@ int? _nonDefaultPort(Uri uri, {required String normalizedHost}) {
   return uri.port;
 }
 
-Map<String, String> _extractQuery(Uri uri) {
+({Map<String, String> ruleQuery, String groupQuery}) _extractQuery(
+  Uri uri,
+  _SecretPlaceholderMap placeholders,
+) {
   if (!uri.hasQuery) {
-    return const <String, String>{};
+    return (ruleQuery: const <String, String>{}, groupQuery: '');
   }
   try {
-    final out = <String, String>{};
-    for (final entry in uri.queryParameters.entries) {
-      if (entry.key.trim().isEmpty ||
-          entry.key.length > 256 ||
-          entry.value.length > 4096) {
+    final ruleQuery = <String, String>{};
+    final groupParts = <String>[];
+    final entries = uri.queryParametersAll.entries.toList()
+      ..sort((left, right) => left.key.compareTo(right.key));
+    for (final entry in entries) {
+      final key = entry.key;
+      if (key.trim().isEmpty || key.length > 256) {
         continue;
       }
-      out[entry.key] = entry.value;
+      final prefix = _sensitivePlaceholderPrefix(key);
+      final values = <String>[
+        for (final value in entry.value)
+          if (value.length <= 4096)
+            prefix != null
+                ? placeholders.placeholderFor(prefix, _normalizeKey(key), value)
+                : value,
+      ];
+      if (values.isEmpty) {
+        continue;
+      }
+      // CockpitWorldHttpRule.query is Map<String, String> and matches via
+      // queryParametersAll[key].contains(value); keep the first value for
+      // matching while preserving every value in the grouping key.
+      ruleQuery[key] = values.first;
+      for (final value in values) {
+        groupParts.add('$key=$value');
+      }
     }
-    return out;
+    return (ruleQuery: ruleQuery, groupQuery: groupParts.join('&'));
   } on FormatException {
-    return const <String, String>{};
+    return (ruleQuery: const <String, String>{}, groupQuery: '');
   }
 }
 
@@ -717,12 +752,8 @@ String _groupKey(
   String host,
   int? port,
   String path,
-  Map<String, String> query,
+  String queryPart,
 ) {
-  final queryKeys = query.keys.toList()..sort();
-  final queryPart = <String>[
-    for (final key in queryKeys) '$key=${query[key]}',
-  ].join('&');
   return '$method|${port == null ? host : '$host:$port'}|$path|$queryPart';
 }
 

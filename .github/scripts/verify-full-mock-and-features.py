@@ -2,6 +2,7 @@
 """Live Cockpit full mock matrix, dev CLI, MCP stdio, lease, and Record 2.0 gate."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -675,7 +676,42 @@ def _gate_b_mcp_stdio(
             )
             if "error" in resp or resp.get("result", {}).get("isError") is True:
                 raise RuntimeError(f"MCP tool '{tool_name}' failed: {resp}")
+            structured = resp.get("result", {}).get("structuredContent")
+            if not isinstance(structured, dict) or not structured:
+                raise RuntimeError(
+                    f"MCP tool '{tool_name}' returned empty structuredContent: {resp}"
+                )
+            if tool_name == "dev_diagnose":
+                for section in ("status", "ui", "errors", "logs", "network"):
+                    if not isinstance(structured.get(section), dict):
+                        raise RuntimeError(
+                            f"MCP dev_diagnose missing '{section}' section: {structured}"
+                        )
+            elif structured.get("lifecycle") != "completed" or structured.get("outcome") != "succeeded":
+                raise RuntimeError(
+                    f"MCP tool '{tool_name}' did not succeed cleanly: {structured}"
+                )
             next_id += 1
+        roots_resp = _mcp_exchange(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": next_id,
+                "method": "tools/call",
+                "params": {
+                    "name": "target_list",
+                    "arguments": {"workspaceId": workspace_id},
+                },
+            },
+            expect_id=next_id,
+        )
+        if "error" in roots_resp or roots_resp.get("result", {}).get("isError") is True:
+            raise RuntimeError(f"MCP target_list failed: {roots_resp}")
+        target_structured = roots_resp.get("result", {}).get("structuredContent")
+        if not isinstance(target_structured, dict) or not target_structured.get("items"):
+            raise RuntimeError(
+                f"MCP target_list returned empty items: {roots_resp}"
+            )
     finally:
         if proc.stdin:
             proc.stdin.close()
@@ -685,7 +721,88 @@ def _gate_b_mcp_stdio(
             proc.kill()
             proc.wait(timeout=5)
 
-    return {"devToolCount": len(EXPECTED_MCP_DEV_TOOLS), "calledTools": len(LIVE_MCP_READ_TOOLS)}
+    print("==> Gate B: smoke-check serve-mcp --profile readonly", flush=True)
+    ro_proc = subprocess.Popen(
+        [cockpit_bin, "serve-mcp", "--profile", "readonly"],
+        cwd=str(demo_dir),
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    try:
+        ro_init = _mcp_exchange(
+            ro_proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "cockpit-ci-readonly", "version": "1.0.0"},
+                },
+            },
+            expect_id=1,
+        )
+        if "error" in ro_init:
+            raise RuntimeError(f"Readonly MCP initialize failed: {ro_init}")
+        assert ro_proc.stdin is not None
+        ro_proc.stdin.write(
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+        )
+        ro_proc.stdin.flush()
+        ro_tools_resp = _mcp_exchange(
+            ro_proc,
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            expect_id=2,
+        )
+        if "error" in ro_tools_resp:
+            raise RuntimeError(f"Readonly MCP tools/list failed: {ro_tools_resp}")
+        ro_tool_names = {
+            t["name"]
+            for t in (ro_tools_resp.get("result", {}).get("tools") or [])
+            if isinstance(t, dict) and "name" in t
+        }
+        for required_ro in ("dev_inspect", "target_list"):
+            if required_ro not in ro_tool_names:
+                raise RuntimeError(
+                    f"Readonly MCP tools/list missing '{required_ro}': {sorted(ro_tool_names)}"
+                )
+        forbidden_mutating = sorted(
+            name
+            for name in (
+                "dev_command",
+                "dev_world",
+                "dev_goto",
+                "root_remove",
+                "case_run",
+                "operation_execute",
+                "artifact_read",
+            )
+            if name in ro_tool_names
+        )
+        if forbidden_mutating:
+            raise RuntimeError(
+                f"Readonly MCP tools/list leaked mutating tools: {forbidden_mutating}"
+            )
+    finally:
+        if ro_proc.stdin:
+            ro_proc.stdin.close()
+        try:
+            ro_proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            ro_proc.kill()
+            ro_proc.wait(timeout=5)
+
+    return {
+        "devToolCount": len(EXPECTED_MCP_DEV_TOOLS),
+        "calledTools": len(LIVE_MCP_READ_TOOLS) + 1,
+        "readonlyToolCount": len(ro_tool_names),
+    }
 
 
 def _gate_c_device_lease(
@@ -781,8 +898,15 @@ def _gate_e1_dev_commands(
     dev_tree = _run_json(
         cockpit_bin, ["dev", "tree"], cwd=demo_dir, env=env, label="dev tree"
     )
-    if not isinstance(dev_tree, dict) or not dev_tree:
-        raise RuntimeError(f"Expected non-empty dev tree dict, got: {dev_tree}")
+    tree_state = dev_tree.get("state") if isinstance(dev_tree, dict) else None
+    tree_path = tree_state.get("path") if isinstance(tree_state, dict) else None
+    if dev_tree.get("ok") is not True or not isinstance(tree_state, dict):
+        raise RuntimeError(f"Expected ok dev tree state dict, got: {dev_tree}")
+    if tree_path:
+        if not Path(tree_path).is_file() or Path(tree_path).stat().st_size == 0:
+            raise RuntimeError(f"dev tree artifact missing or empty: {dev_tree}")
+    elif not (tree_state.get("targets") or tree_state.get("nodes") or tree_state.get("total", 0) > 0):
+        raise RuntimeError(f"Expected non-empty dev tree nodes/artifact, got: {dev_tree}")
     dev_net = _run_json(
         cockpit_bin,
         ["dev", "network", "--limit", "5"],
@@ -790,8 +914,13 @@ def _gate_e1_dev_commands(
         env=env,
         label="dev network --limit 5",
     )
-    if not isinstance(dev_net, dict) or not any(
-        k in dev_net for k in ("summary", "route", "state")
+    net_state = dev_net.get("state") if isinstance(dev_net, dict) else None
+    if (
+        dev_net.get("ok") is not True
+        or not isinstance(net_state, dict)
+        or not isinstance(net_state.get("summary"), dict)
+        or not isinstance(net_state.get("entries"), list)
+        or len(net_state["entries"]) > 5
     ):
         raise RuntimeError(f"Unexpected dev network payload: {dev_net}")
     dev_watch = _run_json(
@@ -801,8 +930,15 @@ def _gate_e1_dev_commands(
         env=env,
         label="dev watch 300ms",
     )
-    if not isinstance(dev_watch, dict) or not dev_watch:
-        raise RuntimeError(f"Expected non-empty dev watch dict, got: {dev_watch}")
+    watch_state = dev_watch.get("state") if isinstance(dev_watch, dict) else None
+    if (
+        dev_watch.get("ok") is not True
+        or not isinstance(watch_state, dict)
+        or not isinstance(watch_state.get("samples"), int)
+        or watch_state["samples"] < 1
+        or not isinstance(watch_state.get("changes"), list)
+    ):
+        raise RuntimeError(f"Unexpected dev watch payload: {dev_watch}")
 
     restore_viewport = {
         "macos": "800x600",
@@ -816,8 +952,13 @@ def _gate_e1_dev_commands(
         env=env,
         label="dev viewport 900x640",
     )
-    if not isinstance(dev_vp, dict) or not dev_vp:
-        raise RuntimeError(f"Expected non-empty dev viewport dict, got: {dev_vp}")
+    vp_state = dev_vp.get("state") if isinstance(dev_vp, dict) else None
+    if (
+        dev_vp.get("ok") is not True
+        or not isinstance(vp_state, dict)
+        or vp_state.get("available") is not True
+    ):
+        raise RuntimeError(f"Unexpected dev viewport payload: {dev_vp}")
     dev("viewport", restore_viewport, label=f"Restore viewport {restore_viewport}")
 
     dev("goto", "/command-lab", label="Navigate to /command-lab")
@@ -1032,8 +1173,8 @@ def _gate_e2_management_cli(
         env=env,
         label="daemon logs --lines 5",
     )
-    if not isinstance(logs.get("lines"), list):
-        raise RuntimeError(f"Expected daemon logs list, got: {logs}")
+    if not isinstance(logs.get("lines"), list) or not logs["lines"]:
+        raise RuntimeError(f"Expected non-empty daemon logs list, got: {logs}")
     _run_json(
         cockpit_bin, ["daemon", "policy", "show"], cwd=demo_dir, env=env, label="daemon policy show"
     )
@@ -1131,16 +1272,24 @@ def _gate_e2_management_cli(
         label="target list",
     )
     target_items = targets.get("items") or []
-    if target_items:
-        target_id = target_items[0].get("target") or target_items[0].get("targetId")
-        if target_id:
-            _run_json(
-                cockpit_bin,
-                ["target", "get", "--workspace-id", str(workspace_id), "--target-id", str(target_id)],
-                cwd=demo_dir,
-                env=env,
-                label="target get",
-            )
+    if not target_items:
+        raise RuntimeError(
+            f"Expected at least one registered target after dev start, got: {targets}"
+        )
+    target_id = target_items[0].get("target") or target_items[0].get("targetId")
+    if not target_id:
+        raise RuntimeError(f"Target entry missing id: {target_items[0]}")
+    target_detail = _run_json(
+        cockpit_bin,
+        ["target", "get", "--workspace-id", str(workspace_id), "--target-id", str(target_id)],
+        cwd=demo_dir,
+        env=env,
+        label="target get",
+    )
+    if (target_detail.get("target") or target_detail.get("targetId")) != target_id:
+        raise RuntimeError(
+            f"target get did not return expected id '{target_id}': {target_detail}"
+        )
 
     _run_json(cockpit_bin, ["session", "show", "1"], cwd=demo_dir, env=env, label="session show 1")
     bound = _run_json(
@@ -1219,46 +1368,73 @@ def _gate_e2_management_cli(
     run_items = runs.get("items") or []
     if not isinstance(run_items, list):
         raise RuntimeError(f"Expected run list items array: {runs}")
+    run_checks = "skipped-no-supervisor-runs"
     if run_items:
         run_id = str(run_items[0].get("run") or run_items[0].get("runId") or "")
-        if run_id:
-            _run_json(
-                cockpit_bin, ["run", "get", "--run-id", run_id], cwd=demo_dir, env=env, label="run get"
-            )
-            _run_json(
+        if not run_id:
+            raise RuntimeError(f"Run entry missing id: {run_items[0]}")
+        _run_json(
+            cockpit_bin, ["run", "get", "--run-id", run_id], cwd=demo_dir, env=env, label="run get"
+        )
+        _run_json(
+            cockpit_bin,
+            ["run", "events", "--run-id", run_id, "--max-events", "5"],
+            cwd=demo_dir,
+            env=env,
+            label="run events",
+        )
+        artifacts = _run_json(
+            cockpit_bin,
+            ["artifact", "list", "--run-id", run_id],
+            cwd=demo_dir,
+            env=env,
+            label="artifact list",
+        )
+        art_items = artifacts.get("items") or []
+        if not art_items:
+            raise RuntimeError(f"Expected non-empty artifacts for run '{run_id}': {artifacts}")
+        art = art_items[0]
+        art_id = str(art.get("artifact") or art.get("artifactId") or "")
+        if not art_id:
+            raise RuntimeError(f"Artifact entry missing id: {art}")
+        art_out = output_dir / "artifact-read-sample"
+        _run(
+            [
                 cockpit_bin,
-                ["run", "events", "--run-id", run_id, "--max-events", "5"],
-                cwd=demo_dir,
-                env=env,
-                label="run events",
+                "artifact",
+                "read",
+                "--run-id",
+                run_id,
+                "--artifact-id",
+                art_id,
+                "--output",
+                str(art_out),
+            ],
+            cwd=demo_dir,
+            env=env,
+            label="artifact read",
+        )
+        if not art_out.is_file() or art_out.stat().st_size == 0:
+            raise RuntimeError(f"artifact read produced missing or empty file: {art_out}")
+        expected_size = art.get("sizeBytes") or art.get("bytes")
+        if isinstance(expected_size, int) and art_out.stat().st_size != expected_size:
+            raise RuntimeError(
+                f"artifact read size mismatch: got {art_out.stat().st_size}, expected {expected_size}"
             )
-            artifacts = _run_json(
-                cockpit_bin,
-                ["artifact", "list", "--run-id", run_id],
-                cwd=demo_dir,
-                env=env,
-                label="artifact list",
-            )
-            art_items = artifacts.get("items") or []
-            if art_items:
-                art_id = str(art_items[0].get("artifact") or art_items[0].get("artifactId") or "")
-                if art_id:
-                    _run(
-                        [
-                            cockpit_bin,
-                            "artifact",
-                            "read",
-                            "--run-id",
-                            run_id,
-                            "--artifact-id",
-                            art_id,
-                            "--output",
-                            str(output_dir / "artifact-read-sample"),
-                        ],
-                        cwd=demo_dir,
-                        env=env,
-                        label="artifact read",
-                    )
+        expected_sha = art.get("sha256")
+        if isinstance(expected_sha, str) and expected_sha:
+            actual_sha = hashlib.sha256(art_out.read_bytes()).hexdigest()
+            if actual_sha != expected_sha:
+                raise RuntimeError(
+                    f"artifact read sha256 mismatch: got {actual_sha}, expected {expected_sha}"
+                )
+        run_checks = "passed"
+    else:
+        print(
+            "==> NOTE: run list returned 0 Supervisor runs (verify runs in-process); "
+            "skipping run get/events/artifact read.",
+            flush=True,
+        )
 
     restarted = _run_json(
         cockpit_bin,
@@ -1275,7 +1451,12 @@ def _gate_e2_management_cli(
     if post_status.get("running") is not True:
         raise RuntimeError(f"Expected daemon healthy after restart, got: {post_status}")
 
-    return {"opCount": len(ops), "workspaceId": str(workspace_id), "runCount": len(run_items)}
+    return {
+        "opCount": len(ops),
+        "workspaceId": str(workspace_id),
+        "runCount": len(run_items),
+        "runChecks": run_checks,
+    }
 
 
 def _gate_d_record2(

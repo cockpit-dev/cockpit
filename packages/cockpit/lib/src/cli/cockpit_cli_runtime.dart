@@ -661,7 +661,7 @@ final class CockpitCliRuntime {
   }) {
     final boundedMessage = message.length <= 4096
         ? message
-        : '${message.substring(0, 4093)}...';
+        : '${cockpitTruncateUtf16Safe(message, 4093)}...';
     _outputWriter.writeError(
       code: code,
       message: boundedMessage,

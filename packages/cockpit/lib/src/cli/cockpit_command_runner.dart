@@ -106,7 +106,7 @@ final class CockpitCommandRunner {
   Map<String, Command<int>> get commands => _runner.commands;
 
   Future<int> run(List<String> arguments) async {
-    if (arguments.contains('--version')) {
+    if (arguments.isNotEmpty && arguments.first == '--version') {
       if (arguments.length != 1) {
         runtime.error(
           code: 'usage',

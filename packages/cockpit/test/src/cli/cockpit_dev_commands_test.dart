@@ -2361,6 +2361,149 @@ void main() {
       }
     },
   );
+
+  test(
+    'dev wheel and dev multi return exit 65 on extra positional args, and --version does not hijack subcommands',
+    () async {
+      final stderr = StringBuffer();
+      final stdout = StringBuffer();
+      final runner = CockpitCommandRunner(
+        runtime: CockpitCliRuntime(
+          stdoutSink: stdout,
+          stderrSink: stderr,
+          clientProvider: () async =>
+              throw StateError('Should fail parsing before connecting.'),
+        ),
+      );
+
+      final wheelExit = await runner.run(const <String>[
+        'dev',
+        'wheel',
+        'List',
+        'Extra',
+        '--dy',
+        '120',
+      ]);
+      expect(wheelExit, cockpitDataExitCode);
+      expect(stderr.toString(), contains('at most one target'));
+
+      stderr.clear();
+      final multiExit = await runner.run(const <String>[
+        'dev',
+        'multi',
+        'Canvas',
+        'Extra',
+        '--sequence',
+        '{"steps":[]}',
+      ]);
+      expect(multiExit, cockpitDataExitCode);
+      expect(stderr.toString(), contains('at most one selector'));
+
+      // `cockpit dev type --version` must NOT be intercepted as top-level --version.
+      stdout.clear();
+      stderr.clear();
+      final typeVersionExit = await runner.run(const <String>[
+        'dev',
+        'type',
+        '--version',
+      ]);
+      expect(typeVersionExit, isNot(cockpitSuccessExitCode));
+      expect(stdout.toString(), isEmpty);
+      expect(stderr.toString(), isNot(contains('cannot be combined')));
+      expect(stderr.toString(), contains('dev type requires'));
+
+      // `cockpit dev type -- --version` passes `--version` through as text
+      // without triggering the top-level version interceptor.
+      stdout.clear();
+      stderr.clear();
+      final escapedTypeVersionExit = await runner.run(const <String>[
+        'dev',
+        'type',
+        '--',
+        '--version',
+      ]);
+      expect(escapedTypeVersionExit, isNot(cockpitUsageExitCode));
+      expect(stdout.toString(), isEmpty);
+      expect(stderr.toString(), isNot(contains('cannot be combined')));
+
+      // Top-level `--version` still prints the version cleanly.
+      stdout.clear();
+      stderr.clear();
+      expect(
+        await runner.run(const <String>['--version']),
+        cockpitSuccessExitCode,
+      );
+      expect(stdout.toString().trim(), startsWith('cockpit '));
+    },
+  );
+
+  test(
+    'dev tree brief failure skips locator parsing and --format none writes failure to stderr',
+    () async {
+      final workDir = await Directory.systemTemp.createTemp(
+        'cockpit-dev-tree-fail-',
+      );
+      addTearDown(() => workDir.delete(recursive: true));
+      final stdout = StringBuffer();
+      final stderr = StringBuffer();
+      final runtime = CockpitCliRuntime(
+        workingDirectory: workDir.path,
+        stdoutSink: stdout,
+        stderrSink: stderr,
+        clientProvider: () async =>
+            throw StateError('No live client needed for unit test.'),
+        sessionHandleStoreProvider: () async =>
+            CockpitCliSessionHandleStore.file(
+              path: p.join(workDir.path, 'sessions.json'),
+              permissionHardener: const _NoopPermissionHardener(),
+              directorySyncer: const _NoopDirectorySyncer(),
+            ),
+      );
+      runtime.configureOutput(
+        command: 'dev.tree',
+        selection: const CockpitCliOutputSelection(
+          format: CockpitCliFormat.none,
+          view: CockpitCliOutputView.brief,
+        ),
+      );
+      final dev = CockpitDevRuntime(runtime);
+      final now = DateTime.utc(2026);
+      final exitCode = await dev.writeOperation(
+        action: 'tree',
+        session: CockpitCliSessionHandle(
+          handleId: '1',
+          workspaceId: 'ws-1',
+          sessionId: 'sess-1',
+          updatedAt: now,
+        ),
+        result: CockpitOperationResult(
+          operationId: 'op-fail',
+          kind: 'ui.inspect',
+          workspaceId: 'ws-1',
+          lifecycle: CockpitOperationLifecycle.completed,
+          outcome: CockpitOperationOutcome.failed,
+          submittedAt: now,
+          startedAt: now,
+          finishedAt: now,
+          failure: CockpitFailure(
+            primary: CockpitApiError(
+              code: 'sessionUnavailable',
+              category: CockpitErrorCategory.application,
+              message: 'Session closed mid-call.',
+              retryable: false,
+              responsibleLayer: CockpitResponsibleLayer.application,
+            ),
+          ),
+        ),
+        state: const <String, Object?>{'invalid': true},
+        changed: 'none',
+      );
+      expect(exitCode, cockpitDataExitCode);
+      expect(stdout.toString(), isEmpty);
+      expect(stderr.toString(), contains('sessionUnavailable'));
+      expect(stderr.toString(), contains('Session closed mid-call.'));
+    },
+  );
 }
 
 final class _DevCommandGroup extends Command<int> {

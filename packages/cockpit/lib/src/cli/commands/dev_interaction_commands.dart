@@ -120,10 +120,10 @@ CockpitLeafCommand cockpitDevWheelCommand(
     final interval = rawInterval == null
         ? null
         : _positiveDurationValue(rawInterval, 'interval');
-    final target = arguments.rest.isEmpty ? null : arguments.rest.single;
     if (arguments.rest.length > 1) {
       throw const FormatException('dev wheel accepts at most one target.');
     }
+    final target = arguments.rest.isEmpty ? null : arguments.rest.single;
     return _targetGestureAction(
       runtime,
       dev,
@@ -541,10 +541,10 @@ CockpitLeafCommand cockpitDevMultiTouchCommand(
     if (!sequence.containsKey('steps')) {
       throw const FormatException('Sequence must contain steps.');
     }
-    final selector = arguments.rest.isEmpty ? null : arguments.rest.single;
     if (arguments.rest.length > 1) {
       throw const FormatException('dev multi accepts at most one selector.');
     }
+    final selector = arguments.rest.isEmpty ? null : arguments.rest.single;
     return _targetGestureAction(
       runtime,
       dev,

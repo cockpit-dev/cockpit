@@ -70,7 +70,7 @@ final class CockpitDevScreenshotService {
             checkoutIdentity: session.checkoutIdentity!,
             handleId: session.handleId,
           )
-        : _pngPath(savePath, '--save');
+        : _pngPath(savePath, '--save', runtime.workingDirectory);
     final receipt = await (await runtime.client())
         .downloadDevelopmentArtifactToFile(
           workspaceId: session.workspaceId,
@@ -94,16 +94,20 @@ final class CockpitDevScreenshotService {
     );
     CockpitDevImageComparison? comparison;
     if (baselinePath != null) {
+      final resolvedBaseline = _resolvePath(
+        baselinePath,
+        runtime.workingDirectory,
+      );
       final resolvedDiff = diffPath == null
           ? p.join(
               p.dirname(actualPath),
               '${p.basenameWithoutExtension(actualPath)}.diff-'
               '${DateTime.now().toUtc().microsecondsSinceEpoch}.png',
             )
-          : _pngPath(diffPath, '--diff');
+          : _pngPath(diffPath, '--diff', runtime.workingDirectory);
       comparison = await const CockpitDevImageComparator().compare(
         actualPath: actualPath,
-        baselinePath: baselinePath,
+        baselinePath: resolvedBaseline,
         diffPath: resolvedDiff,
         pixelTolerance: pixelTolerance,
         maximumChangedPixels: maximumChangedPixels,
@@ -221,8 +225,11 @@ Map<String, Object?>? _surfaceState(Map<Object?, Object?> output) {
   return found;
 }
 
-String _pngPath(String value, String option) {
-  final path = p.normalize(p.absolute(value));
+String _resolvePath(String value, String workingDirectory) =>
+    p.normalize(p.isAbsolute(value) ? value : p.join(workingDirectory, value));
+
+String _pngPath(String value, String option, String workingDirectory) {
+  final path = _resolvePath(value, workingDirectory);
   if (p.extension(path).toLowerCase() != '.png') {
     throw FormatException('$option must name a .png file.');
   }

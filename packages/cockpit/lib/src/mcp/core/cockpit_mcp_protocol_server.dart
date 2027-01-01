@@ -60,13 +60,27 @@ final class CockpitMcpProtocolServer extends MCPServer
         );
       }
     }
-    initialized.then((_) async {
-      await _rootsTracker.bind(
-        clientSupportsRoots: clientCapabilities.roots != null,
-        readRoots: () async => (await listRoots(ListRootsRequest())).roots,
-        rootsChanged: rootsListChanged?.map((_) {}),
-      );
-    });
+    unawaited(
+      initialized
+          .then((_) async {
+            await _rootsTracker.bind(
+              clientSupportsRoots: clientCapabilities.roots != null,
+              readRoots: () async =>
+                  (await listRoots(ListRootsRequest())).roots,
+              rootsChanged: rootsListChanged?.map((_) {}),
+            );
+          })
+          .catchError((Object error) {
+            try {
+              log(
+                LoggingLevel.warning,
+                'Failed to bind MCP roots tracker: $error',
+              );
+            } on Object {
+              // Client channel may already be closed during disconnect.
+            }
+          }),
+    );
   }
 
   final List<CockpitMcpTool> _tools;

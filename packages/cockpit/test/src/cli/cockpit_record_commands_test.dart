@@ -869,6 +869,37 @@ void main() {
       expect(app.authTokens.length, greaterThanOrEqualTo(3));
     },
   );
+
+  test(
+    'record export --verify returns cockpitUnavailableExitCode when no verifier is configured',
+    () async {
+      app.useValidCaseDocument = true;
+      stdout.clear();
+      stderr.clear();
+      final unconfiguredRunner = CommandRunner<int>('cockpit', 'test')
+        ..addCommand(
+          CockpitRecordCommand(
+            CockpitCliRuntime(
+              workingDirectory: workingDirectory.path,
+              stdoutSink: stdout,
+              stderrSink: stderr,
+              clientProvider: () async => throw StateError('No supervisor'),
+            ),
+          ),
+        );
+      final exit = await unconfiguredRunner.run(<String>[
+        'record',
+        'export',
+        '--endpoint',
+        app.endpoint.toString(),
+        '--verify',
+        '--format',
+        'json',
+      ]);
+      expect(exit, cockpitUnavailableExitCode);
+      expect(stderr.toString(), contains('verificationUnavailable'));
+    },
+  );
 }
 
 const String _caseYaml = 'schemaVersion: cockpit.test/v2\nid: recorded-r1\n';
