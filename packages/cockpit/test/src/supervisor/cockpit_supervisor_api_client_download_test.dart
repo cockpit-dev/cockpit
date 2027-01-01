@@ -103,21 +103,21 @@ void main() {
   test(
     'steady chunked transfer succeeds beyond request and idle timeouts',
     () async {
-      final payload = List<int>.generate(600, (index) => index % 251);
+      final payload = List<int>.generate(700, (index) => index % 251);
       final digest = sha256.convert(payload).toString();
       server
         ..payload = payload
         ..chunkSize = 100
-        ..interChunkDelay = const Duration(milliseconds: 50);
+        ..interChunkDelay = const Duration(milliseconds: 90);
       final client = buildClient(
-        requestTimeout: const Duration(milliseconds: 120),
-        downloadIdleTimeout: const Duration(milliseconds: 220),
+        requestTimeout: const Duration(milliseconds: 300),
+        downloadIdleTimeout: const Duration(milliseconds: 350),
         downloadVerificationTimeout: const Duration(seconds: 2),
       );
       final destination = File(p.join(homeDirectory.path, 'artifact.bin'));
 
-      // 6 chunks with 50ms pauses => ~300ms total, > 120ms requestTimeout
-      // and > 220ms downloadIdleTimeout, while each chunk stays active.
+      // 7 chunks with 6x90ms pauses => ~540ms total, > 300ms requestTimeout
+      // and > 350ms downloadIdleTimeout, while each chunk stays active.
       final receipt = await client.downloadArtifactToFile(
         artifact: _artifact(payload.length, digest),
         destination: destination,
@@ -168,9 +168,9 @@ void main() {
     final digest = sha256.convert(payload).toString();
     server
       ..payload = payload
-      ..headerDelay = const Duration(milliseconds: 250);
+      ..headerDelay = const Duration(milliseconds: 1200);
     final client = buildClient(
-      requestTimeout: const Duration(milliseconds: 80),
+      requestTimeout: const Duration(milliseconds: 400),
       downloadIdleTimeout: const Duration(seconds: 5),
     );
     final destination = File(p.join(homeDirectory.path, 'slow-header.bin'));
