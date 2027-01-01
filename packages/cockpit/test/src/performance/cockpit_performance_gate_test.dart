@@ -23,12 +23,16 @@ maxPeakHeapRegressionRatio: 0.1
       final parsedLon = CockpitPerformanceBudget.parse(
         '{maxP95FrameMs: 16.67, maxJankRatio: 0.05}',
       );
+      final parsedNativeLon = CockpitPerformanceBudget.parse(
+        '{maxP95FrameMs:16.67 maxJankRatio:0.05}',
+      );
 
       expect(parsedYaml.maxP95FrameMs, 16.67);
       expect(parsedYaml.maxJankRatio, 0.05);
       expect(parsedYaml.maxP99RegressionRatio, 0.15);
       expect(parsedYaml.maxJankRegressionDelta, 0.02);
       expect(parsedJson.toJson(), parsedLon.toJson());
+      expect(parsedJson.toJson(), parsedNativeLon.toJson());
     });
 
     test('rejects unknown fields and invalid bounds', () {
@@ -92,7 +96,9 @@ maxPeakHeapRegressionRatio: 0.1
       expect(result.violations, isEmpty);
       expect(result.baselineRefreshRateHz, 120);
       expect(result.currentFrameBudgetMs, closeTo(8.3333, 0.001));
-      expect(result.toLonSummary(), contains('passed'));
+      final lonSummary = result.toLonSummary();
+      expect(lonSummary, contains('passed'));
+      expect(lonSummary, contains('metrics:[{'));
 
       final html = result.renderHtmlTrendTable(title: 'Smoke <Diff>');
       expect(html, contains('PASS'));

@@ -39,7 +39,7 @@ dependencies:
   image: ^4.8.0
   json_schema: ^5.2.2
   path: ^1.9.1
-  lon: ^1.0.1
+  lon: ^2.0.0
   process: ^5.0.3
   pub_semver: ^2.2.0
   source_span: ^1.10.1

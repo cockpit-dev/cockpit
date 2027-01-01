@@ -3244,4 +3244,79 @@ void main() {
       });
     },
   );
+
+  test('renders and parses LON v2 tables, tuples, and lexical scalars', () {
+    const renderer = CockpitCliOutputRenderer();
+    const threeRows = <String, Object?>{
+      'items': <Object?>[
+        <String, Object?>{
+          'id': 1,
+          'url': 'https://example.com/a',
+          'addr': <String, Object?>{'city': 'London', 'zip': 'W1'},
+          'mode': 'fast|safe',
+        },
+        <String, Object?>{
+          'id': 2,
+          'url': 'https://example.com/b',
+          'addr': <String, Object?>{'city': 'Paris', 'zip': '75001'},
+          'mode': 'slow|safe',
+          'note': 'vip',
+        },
+        <String, Object?>{
+          'id': 3,
+          'url': 'https://example.com/c',
+          'addr': <String, Object?>{'city': 'Tokyo', 'zip': '100'},
+          'mode': 'auto|safe',
+        },
+      ],
+      'flags': <Object?>[true, false, null],
+      'dot': '.',
+    };
+
+    final renderedThree = renderer.renderAi(
+      command: 'op.run',
+      data: threeRows,
+      view: CockpitCliOutputView.full,
+    );
+    expect(renderedThree, contains('items:[{id url addr(city zip) mode};'));
+    expect(renderedThree, contains('https://example.com/a'));
+    expect(renderedThree, contains('(London W1)'));
+    expect(renderedThree, contains('fast|safe'));
+    expect(renderedThree, contains('note:vip'));
+    expect(renderedThree, contains('flags:[true false null]'));
+    expect(renderedThree, contains('dot:"."'));
+    expect(lon.decode(renderedThree), threeRows);
+
+    const twoRows = <String, Object?>{
+      'items': <Object?>[
+        <String, Object?>{'id': 1, 'name': 'Ada'},
+        <String, Object?>{'id': 2, 'name': 'Bob'},
+      ],
+    };
+    final renderedTwo = renderer.renderAi(
+      command: 'op.run',
+      data: twoRows,
+      view: CockpitCliOutputView.full,
+    );
+    expect(renderedTwo, '{items:[{id:1 name:Ada},{id:2 name:Bob}]}');
+    expect(lon.decode(renderedTwo), twoRows);
+
+    final runtime = CockpitCliRuntime(
+      stdoutSink: StringBuffer(),
+      stderrSink: StringBuffer(),
+    );
+    expect(
+      runtime.structuredObject(
+        '{steps:[{id path};1 https://example.com/a;2 https://example.com/b] mode:a|b}',
+        null,
+      ),
+      <String, Object?>{
+        'steps': <Object?>[
+          <String, Object?>{'id': 1, 'path': 'https://example.com/a'},
+          <String, Object?>{'id': 2, 'path': 'https://example.com/b'},
+        ],
+        'mode': 'a|b',
+      },
+    );
+  });
 }

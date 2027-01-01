@@ -326,6 +326,38 @@ steps:
       ),
     );
   });
+
+  test(
+    'accepts LON v2 braced tables and rejects legacy v1 unbraced tables',
+    () {
+      const v2Source =
+          '{schemaVersion:cockpit.test/v2 kind:case id:tableCase '
+          'target:{platform:android targetKind:flutterApp plane:semantic} '
+          'steps:[{stepId action};'
+          's1 {type:tap locator:{testId:one}};'
+          's2 {type:tap locator:{testId:two}};'
+          's3 {type:tap locator:{testId:three}}]}';
+      final v2Result = compiler.compile(
+        v2Source,
+        format: CockpitDocumentFormat.lon,
+      );
+      expect(v2Result.isSuccess, isTrue, reason: _diagnostics(v2Result));
+      expect(v2Result.requireCase().testCase.steps, hasLength(3));
+
+      const v1Source =
+          '{schemaVersion:cockpit.test/v2 kind:case id:tableCase '
+          'target:{platform:android targetKind:flutterApp plane:semantic} '
+          'steps:[stepId action;'
+          's1 {type:tap locator:{testId:one}};'
+          's2 {type:tap locator:{testId:two}}]}';
+      final v1Result = compiler.compile(
+        v1Source,
+        format: CockpitDocumentFormat.lon,
+      );
+      expect(v1Result.isSuccess, isFalse);
+      expect(v1Result.diagnostics.single.code, 'parseFailed');
+    },
+  );
 }
 
 String _caseSource({
