@@ -5461,7 +5461,7 @@ final class _AndroidDriverProcessManager implements CockpitProcessManager {
       ),
     );
     if (arguments.contains('dumpsys')) {
-      final version = arguments.last == 'dev.cockpit.driver' ? 5 : 0;
+      final version = arguments.last == 'dev.cockpit.driver' ? 11 : 0;
       return _StdoutFakeProcess('    versionCode=$version minSdk=21\n');
     }
     if (arguments.contains('instrument')) {

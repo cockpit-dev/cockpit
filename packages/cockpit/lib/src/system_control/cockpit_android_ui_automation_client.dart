@@ -49,7 +49,7 @@ final class CockpitAndroidUiAutomationClient
 
   static const String _driverPackage = 'dev.cockpit.driver';
   static const String _testPackage = 'dev.cockpit.driver.test';
-  static const int _driverVersionCode = 5;
+  static const int _driverVersionCode = 11;
   static const int _testDriverVersionCode = 0;
   static const String _runner = 'androidx.test.runner.AndroidJUnitRunner';
   static const String _testClass = 'dev.cockpit.driver.CockpitDriverTest';

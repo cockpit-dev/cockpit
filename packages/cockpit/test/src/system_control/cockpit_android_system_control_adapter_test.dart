@@ -213,7 +213,7 @@ EOF
           commands.add(<String>[executable, ...arguments]);
           if (arguments.contains('dumpsys')) {
             final pkg = arguments.last;
-            final version = pkg == 'dev.cockpit.driver' ? 5 : 0;
+            final version = pkg == 'dev.cockpit.driver' ? 11 : 0;
             return ProcessResult(
               0,
               0,

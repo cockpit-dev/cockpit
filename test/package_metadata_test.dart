@@ -98,11 +98,27 @@ void main() {
       ).readAsStringSync(),
       contains("s.version          = '$runtimeVersion'"),
     );
+    final androidDriverGradle = File(
+      'packages/cockpit/tool/android_driver/build.gradle.kts',
+    ).readAsStringSync();
+    expect(androidDriverGradle, contains('versionName = "$devtoolsVersion"'));
+    final androidDriverVersionCodeMatch = RegExp(
+      r'versionCode\s*=\s*(\d+)',
+    ).firstMatch(androidDriverGradle);
+    final uiAutomationClient = File(
+      'packages/cockpit/lib/src/system_control/'
+      'cockpit_android_ui_automation_client.dart',
+    ).readAsStringSync();
+    final clientVersionCodeMatch = RegExp(
+      r'static const int _driverVersionCode\s*=\s*(\d+);',
+    ).firstMatch(uiAutomationClient);
+    expect(androidDriverVersionCodeMatch, isNotNull);
+    expect(clientVersionCodeMatch, isNotNull);
     expect(
-      File(
-        'packages/cockpit/tool/android_driver/build.gradle.kts',
-      ).readAsStringSync(),
-      contains('versionName = "$devtoolsVersion"'),
+      clientVersionCodeMatch!.group(1),
+      androidDriverVersionCodeMatch!.group(1),
+      reason:
+          'Android driver Gradle versionCode and _driverVersionCode must match.',
     );
     expect(
       File('plugins/kiro/cockpit/plugin.json').readAsStringSync(),
