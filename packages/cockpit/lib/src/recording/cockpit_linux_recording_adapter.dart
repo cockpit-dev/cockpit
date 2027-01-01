@@ -87,6 +87,7 @@ final class CockpitLinuxRecordingAdapter
   Process? _process;
   CockpitRecordingRequest? _request;
   File? _outputFile;
+  StreamSubscription<List<int>>? _stdoutSubscription;
   StreamSubscription<String>? _stderrSubscription;
   List<String>? _recentStderrLines;
   Stopwatch? _stopwatch;
@@ -116,6 +117,9 @@ final class CockpitLinuxRecordingAdapter
 
     final process = await _processStarter(_ffmpegExecutable, <String>[
       '-y',
+      '-nostats',
+      '-loglevel',
+      'warning',
       '-f',
       'x11grab',
       '-framerate',
@@ -151,6 +155,7 @@ final class CockpitLinuxRecordingAdapter
           _appendRecentStderrLine(recentStderrLines, line);
         });
 
+    final startedAt = DateTime.now().toUtc();
     try {
       final started = await _waitForDetachedStartup(
         pid: process.pid,
@@ -158,42 +163,43 @@ final class CockpitLinuxRecordingAdapter
         recentStderrLines: recentStderrLines,
       );
       if (!started) {
-        await stderrSubscription.cancel();
-        await cockpitKillRecordingProcess(process);
         throw StateError(_buildStartupFailureMessage(recentStderrLines));
       }
+
+      final stderrLogFile = cockpitHostRecordingSessionPaths(
+        _sessionCacheKey,
+      ).stderrLogFile;
+      cockpitValidateHostRecordingSessionFile(stderrLogFile, forWrite: true);
+      await stderrLogFile.parent.create(recursive: true);
+      await stderrLogFile.writeAsString(
+        recentStderrLines.isEmpty ? '' : '${recentStderrLines.join('\n')}\n',
+        flush: true,
+      );
+      await cockpitPersistHostRecordingSession(
+        _sessionCacheKey,
+        CockpitHostRecordingPersistedSession(
+          pid: process.pid,
+          request: request,
+          outputFilePath: outputFile.path,
+          startedAt: startedAt,
+          stderrLogPath: stderrLogFile.path,
+        ),
+      );
     } on Object {
-      await stderrSubscription.cancel();
+      await cockpitReleaseRecordingProcessStreams(
+        stdoutSubscription: stdoutSubscription,
+        stderrSubscription: stderrSubscription,
+      );
       await cockpitKillRecordingProcess(process);
+      cockpitClearActiveHostRecordingSession(_sessionCacheKey);
       rethrow;
     }
-
-    final startedAt = DateTime.now().toUtc();
-    final stderrLogFile = cockpitHostRecordingSessionPaths(
-      _sessionCacheKey,
-    ).stderrLogFile;
-    await stderrLogFile.parent.create(recursive: true);
-    await stderrLogFile.writeAsString(
-      recentStderrLines.isEmpty ? '' : '${recentStderrLines.join('\n')}\n',
-      flush: true,
-    );
-    await cockpitPersistHostRecordingSession(
-      _sessionCacheKey,
-      CockpitHostRecordingPersistedSession(
-        pid: process.pid,
-        request: request,
-        outputFilePath: outputFile.path,
-        startedAt: startedAt,
-        stderrLogPath: stderrLogFile.path,
-      ),
-    );
-    await cockpitCancelRecordingSubscription(stdoutSubscription);
-    await cockpitCancelRecordingSubscription(stderrSubscription);
 
     _process = process;
     _request = request;
     _outputFile = outputFile;
-    _stderrSubscription = null;
+    _stdoutSubscription = stdoutSubscription;
+    _stderrSubscription = stderrSubscription;
     _recentStderrLines = recentStderrLines;
     _stopwatch = Stopwatch()..start();
     _startedAt = startedAt;
@@ -203,7 +209,8 @@ final class CockpitLinuxRecordingAdapter
         process: process,
         request: request,
         outputFile: outputFile,
-        stderrSubscription: null,
+        stdoutSubscription: stdoutSubscription,
+        stderrSubscription: stderrSubscription,
         stopwatch: _stopwatch,
         startedAt: startedAt,
         recentStderrLines: recentStderrLines,
@@ -300,12 +307,16 @@ final class CockpitLinuxRecordingAdapter
         ),
       );
     } finally {
-      await session.stderrSubscription?.cancel();
+      await cockpitReleaseRecordingProcessStreams(
+        stdoutSubscription: session.stdoutSubscription,
+        stderrSubscription: session.stderrSubscription,
+      );
       cockpitClearActiveHostRecordingSession(_sessionCacheKey);
       cockpitClearPersistedHostRecordingSession(_sessionCacheKey);
       _process = null;
       _request = null;
       _outputFile = null;
+      _stdoutSubscription = null;
       _stderrSubscription = null;
       _recentStderrLines = null;
       _stopwatch = null;
@@ -322,6 +333,7 @@ final class CockpitLinuxRecordingAdapter
         process: process,
         request: request,
         outputFile: outputFile,
+        stdoutSubscription: _stdoutSubscription,
         stderrSubscription: _stderrSubscription,
         stopwatch: _stopwatch,
         startedAt: _startedAt,
@@ -434,7 +446,11 @@ final class CockpitLinuxRecordingAdapter
       ProcessSignal.sigint,
       signalSender: _pidSignalSender,
       livenessChecker: _pidLivenessChecker,
-      waitTimeout: _stopTimeout,
+      waitTimeout: cockpitRecordingStopStageTimeout(
+        _stopTimeout,
+        fraction: 0.35,
+        maximum: const Duration(seconds: 4),
+      ),
       pollInterval: _finalizationPollInterval,
     )) {
       return true;
@@ -444,7 +460,11 @@ final class CockpitLinuxRecordingAdapter
       ProcessSignal.sigterm,
       signalSender: _pidSignalSender,
       livenessChecker: _pidLivenessChecker,
-      waitTimeout: _stopTimeout,
+      waitTimeout: cockpitRecordingStopStageTimeout(
+        _stopTimeout,
+        fraction: 0.25,
+        maximum: const Duration(seconds: 4),
+      ),
       pollInterval: _finalizationPollInterval,
     )) {
       return true;
@@ -454,7 +474,11 @@ final class CockpitLinuxRecordingAdapter
       ProcessSignal.sigkill,
       signalSender: _pidSignalSender,
       livenessChecker: _pidLivenessChecker,
-      waitTimeout: _stopTimeout,
+      waitTimeout: cockpitRecordingStopStageTimeout(
+        _stopTimeout,
+        fraction: 0.15,
+        maximum: const Duration(seconds: 2),
+      ),
       pollInterval: _finalizationPollInterval,
     );
   }
@@ -536,17 +560,25 @@ final class CockpitLinuxRecordingAdapter
     final deadline = DateTime.now().add(_stopTimeout);
     while (DateTime.now().isBefore(deadline)) {
       final probe = await _probeRecordingTimeline(outputFile.path);
-      if (probe != null && probe.durationMs > 0) {
-        return true;
+      switch (probe) {
+        case CockpitTimelineProbeUnavailable():
+          return true;
+        case CockpitTimelineProbeUsable(:final durationMs) when durationMs > 0:
+          return true;
+        case CockpitTimelineProbeUsable() || CockpitTimelineProbeUnusable():
+          break;
       }
       await Future<void>.delayed(_finalizationPollInterval);
     }
 
-    final finalProbe = await _probeRecordingTimeline(outputFile.path);
-    return finalProbe != null && finalProbe.durationMs > 0;
+    return switch (await _probeRecordingTimeline(outputFile.path)) {
+      CockpitTimelineProbeUnavailable() => true,
+      CockpitTimelineProbeUsable(:final durationMs) => durationMs > 0,
+      CockpitTimelineProbeUnusable() => false,
+    };
   }
 
-  Future<_CockpitRecordingTimelineProbe?> _probeRecordingTimeline(
+  Future<CockpitRecordingTimelineProbeResult> _probeRecordingTimeline(
     String path,
   ) async {
     try {
@@ -560,29 +592,31 @@ final class CockpitLinuxRecordingAdapter
         path,
       ], timeout: _stopStageTimeout(const Duration(seconds: 3)));
       if (result.exitCode != 0) {
-        return null;
+        return const CockpitTimelineProbeUnusable();
       }
       final decoded = jsonDecode('${result.stdout}');
       if (decoded is! Map<Object?, Object?>) {
-        return null;
+        return const CockpitTimelineProbeUnusable();
       }
       final format = decoded['format'];
       if (format is! Map<Object?, Object?>) {
-        return null;
+        return const CockpitTimelineProbeUnusable();
       }
       final durationValue = format['duration'];
       if (durationValue is! String) {
-        return null;
+        return const CockpitTimelineProbeUnusable();
       }
       final durationSeconds = double.tryParse(durationValue);
       if (durationSeconds == null || durationSeconds <= 0) {
-        return null;
+        return const CockpitTimelineProbeUnusable();
       }
-      return _CockpitRecordingTimelineProbe(
-        durationMs: (durationSeconds * 1000).round(),
-      );
-    } on Object {
-      return null;
+      return CockpitTimelineProbeUsable((durationSeconds * 1000).round());
+    } on ProcessException {
+      return const CockpitTimelineProbeUnavailable();
+    } on TimeoutException {
+      return const CockpitTimelineProbeUnusable();
+    } on FormatException {
+      return const CockpitTimelineProbeUnusable();
     }
   }
 
@@ -676,6 +710,10 @@ final class CockpitLinuxRecordingAdapter
       if (outputFile.existsSync() && outputFile.lengthSync() > 0) {
         return true;
       }
+      if (!await _pidLivenessChecker(pid)) {
+        return _hasStartupConfirmation(recentStderrLines) ||
+            (outputFile.existsSync() && outputFile.lengthSync() > 0);
+      }
       await Future<void>.delayed(_finalizationPollInterval);
     }
     if (_hasStartupConfirmation(recentStderrLines)) {
@@ -710,7 +748,11 @@ final class CockpitLinuxRecordingAdapter
     }
     return cockpitWaitForRecordingProcessOrPidExit(
       process,
-      timeout: _stopTimeout,
+      timeout: cockpitRecordingStopStageTimeout(
+        _stopTimeout,
+        fraction: 0.25,
+        maximum: const Duration(seconds: 2),
+      ),
       livenessChecker: _pidLivenessChecker,
       pollInterval: _finalizationPollInterval,
     );
@@ -718,7 +760,7 @@ final class CockpitLinuxRecordingAdapter
 
   Duration _stopStageTimeout(Duration maximum) {
     if (_stopTimeout <= Duration.zero) {
-      return maximum;
+      return Duration.zero;
     }
     return _stopTimeout < maximum ? _stopTimeout : maximum;
   }
@@ -770,10 +812,4 @@ Future<ProcessResult> _runDisplayProbeProcess(
     arguments,
     timeout: const Duration(seconds: 3),
   );
-}
-
-final class _CockpitRecordingTimelineProbe {
-  const _CockpitRecordingTimelineProbe({required this.durationMs});
-
-  final int durationMs;
 }

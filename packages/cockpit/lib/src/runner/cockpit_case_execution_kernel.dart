@@ -300,15 +300,32 @@ final class CockpitCaseExecutionKernel {
     required CockpitMonotonicDeadline deadline,
     required List<CockpitTestError> collectedErrors,
   }) async {
-    // Each residual runs independently; residualWorld gets its own guaranteed
-    // timeout budget so slow prior cleanup never starves world restoration.
+    // Each residual runs independently; world restoration and residual
+    // recording/performance stops get a guaranteed budget so slow finally
+    // steps or prior cleanup never starve them.
     const minimumWorldCleanupTimeout = Duration(seconds: 5);
+    const maxMinimumResidualCleanupTimeout = Duration(seconds: 5);
+    final configuredCleanupTimeout = Duration(
+      milliseconds: plan.defaults.cleanupTimeoutMs,
+    );
+    final minimumResidualCleanupTimeout =
+        configuredCleanupTimeout < maxMinimumResidualCleanupTimeout
+        ? configuredCleanupTimeout
+        : maxMinimumResidualCleanupTimeout;
     for (final node in _delegate.residualCleanupNodes) {
       final isWorldRestore =
           node.operation is CockpitTestRestoreWorldPlanOperation;
+      final isCaptureStop =
+          node.operation is CockpitTestStopRecordingPlanOperation ||
+          node.operation is CockpitTestStopPerformancePlanOperation;
+      final minimumBudget = isWorldRestore
+          ? minimumWorldCleanupTimeout
+          : isCaptureStop
+          ? minimumResidualCleanupTimeout
+          : Duration.zero;
       final nodeDeadline =
-          isWorldRestore && deadline.remaining < minimumWorldCleanupTimeout
-          ? CockpitMonotonicDeadline.after(_clock, minimumWorldCleanupTimeout)
+          minimumBudget > Duration.zero && deadline.remaining < minimumBudget
+          ? CockpitMonotonicDeadline.after(_clock, minimumBudget)
           : deadline;
       final handle = _recorder.startStep(node);
       try {

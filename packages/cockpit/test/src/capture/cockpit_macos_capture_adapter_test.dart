@@ -305,6 +305,49 @@ cp "$script_dir/opaque.png" "$last_arg"
     expect(execution.result.success, isFalse);
     expect(createdFile.parent.existsSync(), isFalse);
   });
+
+  test('macos capture adapter honors command timeoutMs', () async {
+    final adapter = CockpitMacosCaptureAdapter(
+      appId: 'dev.cockpit.cockpitDemo',
+      processId: 89688,
+      timeout: const Duration(seconds: 10),
+      processRunner: (_, _) async {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        return ProcessResult(0, 0, '', '');
+      },
+      windowTargetResolver:
+          ({
+            required appId,
+            required processId,
+            required osascriptExecutable,
+            required processRunner,
+            required timeout,
+            required activationSettleDelay,
+          }) async => const CockpitMacosWindowTarget(
+            windowId: 1234,
+            left: 0,
+            top: 0,
+            width: 100,
+            height: 100,
+          ),
+      activationSettleDelay: Duration.zero,
+    );
+
+    final execution = await adapter.capture(
+      CockpitCommand(
+        commandId: 'capture-timeout',
+        commandType: CockpitCommandType.captureScreenshot,
+        timeoutMs: 60,
+        screenshotRequest: const CockpitScreenshotRequest(
+          reason: CockpitScreenshotReason.acceptance,
+          name: 'macos-timeout',
+        ),
+      ),
+    );
+
+    expect(execution.result.success, isFalse);
+    expect(execution.result.error?.message, contains('timed out'));
+  });
 }
 
 Future<File> _writeExecutable({

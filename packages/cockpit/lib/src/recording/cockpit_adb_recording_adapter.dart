@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:path/path.dart' as p;
 
 import 'cockpit_host_recording_adapter.dart';
 
@@ -79,6 +81,9 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
   Process? _process;
   CockpitRecordingRequest? _request;
   String? _remotePath;
+  StreamSubscription<List<int>>? _stdoutSubscription;
+  StreamSubscription<String>? _stderrSubscription;
+  List<String>? _recentStderrLines;
   Stopwatch? _stopwatch;
 
   String get _sessionCacheKey => _adbSessionCacheKey(_deviceId);
@@ -106,36 +111,44 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
     ]);
 
     final stdoutSubscription = process.stdout.listen((_) {});
-    final stderrSubscription = process.stderr.listen((_) {});
-
-    try {
-      await _waitForRemoteStart(process);
-    } on Object {
-      await cockpitCancelRecordingSubscription(stdoutSubscription);
-      await cockpitCancelRecordingSubscription(stderrSubscription);
-      await cockpitCloseRecordingProcessStdin(process);
-      process.kill(ProcessSignal.sigkill);
-      rethrow;
-    }
+    final recentStderrLines = <String>[];
+    final stderrSubscription = process.stderr
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen((line) {
+          _appendRecentStderrLine(recentStderrLines, line);
+        });
 
     final startedAt = DateTime.now().toUtc();
-    await cockpitPersistHostRecordingSession(
-      _sessionCacheKey,
-      CockpitHostRecordingPersistedSession(
-        pid: process.pid,
-        request: request,
-        outputFilePath: remotePath,
-        remotePath: remotePath,
-        startedAt: startedAt,
-      ),
-    );
-    await cockpitCancelRecordingSubscription(stdoutSubscription);
-    await cockpitCancelRecordingSubscription(stderrSubscription);
-    await cockpitCloseRecordingProcessStdin(process);
+    try {
+      await _waitForRemoteStart(process, recentStderrLines);
+      await cockpitPersistHostRecordingSession(
+        _sessionCacheKey,
+        CockpitHostRecordingPersistedSession(
+          pid: process.pid,
+          request: request,
+          outputFilePath: remotePath,
+          remotePath: remotePath,
+          startedAt: startedAt,
+        ),
+      );
+    } on Object {
+      await cockpitReleaseRecordingProcessStreams(
+        stdoutSubscription: stdoutSubscription,
+        stderrSubscription: stderrSubscription,
+      );
+      await cockpitCloseRecordingProcessStdin(process);
+      process.kill(ProcessSignal.sigkill);
+      cockpitClearActiveHostRecordingSession(_sessionCacheKey);
+      rethrow;
+    }
 
     _process = process;
     _request = request;
     _remotePath = remotePath;
+    _stdoutSubscription = stdoutSubscription;
+    _stderrSubscription = stderrSubscription;
+    _recentStderrLines = recentStderrLines;
     _stopwatch = Stopwatch()..start();
     cockpitStoreActiveHostRecordingSession(
       _sessionCacheKey,
@@ -143,10 +156,12 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
         process: process,
         request: request,
         outputFile: File(remotePath),
-        stderrSubscription: null,
+        stdoutSubscription: stdoutSubscription,
+        stderrSubscription: stderrSubscription,
         stopwatch: _stopwatch,
         startedAt: startedAt,
         remotePath: remotePath,
+        recentStderrLines: recentStderrLines,
       ),
     );
 
@@ -181,6 +196,7 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
       outputFile.deleteSync();
     }
 
+    var preserveRemoteFile = false;
     try {
       // Stop the clock before the stop handshake and pull so the duration
       // (and the time-limit attribution below) reflects recorded footage,
@@ -196,11 +212,12 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
         throw TimeoutException('adb screenrecord did not stop.');
       }
 
-      final pullFailure = await _pullRecordingArtifact(
+      final pull = await _pullRecordingArtifact(
         remotePath: remotePath,
         outputFile: outputFile,
       );
-      if (pullFailure != null) {
+      if (pull != null) {
+        preserveRemoteFile = pull.timedOut;
         return CockpitRecordingResult(
           state: CockpitRecordingState.failed,
           purpose: request.purpose,
@@ -208,7 +225,7 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
           requestedMode: request.mode,
           requestedLayer: request.layer,
           effectiveLayer: CockpitRecordingLayer.system,
-          failureReason: pullFailure,
+          failureReason: pull.message,
         );
       }
 
@@ -224,7 +241,10 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
           requestedMode: request.mode,
           requestedLayer: request.layer,
           effectiveLayer: CockpitRecordingLayer.system,
-          failureReason: 'adb recording output file was missing or empty.',
+          failureReason: _withRecentStderr(
+            'adb recording output file was missing or empty.',
+            session?.recentStderrLines ?? const <String>[],
+          ),
         );
       }
 
@@ -253,15 +273,30 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
         requestedMode: request.mode,
         requestedLayer: request.layer,
         effectiveLayer: CockpitRecordingLayer.system,
-        failureReason: 'adb recording did not stop before timeout.',
+        failureReason: _withRecentStderr(
+          'adb recording did not stop before timeout.',
+          session?.recentStderrLines ?? const <String>[],
+        ),
       );
     } finally {
-      await _cleanupRemoteFile(remotePath);
+      if (!preserveRemoteFile) {
+        await _cleanupRemoteFile(remotePath);
+      }
+      await cockpitReleaseRecordingProcessStreams(
+        stdoutSubscription: session?.stdoutSubscription,
+        stderrSubscription: session?.stderrSubscription,
+      );
+      if (process != null) {
+        await cockpitCloseRecordingProcessStdin(process);
+      }
       cockpitClearActiveHostRecordingSession(_sessionCacheKey);
       cockpitClearPersistedHostRecordingSession(_sessionCacheKey);
       _process = null;
       _request = null;
       _remotePath = null;
+      _stdoutSubscription = null;
+      _stderrSubscription = null;
+      _recentStderrLines = null;
       _stopwatch = null;
     }
   }
@@ -275,9 +310,11 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
         process: process,
         request: request,
         outputFile: File(remotePath),
-        stderrSubscription: null,
+        stdoutSubscription: _stdoutSubscription,
+        stderrSubscription: _stderrSubscription,
         stopwatch: _stopwatch,
         remotePath: remotePath,
+        recentStderrLines: _recentStderrLines ?? const <String>[],
       );
     }
     return cockpitReadActiveHostRecordingSession(_sessionCacheKey);
@@ -295,6 +332,7 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
       outputFile.deleteSync();
     }
 
+    var preserveRemoteFile = false;
     try {
       // Measure before the stop handshake and pull so the duration (and the
       // time-limit attribution below) reflects recorded footage only.
@@ -321,11 +359,12 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
         );
       }
 
-      final pullFailure = await _pullRecordingArtifact(
+      final pull = await _pullRecordingArtifact(
         remotePath: remotePath,
         outputFile: outputFile,
       );
-      if (pullFailure != null) {
+      if (pull != null) {
+        preserveRemoteFile = pull.timedOut;
         return CockpitRecordingResult(
           state: CockpitRecordingState.failed,
           purpose: session.request.purpose,
@@ -333,7 +372,7 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
           requestedMode: session.request.mode,
           requestedLayer: session.request.layer,
           effectiveLayer: CockpitRecordingLayer.system,
-          failureReason: pullFailure,
+          failureReason: pull.message,
         );
       }
 
@@ -368,7 +407,9 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
         sourceFilePath: outputFile.path,
       );
     } finally {
-      await _cleanupRemoteFile(remotePath);
+      if (!preserveRemoteFile) {
+        await _cleanupRemoteFile(remotePath);
+      }
       cockpitClearActiveHostRecordingSession(_sessionCacheKey);
     }
   }
@@ -387,20 +428,29 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
     }
   }
 
-  Future<String?> _pullRecordingArtifact({
+  Future<({String message, bool timedOut})?> _pullRecordingArtifact({
     required String remotePath,
     required File outputFile,
   }) async {
     final deadline = DateTime.now().add(_stopTimeout);
     ProcessResult? lastResult;
     while (true) {
-      lastResult = await _runProcess(_executable, <String>[
-        '-s',
-        _deviceId,
-        'pull',
-        remotePath,
-        outputFile.path,
-      ], timeout: _stopStageTimeout(const Duration(seconds: 5)));
+      try {
+        lastResult = await _runProcess(_executable, <String>[
+          '-s',
+          _deviceId,
+          'pull',
+          remotePath,
+          outputFile.path,
+        ], timeout: _stopStageTimeout(const Duration(seconds: 5)));
+      } on TimeoutException catch (error) {
+        return (
+          message:
+              'adb pull timed out ($error). Remote recording was preserved at '
+              '$remotePath.',
+          timedOut: true,
+        );
+      }
       if (lastResult.exitCode == 0 &&
           outputFile.existsSync() &&
           outputFile.lengthSync() > 0) {
@@ -411,7 +461,10 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
-    return 'adb pull failed: ${lastResult.stderr ?? lastResult.stdout}';
+    return (
+      message: 'adb pull failed: ${lastResult.stderr ?? lastResult.stdout}',
+      timedOut: false,
+    );
   }
 
   Future<bool> _requestRemoteStop() async {
@@ -518,29 +571,64 @@ final class CockpitAdbRecordingAdapter implements CockpitHostRecordingAdapter {
     return DateTime.now().toUtc().difference(startedAt).inMilliseconds;
   }
 
-  Future<void> _waitForRemoteStart(Process process) async {
+  Future<void> _waitForRemoteStart(
+    Process process,
+    List<String> recentStderrLines,
+  ) async {
     final deadline = DateTime.now().add(_startupTimeout);
+    bool? lastProbe;
     while (DateTime.now().isBefore(deadline)) {
-      if (await _isRemoteScreenrecordRunning()) {
+      lastProbe = await _probeRemoteScreenrecordRunning();
+      if (lastProbe == true) {
         return;
       }
 
       final exitCode = await _tryReadProcessExitCode(process);
       if (exitCode != -1) {
         throw StateError(
-          'adb screenrecord exited before startup (exitCode=$exitCode).',
+          _withRecentStderr(
+            'adb screenrecord exited before startup (exitCode=$exitCode).',
+            recentStderrLines,
+          ),
         );
       }
 
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
 
+    lastProbe ??= await _probeRemoteScreenrecordRunning();
+    if (lastProbe == true) {
+      return;
+    }
     final exitCode = await _tryReadProcessExitCode(process);
-    if (exitCode == -1) {
+    if (exitCode == -1 && lastProbe == null) {
       return;
     }
 
-    throw TimeoutException('adb screenrecord did not appear on device.');
+    throw TimeoutException(
+      _withRecentStderr(
+        'adb screenrecord did not appear on device.',
+        recentStderrLines,
+      ),
+    );
+  }
+
+  void _appendRecentStderrLine(List<String> buffer, String line) {
+    final trimmed = line.trim();
+    if (trimmed.isEmpty) {
+      return;
+    }
+    buffer.add(trimmed);
+    if (buffer.length > 8) {
+      buffer.removeAt(0);
+    }
+  }
+
+  String _withRecentStderr(String prefix, List<String> recentStderrLines) {
+    if (recentStderrLines.isEmpty) {
+      return prefix;
+    }
+    return '$prefix Recent adb output: ${recentStderrLines.join(' | ')}';
   }
 
   Future<int> _tryReadProcessExitCode(Process process) async {
@@ -642,7 +730,63 @@ Future<bool?> _isRemoteScreenrecordRunningOnDevice({
     return null;
   }
 
-  return '${psResult.stdout}'.contains('screenrecord');
+  return _psOutputHasScreenrecordProcess('${psResult.stdout}');
+}
+
+bool _psOutputHasScreenrecordProcess(String output) {
+  int? commandColumnIndex;
+  for (final rawLine in const LineSplitter().convert(output)) {
+    final line = rawLine.trim();
+    if (line.isEmpty) {
+      continue;
+    }
+    final tokens = line.split(RegExp(r'\s+'));
+    if (tokens.isEmpty) {
+      continue;
+    }
+    final upper = tokens.map((token) => token.toUpperCase()).toList();
+    if (commandColumnIndex == null &&
+        (upper.contains('PID') || upper.contains('USER'))) {
+      for (final header in const <String>['NAME', 'COMMAND', 'CMD']) {
+        final index = upper.indexOf(header);
+        if (index >= 0) {
+          commandColumnIndex = index;
+          break;
+        }
+      }
+      continue;
+    }
+    final commandToken = _extractPsCommandToken(
+      tokens,
+      commandColumnIndex: commandColumnIndex,
+    );
+    if (commandToken == null) {
+      continue;
+    }
+    if (p.posix.basename(commandToken) == 'screenrecord') {
+      return true;
+    }
+  }
+  return false;
+}
+
+String? _extractPsCommandToken(
+  List<String> tokens, {
+  required int? commandColumnIndex,
+}) {
+  if (commandColumnIndex != null && commandColumnIndex < tokens.length) {
+    return tokens[commandColumnIndex];
+  }
+  if (tokens.length == 2) {
+    return tokens[1];
+  }
+  final statePattern = RegExp(r'^[RSDZTWtI][+<sLlN]*$');
+  for (var index = 1; index < tokens.length - 1; index += 1) {
+    if (statePattern.hasMatch(tokens[index])) {
+      return tokens[index + 1];
+    }
+  }
+  return null;
 }
 
 Future<ProcessResult> _runAdbProbeProcess(

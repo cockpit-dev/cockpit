@@ -439,13 +439,21 @@ final class CockpitSuiteReportWriter {
       '$path.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp',
     );
     final sink = temporary.openWrite(mode: FileMode.writeOnly);
+    var closed = false;
     try {
       sink.write(content);
       await sink.flush();
       await sink.close();
+      closed = true;
       await temporary.rename(path);
     } on Object {
-      await sink.close();
+      if (!closed) {
+        try {
+          await sink.close();
+        } on Object {
+          // Preserve the original write failure while deleting the temp file.
+        }
+      }
       if (await temporary.exists()) await temporary.delete();
       rethrow;
     }

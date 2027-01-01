@@ -13,7 +13,8 @@ const Duration cockpitDefaultSimctlRecordingStartupTimeout = Duration(
 const Duration cockpitDefaultSimctlRecordingStopTimeout = Duration(seconds: 45);
 
 bool cockpitHasActiveSimctlRecordingSession(String deviceId) {
-  return _simctlSessionFile(deviceId).existsSync();
+  final file = _simctlSessionFile(deviceId);
+  return cockpitValidateHostRecordingSessionFile(file);
 }
 
 Future<bool> cockpitHasLiveSimctlRecordingSession(
@@ -23,7 +24,7 @@ Future<bool> cockpitHasLiveSimctlRecordingSession(
   CockpitRecordingProcessRunner? processRunner,
 }) async {
   final file = _simctlSessionFile(deviceId);
-  if (!file.existsSync()) {
+  if (!cockpitValidateHostRecordingSessionFile(file)) {
     return false;
   }
   try {
@@ -340,13 +341,14 @@ final class CockpitSimctlRecordingAdapter
     _PersistedSimctlRecordingSession session,
   ) async {
     final file = _sessionFile;
+    cockpitValidateHostRecordingSessionFile(file, forWrite: true);
     await file.parent.create(recursive: true);
     await file.writeAsString(jsonEncode(session.toJson()));
   }
 
   Future<_PersistedSimctlRecordingSession?> _readPersistedSession() async {
     final file = _sessionFile;
-    if (!file.existsSync()) {
+    if (!cockpitValidateHostRecordingSessionFile(file)) {
       return null;
     }
     try {
@@ -637,6 +639,8 @@ final class CockpitSimctlRecordingAdapter
       );
     } on FormatException {
       return const _TimelineProbeUnusable();
+    } on TimeoutException {
+      return const _TimelineProbeUnusable();
     } on ProcessException {
       return const _TimelineProbeUnavailable();
     }
@@ -672,15 +676,7 @@ final class CockpitSimctlRecordingAdapter
 }
 
 File _simctlSessionFile(String deviceId) {
-  final sanitizedDeviceId = deviceId.replaceAll(
-    RegExp(r'[^A-Za-z0-9._-]+'),
-    '_',
-  );
-  return File(
-    '${Directory.systemTemp.path}${Platform.pathSeparator}'
-    'flutter_cockpit_recording_sessions${Platform.pathSeparator}'
-    'simctl_$sanitizedDeviceId.json',
-  );
+  return cockpitHostRecordingSessionPaths('simctl:$deviceId').sessionFile;
 }
 
 final class _PersistedSimctlRecordingSession {
@@ -727,7 +723,9 @@ Future<Process> _startDetachedRecordingProcess(
 }
 
 Future<void> _deleteSimctlSessionFile(File file) async {
-  if (!file.existsSync()) {
+  final type = FileSystemEntity.typeSync(file.path, followLinks: false);
+  if (type == FileSystemEntityType.notFound ||
+      type != FileSystemEntityType.file) {
     return;
   }
   try {

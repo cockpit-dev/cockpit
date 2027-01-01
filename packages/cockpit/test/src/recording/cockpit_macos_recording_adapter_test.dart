@@ -774,6 +774,106 @@ exit 0
       );
     },
   );
+
+  test(
+    'macos recording adapter fails fast on dead-on-start ffmpeg and cleans up on persistence failure',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit_macos_recording_fast_fail_',
+      );
+      addTearDown(() async {
+        cockpitClearActiveHostRecordingSession('macos:99111');
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final deadFfmpeg = await _writeExecutable(
+        directory: tempDir,
+        name: 'ffmpeg-dead',
+        body: r'''
+#!/bin/sh
+if printf '%s' "$*" | grep -q -- '-list_devices true'; then
+  printf '[1] Capture screen 0\n' >&2
+  exit 0
+fi
+exit 1
+''',
+      );
+      final osascript = await _writeExecutable(
+        directory: tempDir,
+        name: 'osascript',
+        body: '#!/bin/sh\nexit 0\n',
+      );
+
+      final fastFailAdapter = CockpitMacosRecordingAdapter(
+        appId: 'dev.cockpit.cockpitDemo',
+        processId: 99111,
+        ffmpegExecutable: deadFfmpeg.path,
+        osascriptExecutable: osascript.path,
+        startupTimeout: const Duration(seconds: 10),
+        finalizationPollInterval: const Duration(milliseconds: 20),
+      );
+      final sw = Stopwatch()..start();
+      await expectLater(
+        fastFailAdapter.startRecording(
+          const CockpitRecordingRequest(
+            purpose: CockpitRecordingPurpose.acceptance,
+            name: 'dead-on-start',
+          ),
+        ),
+        throwsA(isA<StateError>()),
+      );
+      sw.stop();
+      expect(sw.elapsed, lessThan(const Duration(seconds: 3)));
+
+      // Block session file path with a directory to force persistence failure.
+      final sessionFile = cockpitHostRecordingSessionPaths(
+        'macos:99112',
+      ).sessionFile;
+      final blocker = Directory(sessionFile.path)..createSync(recursive: true);
+      addTearDown(() async {
+        if (blocker.existsSync()) {
+          await blocker.delete(recursive: true);
+        }
+      });
+      final pidFile = File(p.join(tempDir.path, 'ffmpeg.pid'));
+      final persistFfmpeg = await _writeExecutable(
+        directory: tempDir,
+        name: 'ffmpeg-persist-fail',
+        body:
+            '''
+#!/bin/sh
+if printf '%s' "\$*" | grep -q -- '-list_devices true'; then
+  printf '[1] Capture screen 0\\n' >&2
+  exit 0
+fi
+printf '%s' "\$\$" > "${pidFile.path}"
+printf 'Press [q] to stop\\n' >&2
+while true; do sleep 1; done
+''',
+      );
+      final persistAdapter = CockpitMacosRecordingAdapter(
+        appId: 'dev.cockpit.cockpitDemo',
+        processId: 99112,
+        ffmpegExecutable: persistFfmpeg.path,
+        osascriptExecutable: osascript.path,
+        startupTimeout: const Duration(seconds: 2),
+        finalizationPollInterval: const Duration(milliseconds: 20),
+      );
+      await expectLater(
+        persistAdapter.startRecording(
+          const CockpitRecordingRequest(
+            purpose: CockpitRecordingPurpose.acceptance,
+            name: 'persist-fail',
+          ),
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      final spawnedPid = int.parse(pidFile.readAsStringSync().trim());
+      expect(await cockpitDefaultPidLivenessChecker(spawnedPid), isFalse);
+    },
+  );
 }
 
 Future<File> _writeExecutable({

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:cockpit/src/capture/cockpit_screenshot_inspector.dart';
+import 'package:image/image.dart' as img;
 import 'package:test/test.dart';
 
 void main() {
@@ -172,6 +173,170 @@ void main() {
         ),
         'screenshotBlackout',
       );
+    });
+
+    test(
+      '16-bit opaque black PNG reports screenshotBlackout when required',
+      () async {
+        final image = img.Image(
+          width: 16,
+          height: 16,
+          numChannels: 4,
+          format: img.Format.uint16,
+        );
+        for (final pixel in image) {
+          pixel
+            ..r = 0
+            ..g = 0
+            ..b = 0
+            ..a = 65535;
+        }
+        final bytes = Uint8List.fromList(img.encodePng(image));
+        await _expectValidationFailure(
+          inspector.inspect(
+            bytes,
+            requireVisiblePixels: true,
+            requireNonBlackout: true,
+          ),
+          'screenshotBlackout',
+        );
+      },
+    );
+
+    test('16-bit visible non-black PNG passes blackout inspection', () async {
+      final image = img.Image(
+        width: 16,
+        height: 16,
+        numChannels: 4,
+        format: img.Format.uint16,
+      );
+      for (final pixel in image) {
+        pixel
+          ..r = 1000
+          ..g = 2000
+          ..b = 3000
+          ..a = 65535;
+      }
+      final bytes = Uint8List.fromList(img.encodePng(image));
+      final inspection = await inspector.inspect(
+        bytes,
+        requireVisiblePixels: true,
+        requireNonBlackout: true,
+      );
+      expect(inspection.width, 16);
+      expect(inspection.height, 16);
+    });
+
+    test('grayscale PNG distinguishes opaque black from non-black', () async {
+      final black = img.Image(
+        width: 16,
+        height: 16,
+        numChannels: 1,
+        format: img.Format.uint8,
+      );
+      await _expectValidationFailure(
+        inspector.inspect(
+          Uint8List.fromList(img.encodePng(black)),
+          requireVisiblePixels: true,
+          requireNonBlackout: true,
+        ),
+        'screenshotBlackout',
+      );
+
+      final visible = img.Image(
+        width: 16,
+        height: 16,
+        numChannels: 1,
+        format: img.Format.uint8,
+      );
+      for (final pixel in visible) {
+        pixel.r = 128;
+      }
+      final inspection = await inspector.inspect(
+        Uint8List.fromList(img.encodePng(visible)),
+        requireVisiblePixels: true,
+        requireNonBlackout: true,
+      );
+      expect(inspection.width, 16);
+      expect(inspection.height, 16);
+    });
+
+    test('palette PNG distinguishes opaque black from non-black', () async {
+      final blackPalette = img.PaletteUint8(1, 3)..setRgb(0, 0, 0, 0);
+      final black = img.Image(
+        width: 16,
+        height: 16,
+        numChannels: 1,
+        palette: blackPalette,
+      );
+      await _expectValidationFailure(
+        inspector.inspect(
+          Uint8List.fromList(img.encodePng(black)),
+          requireVisiblePixels: true,
+          requireNonBlackout: true,
+        ),
+        'screenshotBlackout',
+      );
+
+      final brightPalette = img.PaletteUint8(1, 3)..setRgb(0, 200, 100, 50);
+      final bright = img.Image(
+        width: 16,
+        height: 16,
+        numChannels: 1,
+        palette: brightPalette,
+      );
+      final inspection = await inspector.inspect(
+        Uint8List.fromList(img.encodePng(bright)),
+        requireVisiblePixels: true,
+        requireNonBlackout: true,
+      );
+      expect(inspection.width, 16);
+      expect(inspection.height, 16);
+    });
+
+    test('float32 TIFF distinguishes opaque black from non-black', () async {
+      final black = img.Image(
+        width: 8,
+        height: 8,
+        numChannels: 4,
+        format: img.Format.float32,
+      );
+      for (final pixel in black) {
+        pixel
+          ..r = 0.0
+          ..g = 0.0
+          ..b = 0.0
+          ..a = 1.0;
+      }
+      await _expectValidationFailure(
+        inspector.inspect(
+          Uint8List.fromList(img.encodeTiff(black)),
+          requireVisiblePixels: true,
+          requireNonBlackout: true,
+        ),
+        'screenshotBlackout',
+      );
+
+      final visible = img.Image(
+        width: 8,
+        height: 8,
+        numChannels: 4,
+        format: img.Format.float32,
+      );
+      for (final pixel in visible) {
+        pixel
+          ..r = 0.01
+          ..g = 0.02
+          ..b = 0.03
+          ..a = 1.0;
+      }
+      final inspection = await inspector.inspect(
+        Uint8List.fromList(img.encodeTiff(visible)),
+        requireVisiblePixels: true,
+        requireNonBlackout: true,
+      );
+      expect(inspection.width, 8);
+      expect(inspection.height, 8);
     });
   });
 }

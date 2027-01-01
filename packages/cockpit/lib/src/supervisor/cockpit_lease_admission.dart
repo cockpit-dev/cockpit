@@ -213,6 +213,16 @@ extension CockpitLeaseAdmissionOperations on CockpitLeaseRegistry {
           if (confirmed.state == CockpitLeaseState.active) return confirmed;
           continue;
         case CockpitLeaseState.queued:
+          final quarantined = snapshot.quarantined;
+          if (quarantined != null) {
+            final finished = await _finishQueuedWait(leaseId, request.holderId);
+            if (finished.state == CockpitLeaseState.active) return finished;
+            throw CockpitLeaseException(
+              code: 'resourceQuarantined',
+              message: 'Lease resource is quarantined.',
+              lease: quarantined,
+            );
+          }
           break;
         case CockpitLeaseState.quarantined:
           throw CockpitLeaseException(
@@ -281,6 +291,7 @@ extension CockpitLeaseAdmissionOperations on CockpitLeaseRegistry {
       bool persistedActive,
       bool persistedReleased,
       bool needsRecovery,
+      CockpitLeaseResource? quarantined,
     })
   >
   _pollAdmissionState(
@@ -292,13 +303,21 @@ extension CockpitLeaseAdmissionOperations on CockpitLeaseRegistry {
     final storedState = state.byId(leaseId).state;
     _pruneReleased(state, now);
     _expireDue(state, now);
+    final quarantined = state.leases
+        .where(
+          (record) =>
+              record.resourceKind == resourceKind &&
+              record.resourceId == resourceId &&
+              record.state == CockpitLeaseState.quarantined,
+        )
+        .firstOrNull;
     final needsRecovery = state.leases.any(
       (record) =>
           record.resourceKind == resourceKind &&
           record.resourceId == resourceId &&
           record.needsCleanup &&
           record.state != CockpitLeaseState.quarantined &&
-          record.cleanupClaimExpiresAt?.isAfter(now) != true,
+          !_isClaimActive(record, now),
     );
     _grantAvailable(state, now);
     return (
@@ -306,6 +325,7 @@ extension CockpitLeaseAdmissionOperations on CockpitLeaseRegistry {
       persistedActive: storedState == CockpitLeaseState.active,
       persistedReleased: storedState == CockpitLeaseState.released,
       needsRecovery: needsRecovery,
+      quarantined: quarantined == null ? null : _resource(state, quarantined),
     );
   });
 

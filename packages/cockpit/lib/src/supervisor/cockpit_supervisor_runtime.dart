@@ -218,7 +218,7 @@ final class CockpitSupervisorRuntime
       allowedEnvironmentSecretNames: policy.allowedEnvironmentSecretNames,
     );
     final httpClient = DefaultCockpitHttpClient();
-    return CockpitSupervisorRuntime._(
+    final runtime = CockpitSupervisorRuntime._(
       resources: resources,
       workerPool: CockpitWorkerPool(launcher: launcher),
       authorization: policy,
@@ -237,6 +237,47 @@ final class CockpitSupervisorRuntime
       runChanges: runChanges,
       projectionSubscriptions: projectionSubscriptions,
     );
+    await runtime._recoverInterruptedRuns();
+    return runtime;
+  }
+
+  Future<void> _recoverInterruptedRuns() async {
+    final workspaces = await resources.identity.workspaces.list();
+    for (final workspace in workspaces) {
+      if (workspace.state != CockpitWorkspaceState.active) {
+        continue;
+      }
+      var offset = 0;
+      while (true) {
+        final page = await runAdmissions.listWorkspace(
+          workspaceId: workspace.workspaceId,
+          offset: offset,
+          limit: 100,
+        );
+        if (page.items.isEmpty) break;
+        final eventsByRun = await _projection(workspace.workspaceId)
+            .readEventsForRuns(
+              page.items.map((admission) => admission.runId),
+              afterSequence: 0,
+              maximumEvents: 4096,
+            );
+        for (final admission in page.items) {
+          final replay = eventsByRun[admission.runId];
+          if (replay != null && _terminalEvent(replay.events) != null) {
+            continue;
+          }
+          await _ensureTerminalRunTruth(
+            _ActiveRun.fromAdmission(admission),
+            operation: null,
+            dispatchError: null,
+            outcomeOverride: CockpitRunOutcome.failed,
+            failureOverride: _daemonRestartedFailure(),
+          );
+        }
+        offset += page.items.length;
+        if (offset >= page.totalCount) break;
+      }
+    }
   }
 
   Stream<void> runChanges(String runId) =>
@@ -1016,6 +1057,8 @@ final class CockpitSupervisorRuntime
     _ActiveRun run, {
     required CockpitOperationResult? operation,
     required Object? dispatchError,
+    CockpitRunOutcome? outcomeOverride,
+    CockpitFailure? failureOverride,
   }) async {
     final projection = _projection(run.workspaceId);
     final replay = await projection.readEvents(
@@ -1025,18 +1068,22 @@ final class CockpitSupervisorRuntime
     );
     if (_terminalEvent(replay.events) != null) return;
     final operationFailure = operation?.failure;
-    final outcome = operationFailure == null
-        ? CockpitRunOutcome.interrupted
-        : switch (operation!.outcome) {
-            CockpitOperationOutcome.failed => CockpitRunOutcome.failed,
-            CockpitOperationOutcome.blocked => CockpitRunOutcome.blocked,
-            CockpitOperationOutcome.cancelled => CockpitRunOutcome.cancelled,
-            CockpitOperationOutcome.interrupted =>
-              CockpitRunOutcome.interrupted,
-            CockpitOperationOutcome.succeeded ||
-            null => CockpitRunOutcome.interrupted,
-          };
+    final outcome =
+        outcomeOverride ??
+        (operationFailure == null
+            ? CockpitRunOutcome.interrupted
+            : switch (operation!.outcome) {
+                CockpitOperationOutcome.failed => CockpitRunOutcome.failed,
+                CockpitOperationOutcome.blocked => CockpitRunOutcome.blocked,
+                CockpitOperationOutcome.cancelled =>
+                  CockpitRunOutcome.cancelled,
+                CockpitOperationOutcome.interrupted =>
+                  CockpitRunOutcome.interrupted,
+                CockpitOperationOutcome.succeeded ||
+                null => CockpitRunOutcome.interrupted,
+              });
     final failure =
+        failureOverride ??
         operationFailure ??
         CockpitFailure(
           primary: CockpitApiError(
@@ -1205,7 +1252,24 @@ final class CockpitSupervisorRuntime
   ) async {
     final active = _activeRuns[runId];
     if (active == null || active.terminal) {
-      await run(runId);
+      final current = await run(runId);
+      if (current.lifecycle != CockpitRunLifecycle.completed) {
+        final admission = await runAdmissions.findRun(runId);
+        if (admission != null) {
+          await _ensureTerminalRunTruth(
+            _ActiveRun.fromAdmission(admission),
+            operation: null,
+            dispatchError: null,
+            outcomeOverride: CockpitRunOutcome.failed,
+            failureOverride: _daemonRestartedFailure(),
+          );
+          return CockpitRunCancellation(
+            runId: runId,
+            requestedAt: DateTime.now().toUtc(),
+            replayed: false,
+          );
+        }
+      }
       return CockpitRunCancellation(
         runId: runId,
         requestedAt: DateTime.now().toUtc(),
@@ -1444,51 +1508,8 @@ final class CockpitSupervisorRuntime
     return root;
   }
 
-  Future<String> _confinedRootPath(String rootPath, String candidate) async {
-    if (!p.isAbsolute(candidate)) {
-      throw const FormatException('Root-scoped paths must be absolute.');
-    }
-    final normalizedRoot = p.normalize(rootPath);
-    final normalizedCandidate = p.normalize(candidate);
-    if (normalizedCandidate != normalizedRoot &&
-        !p.isWithin(normalizedRoot, normalizedCandidate)) {
-      throw _apiError(
-        CockpitErrorCode.conflict,
-        CockpitErrorCategory.resource,
-        'Path is outside the selected root.',
-      );
-    }
-    var existing = normalizedCandidate;
-    final suffix = <String>[];
-    while (!await FileSystemEntity.isDirectory(existing)) {
-      if (await FileSystemEntity.isFile(existing)) {
-        throw const FormatException(
-          'Root-scoped parent path is not a directory.',
-        );
-      }
-      final parent = p.dirname(existing);
-      if (parent == existing) {
-        throw const FormatException('Path has no existing ancestor.');
-      }
-      suffix.insert(0, p.basename(existing));
-      existing = parent;
-    }
-    final resolvedAncestor = p.normalize(
-      await Directory(existing).resolveSymbolicLinks(),
-    );
-    final resolvedCandidate = p.normalize(
-      p.joinAll(<String>[resolvedAncestor, ...suffix]),
-    );
-    if (resolvedCandidate != normalizedRoot &&
-        !p.isWithin(normalizedRoot, resolvedCandidate)) {
-      throw _apiError(
-        CockpitErrorCode.conflict,
-        CockpitErrorCategory.resource,
-        'Path resolves outside the selected root.',
-      );
-    }
-    return resolvedCandidate;
-  }
+  Future<String> _confinedRootPath(String rootPath, String candidate) =>
+      cockpitConfinedRootPath(rootPath, candidate);
 
   Future<void> shutdown({required bool cancel, required bool emergency}) async {
     _draining = true;
@@ -1785,6 +1806,21 @@ final class _ActiveRun {
     required this.requestId,
     required this.submittedAt,
   });
+
+  factory _ActiveRun.fromAdmission(CockpitSupervisorRunAdmission admission) =>
+      _ActiveRun(
+        workspaceId: admission.workspaceId,
+        projectId: admission.projectId,
+        runId: admission.runId,
+        documentKind: admission.documentKind,
+        documentId: admission.documentId,
+        sourceSha256: admission.sourceSha256,
+        idempotencyKey: admission.idempotencyKey,
+        fingerprint: admission.fingerprint,
+        requestId: admission.requestId,
+        submittedAt: admission.submittedAt,
+      );
+
   final String workspaceId;
   final String projectId;
   final String runId;
@@ -1988,6 +2024,78 @@ List<String> _optionalStringList(
   }
   return List<String>.unmodifiable(result);
 }
+
+Future<String> cockpitConfinedRootPath(
+  String rootPath,
+  String candidate,
+) async {
+  if (!p.isAbsolute(candidate)) {
+    throw const FormatException('Root-scoped paths must be absolute.');
+  }
+  final normalizedRoot = p.normalize(rootPath);
+  final normalizedCandidate = p.normalize(candidate);
+  if (normalizedCandidate != normalizedRoot &&
+      !p.isWithin(normalizedRoot, normalizedCandidate)) {
+    throw _apiError(
+      CockpitErrorCode.conflict,
+      CockpitErrorCategory.resource,
+      'Path is outside the selected root.',
+    );
+  }
+  var existing = normalizedCandidate;
+  final suffix = <String>[];
+  while (true) {
+    final type = await FileSystemEntity.type(existing, followLinks: false);
+    if (type == FileSystemEntityType.link) {
+      throw _apiError(
+        CockpitErrorCode.conflict,
+        CockpitErrorCategory.resource,
+        'Path traverses a symlink and cannot be confined to the selected root.',
+      );
+    }
+    if (type == FileSystemEntityType.directory) {
+      break;
+    }
+    if (type != FileSystemEntityType.notFound) {
+      throw const FormatException(
+        'Root-scoped parent path is not a directory.',
+      );
+    }
+    final parent = p.dirname(existing);
+    if (parent == existing) {
+      throw const FormatException('Path has no existing ancestor.');
+    }
+    suffix.insert(0, p.basename(existing));
+    existing = parent;
+  }
+  final resolvedAncestor = p.normalize(
+    await Directory(existing).resolveSymbolicLinks(),
+  );
+  final resolvedCandidate = p.normalize(
+    p.joinAll(<String>[resolvedAncestor, ...suffix]),
+  );
+  if (resolvedCandidate != normalizedRoot &&
+      !p.isWithin(normalizedRoot, resolvedCandidate)) {
+    throw _apiError(
+      CockpitErrorCode.conflict,
+      CockpitErrorCategory.resource,
+      'Path resolves outside the selected root.',
+    );
+  }
+  return resolvedCandidate;
+}
+
+CockpitFailure _daemonRestartedFailure() => CockpitFailure(
+  primary: CockpitApiError(
+    code: 'daemonRestarted',
+    category: CockpitErrorCategory.interrupted,
+    message:
+        'Run was terminated because the Cockpit daemon restarted before it '
+        'completed.',
+    retryable: true,
+    responsibleLayer: CockpitResponsibleLayer.supervisor,
+  ),
+);
 
 CockpitApiException _apiError(
   String code,

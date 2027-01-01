@@ -714,6 +714,61 @@ void main() {
   );
 
   test(
+    'simctl adapter does not SIGKILL a live verified recorder when ffprobe throws TimeoutException',
+    () async {
+      const deviceId = 'simulator-ffprobe-timeout-live';
+      const recorderPid = 4699;
+      await _deletePersistedSession(deviceId);
+      addTearDown(() => _deletePersistedSession(deviceId));
+
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit_simctl_ffprobe_timeout_live_',
+      );
+      addTearDown(() async {
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final runtime = _FakeSimctlRuntime(
+        pid: recorderPid,
+        startupLine: 'Recording started',
+        onStop: (outputPath) async {
+          File(outputPath).writeAsStringSync('partial-video');
+        },
+      );
+      final adapter = CockpitSimctlRecordingAdapter(
+        deviceId: deviceId,
+        processStarter: runtime.start,
+        pidSignalSender: runtime.sendSignal,
+        pidLivenessChecker: runtime.isRunning,
+        tempFileFactory: (basename) async =>
+            File(p.join(tempDir.path, basename)),
+        processRunner: (executable, arguments) async {
+          if (executable == 'ffprobe') {
+            throw TimeoutException('ffprobe timed out');
+          }
+          return runtime.runProcess(executable, arguments);
+        },
+        stopTimeout: const Duration(milliseconds: 120),
+        finalizationPollInterval: const Duration(milliseconds: 10),
+      );
+
+      await adapter.startRecording(
+        const CockpitRecordingRequest(
+          purpose: CockpitRecordingPurpose.acceptance,
+          name: 'ffprobe-timeout-live',
+          attachToStep: true,
+        ),
+      );
+      final result = await adapter.stopRecording();
+      expect(result.state, CockpitRecordingState.failed);
+      expect(result.failureReason, contains('finalize'));
+      expect(runtime.receivedSignals, isNot(contains(ProcessSignal.sigkill)));
+    },
+  );
+
+  test(
     'simctl live session check returns true and stopRecording signals matching process',
     () async {
       const deviceId = 'simulator-verified-live';
@@ -908,15 +963,7 @@ Future<ProcessResult> _ffprobeUnavailable(
 }
 
 File _persistedSessionFile(String deviceId) {
-  final sanitizedDeviceId = deviceId.replaceAll(
-    RegExp(r'[^A-Za-z0-9._-]+'),
-    '_',
-  );
-  return File(
-    '${Directory.systemTemp.path}${Platform.pathSeparator}'
-    'flutter_cockpit_recording_sessions${Platform.pathSeparator}'
-    'simctl_$sanitizedDeviceId.json',
-  );
+  return cockpitHostRecordingSessionPaths('simctl:$deviceId').sessionFile;
 }
 
 Future<void> _deletePersistedSession(String deviceId) async {

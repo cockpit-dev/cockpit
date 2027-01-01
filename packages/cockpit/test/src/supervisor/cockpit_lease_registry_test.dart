@@ -938,6 +938,95 @@ void main() {
         );
       },
     );
+
+    test(
+      'queued waiter fails fast when target resource transitions to quarantined',
+      () async {
+        final clock = TestLeaseClock();
+        final fixture = await CockpitLeaseTestFixture.create(clock: clock);
+        addTearDown(fixture.dispose);
+        final holder = await fixture.registry.acquire(
+          leaseRequest(
+            key: 'quarantine-wait.holder',
+            resourceId: 'device-wait-quarantine',
+            waitTimeoutMs: 0,
+            ttlMs: 30000,
+          ),
+        );
+        final waiter = fixture.registry.acquire(
+          leaseRequest(
+            key: 'quarantine-wait.waiter',
+            resourceId: 'device-wait-quarantine',
+            holderId: 'runB',
+            waitTimeoutMs: 60000,
+            ttlMs: 30000,
+          ),
+        );
+        await waitForLeaseCondition(() async {
+          final leases = await fixture.registry.list(
+            resourceId: 'device-wait-quarantine',
+          );
+          return leases.any(
+            (lease) =>
+                lease.holderId == 'runB' &&
+                lease.state == CockpitLeaseState.queued,
+          );
+        });
+        await fixture.registry.quarantine(
+          holder.leaseId,
+          holderId: holder.holderId,
+          failure: testLeaseFailure('deviceCorrupt'),
+        );
+        clock.advance(const Duration(milliseconds: 100));
+        await expectLater(waiter, throwsLease('resourceQuarantined'));
+        final afterWait = await fixture.registry.list(
+          resourceId: 'device-wait-quarantine',
+        );
+        expect(
+          afterWait.singleWhere((l) => l.holderId == 'runB').state,
+          CockpitLeaseState.released,
+        );
+      },
+    );
+
+    test(
+      'reclaims cleanup claim safely after a backward wall-clock jump',
+      () async {
+        final clock = TestLeaseClock();
+        final fixture = await CockpitLeaseTestFixture.create(clock: clock);
+        addTearDown(fixture.dispose);
+        final lease = await fixture.registry.acquire(
+          leaseRequest(
+            key: 'clock-jump.claim',
+            resourceId: 'device-clock-jump',
+            waitTimeoutMs: 0,
+            ttlMs: 1000,
+          ),
+        );
+        clock.advance(const Duration(milliseconds: 1001));
+        final file = File(fixture.paths.leaseRegistry);
+        final document =
+            jsonDecode(await file.readAsString()) as Map<String, Object?>;
+        final record =
+            (document['leases']! as List<Object?>).single!
+                as Map<String, Object?>;
+        // Simulate a wall clock that jumped backward relative to the claim.
+        record
+          ..['state'] = CockpitLeaseState.expired.name
+          ..['cleanupReason'] = CockpitLeaseCleanupReason.expiry.name
+          ..['cleanupClaimId'] = 'cleanup_future'
+          ..['cleanupClaimExpiresAt'] = clock.utcNow
+              .add(const Duration(hours: 2))
+              .toIso8601String();
+        await file.writeAsString('${jsonEncode(document)}\n');
+
+        await fixture.registry.recover();
+        expect(
+          (await fixture.registry.get(lease.leaseId)).state,
+          CockpitLeaseState.released,
+        );
+      },
+    );
   });
 }
 

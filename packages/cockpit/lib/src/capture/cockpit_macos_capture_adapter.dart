@@ -52,6 +52,18 @@ final class CockpitMacosCaptureAdapter implements CockpitHostCaptureAdapter {
     }
 
     final stopwatch = Stopwatch()..start();
+    final commandTimeout = command.timeoutMs;
+    final captureTimeout = commandTimeout == null || commandTimeout <= 0
+        ? _timeout
+        : Duration(milliseconds: commandTimeout);
+    Duration remainingTimeout() {
+      final remaining = captureTimeout - stopwatch.elapsed;
+      if (remaining <= Duration.zero) {
+        throw TimeoutException('macOS screencapture deadline expired.');
+      }
+      return remaining;
+    }
+
     final artifact = cockpitCaptureArtifactForRequest(request);
     final outputFile = await _tempFileFactory(
       cockpitCaptureFileName(request.name),
@@ -66,8 +78,9 @@ final class CockpitMacosCaptureAdapter implements CockpitHostCaptureAdapter {
         appId: _appId,
         processId: _processId,
         osascriptExecutable: _osascriptExecutable,
-        processRunner: _runProcess,
-        timeout: _timeout,
+        processRunner: (executable, arguments) =>
+            _runProcess(executable, arguments, timeout: remainingTimeout()),
+        timeout: remainingTimeout(),
         activationSettleDelay: _activationSettleDelay,
       );
       final windowId = windowTarget.windowId;
@@ -82,7 +95,7 @@ final class CockpitMacosCaptureAdapter implements CockpitHostCaptureAdapter {
           bounds,
         ],
         outputFile.path,
-      ]);
+      ], timeout: remainingTimeout());
       ProcessResult? windowFailure;
       if (result.exitCode != 0 && windowId != null) {
         windowFailure = result;
@@ -94,10 +107,13 @@ final class CockpitMacosCaptureAdapter implements CockpitHostCaptureAdapter {
           '-R',
           bounds,
           outputFile.path,
-        ]);
+        ], timeout: remainingTimeout());
       }
       if (result.exitCode != 0) {
-        final displayProbe = await _probeDisplayCapture(outputFile);
+        final displayProbe = await _probeDisplayCapture(
+          outputFile,
+          timeout: remainingTimeout(),
+        );
         final screenRecordingDenied =
             displayProbe != null &&
             displayProbe.exitCode != 0 &&
@@ -173,19 +189,26 @@ final class CockpitMacosCaptureAdapter implements CockpitHostCaptureAdapter {
     }
   }
 
-  Future<ProcessResult> _runProcess(String executable, List<String> arguments) {
+  Future<ProcessResult> _runProcess(
+    String executable,
+    List<String> arguments, {
+    required Duration timeout,
+  }) {
     final injected = _processRunner;
     if (injected != null) {
-      return injected(executable, arguments).timeout(_timeout);
+      return injected(executable, arguments).timeout(timeout);
     }
     return cockpitRunProcessWithTimeout(
       executable,
       arguments,
-      timeout: _timeout,
+      timeout: timeout,
     );
   }
 
-  Future<ProcessResult?> _probeDisplayCapture(File outputFile) async {
+  Future<ProcessResult?> _probeDisplayCapture(
+    File outputFile, {
+    required Duration timeout,
+  }) async {
     final probe = File('${outputFile.path}.display-probe.png');
     if (probe.existsSync()) probe.deleteSync();
     try {
@@ -193,7 +216,7 @@ final class CockpitMacosCaptureAdapter implements CockpitHostCaptureAdapter {
         '-x',
         '-o',
         probe.path,
-      ]);
+      ], timeout: timeout);
     } on Object {
       return null;
     } finally {

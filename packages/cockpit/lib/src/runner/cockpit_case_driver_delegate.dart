@@ -818,29 +818,22 @@ final class CockpitCaseDriverDelegate implements CockpitCaseExecutionDelegate {
   @override
   List<CockpitTestExecutionNode> get residualCleanupNodes =>
       <CockpitTestExecutionNode>[
-        ?_captureResidualNode,
+        if (_recordingSession != null)
+          _residualNode(
+            'residualRecording',
+            const CockpitTestStopRecordingPlanOperation(settleMs: 0),
+          ),
+        if (_performanceSession != null)
+          _residualNode(
+            'residualPerformance',
+            const CockpitTestStopPerformancePlanOperation(settleMs: 0),
+          ),
         if (_worldTouched)
           _residualNode(
             'residualWorld',
             const CockpitTestRestoreWorldPlanOperation(),
           ),
       ];
-
-  CockpitTestExecutionNode? get _captureResidualNode {
-    if (_recordingSession != null) {
-      return _residualNode(
-        'residualRecording',
-        const CockpitTestStopRecordingPlanOperation(settleMs: 0),
-      );
-    }
-    if (_performanceSession != null) {
-      return _residualNode(
-        'residualPerformance',
-        const CockpitTestStopPerformancePlanOperation(settleMs: 0),
-      );
-    }
-    return null;
-  }
 
   CockpitTestExecutionNode _residualNode(
     String stepId,

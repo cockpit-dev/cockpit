@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../adapters/cockpit_recording_adapter.dart';
@@ -44,6 +45,7 @@ final class CockpitHostRecordingRuntimeSession {
     required this.outputFile,
     required this.stderrSubscription,
     required this.stopwatch,
+    this.stdoutSubscription,
     this.startedAt,
     this.remotePath,
     this.recentStderrLines = const <String>[],
@@ -52,6 +54,7 @@ final class CockpitHostRecordingRuntimeSession {
   final Process process;
   final CockpitRecordingRequest request;
   final File outputFile;
+  final StreamSubscription<List<int>>? stdoutSubscription;
   final StreamSubscription<String>? stderrSubscription;
   final Stopwatch? stopwatch;
   final DateTime? startedAt;
@@ -173,6 +176,9 @@ CockpitHostRecordingPersistedSession? cockpitReadPersistedHostRecordingSession(
   String key,
 ) {
   final file = cockpitHostRecordingSessionPaths(key).sessionFile;
+  if (!cockpitValidateHostRecordingSessionFile(file)) {
+    return null;
+  }
   if (!file.existsSync()) {
     return null;
   }
@@ -200,13 +206,16 @@ Future<void> cockpitPersistHostRecordingSession(
   CockpitHostRecordingPersistedSession session,
 ) async {
   final file = cockpitHostRecordingSessionPaths(key).sessionFile;
+  cockpitValidateHostRecordingSessionFile(file, forWrite: true);
   await file.parent.create(recursive: true);
   await file.writeAsString(jsonEncode(session.toJson()), flush: true);
 }
 
 void cockpitClearPersistedHostRecordingSession(String key) {
   final file = cockpitHostRecordingSessionPaths(key).sessionFile;
-  if (!file.existsSync()) {
+  final type = FileSystemEntity.typeSync(file.path, followLinks: false);
+  if (type == FileSystemEntityType.notFound ||
+      type != FileSystemEntityType.file) {
     return;
   }
   try {
@@ -216,15 +225,89 @@ void cockpitClearPersistedHostRecordingSession(String key) {
   }
 }
 
+bool cockpitValidateHostRecordingSessionFile(
+  File file, {
+  bool forWrite = false,
+}) {
+  final parentType = FileSystemEntity.typeSync(
+    file.parent.path,
+    followLinks: false,
+  );
+  if (parentType == FileSystemEntityType.link ||
+      (forWrite &&
+          parentType != FileSystemEntityType.notFound &&
+          parentType != FileSystemEntityType.directory)) {
+    throw FileSystemException(
+      'Recording session directory must not be a symlink or non-directory.',
+      file.parent.path,
+    );
+  }
+  if (parentType != FileSystemEntityType.notFound &&
+      parentType != FileSystemEntityType.directory) {
+    return false;
+  }
+  final fileType = FileSystemEntity.typeSync(file.path, followLinks: false);
+  if (fileType == FileSystemEntityType.link ||
+      (forWrite &&
+          fileType != FileSystemEntityType.notFound &&
+          fileType != FileSystemEntityType.file)) {
+    throw FileSystemException(
+      'Recording session file must not be a symlink or non-file.',
+      file.path,
+    );
+  }
+  return fileType == FileSystemEntityType.file;
+}
+
 CockpitHostRecordingSessionPaths cockpitHostRecordingSessionPaths(String key) {
   final sanitizedKey = key.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
+  final boundedLabel = sanitizedKey.length <= 48
+      ? sanitizedKey
+      : sanitizedKey.substring(0, 48);
+  final digest = sha256.convert(utf8.encode(key)).toString().substring(0, 16);
+  final stem = boundedLabel.isEmpty ? digest : '${boundedLabel}_$digest';
   final directory = Directory(
     p.join(Directory.systemTemp.path, 'flutter_cockpit_recording_sessions'),
   );
   return CockpitHostRecordingSessionPaths(
-    sessionFile: File(p.join(directory.path, '$sanitizedKey.json')),
-    stderrLogFile: File(p.join(directory.path, '$sanitizedKey.stderr.log')),
+    sessionFile: File(p.join(directory.path, '$stem.json')),
+    stderrLogFile: File(p.join(directory.path, '$stem.stderr.log')),
   );
+}
+
+Duration cockpitRecordingStopStageTimeout(
+  Duration stopTimeout, {
+  required double fraction,
+  required Duration maximum,
+}) {
+  if (stopTimeout <= Duration.zero) {
+    return Duration.zero;
+  }
+  final share = Duration(
+    microseconds: (stopTimeout.inMicroseconds * fraction).round(),
+  );
+  return share < maximum ? share : maximum;
+}
+
+sealed class CockpitRecordingTimelineProbeResult {
+  const CockpitRecordingTimelineProbeResult();
+}
+
+final class CockpitTimelineProbeUnavailable
+    extends CockpitRecordingTimelineProbeResult {
+  const CockpitTimelineProbeUnavailable();
+}
+
+final class CockpitTimelineProbeUnusable
+    extends CockpitRecordingTimelineProbeResult {
+  const CockpitTimelineProbeUnusable();
+}
+
+final class CockpitTimelineProbeUsable
+    extends CockpitRecordingTimelineProbeResult {
+  const CockpitTimelineProbeUsable(this.durationMs);
+
+  final int durationMs;
 }
 
 const String cockpitRecordingTempDirPrefix = 'flutter_cockpit_recording_';

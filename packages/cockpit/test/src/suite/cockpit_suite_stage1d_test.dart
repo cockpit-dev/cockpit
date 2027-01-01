@@ -1649,6 +1649,260 @@ cases:
         expect(secret.code, CockpitErrorCode.authenticationRequired);
       },
     );
+
+    test(
+      'CockpitSuiteReportMerger preserves colliding suite-fixture attempts, remaps colliding paths, keeps runId prefix on >128-char artifactIds, and rejects symlinked top-level outputs',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'cockpit_merge_collisions_',
+        );
+        addTearDown(() => tempDir.delete(recursive: true));
+        final now = DateTime.utc(2026, 12, 30, 12, 0, 0);
+        final suite = CockpitTestSuite(
+          id: 'collisionSuite',
+          cases: <CockpitTestSuiteEntry>[
+            CockpitTestSuiteEntry(id: 'c1', source: _source('c1Doc')),
+            CockpitTestSuiteEntry(id: 'c2', source: _source('c2Doc')),
+          ],
+        );
+        final longArtifactId = 'a' * 128;
+        final png1 = <int>[1, 2, 3, 4];
+        final png2 = <int>[5, 6, 7, 8];
+
+        CockpitTestReportBundle buildBundle({
+          required int shardIndex,
+          required String runId,
+          required String entryId,
+          required String caseId,
+          required String sha,
+          required CockpitTestOutcome fixtureOutcome,
+        }) {
+          final report = CockpitTestSuiteReport(
+            projectId: 'proj_1',
+            workspaceId: 'ws_1',
+            runId: runId,
+            suiteId: suite.id,
+            definition: suite,
+            sourceSha256: 'e' * 64,
+            outcome: fixtureOutcome == CockpitTestOutcome.failed
+                ? CockpitRunOutcome.failed
+                : CockpitRunOutcome.passed,
+            failure: fixtureOutcome == CockpitTestOutcome.failed
+                ? CockpitFailure(
+                    primary: CockpitApiError(
+                      code: CockpitErrorCode.assertionFailed,
+                      category: CockpitErrorCategory.assertion,
+                      message: 'Shard 2 fixture failed',
+                      retryable: false,
+                      responsibleLayer: CockpitResponsibleLayer.worker,
+                    ),
+                  )
+                : null,
+            stability: CockpitRunStability.stable,
+            startedAt: now,
+            finishedAt: now.add(const Duration(seconds: 1)),
+            durationMs: 1000,
+            execution: suite.execution,
+            reportPolicy: suite.report,
+            shard: CockpitTestReportShard(index: shardIndex, total: 2),
+            cases: <CockpitTestCaseReport>[
+              CockpitTestCaseReport(
+                entryId: entryId,
+                caseId: caseId,
+                definition: _testCase(caseId),
+                sourceSha256: sha,
+                outcome: CockpitRunOutcome.passed,
+                stability: CockpitRunStability.stable,
+                targetId: 't1',
+                attempts: <CockpitTestAttemptReport>[
+                  _attempt('at_$entryId', 1),
+                ],
+              ),
+            ],
+            artifacts: <CockpitArtifactReference>[
+              CockpitArtifactReference(
+                artifactId: longArtifactId,
+                runId: runId,
+                sha256: sha,
+              ),
+            ],
+          );
+          final fixtureExecution = CockpitTestReportExecution(
+            role: CockpitTestReportExecutionRole.fixture,
+            entryId: 'sharedFixture',
+            attemptNumber: 1,
+            result: CockpitTestAttemptResult(
+              context: CockpitTestRunContext(
+                projectId: 'proj_1',
+                workspaceId: 'ws_1',
+                runId: runId,
+                caseId: 'sharedFixtureDoc',
+                attemptId: 'at_suite_fixture',
+                engineVersion: '5.0.0',
+              ),
+              lifecycle: CockpitTestLifecycle.completed,
+              outcome: fixtureOutcome,
+              stability: CockpitTestStability.stable,
+              startedAt: now,
+              finishedAt: now,
+              durationMs: 0,
+              targetId: 't1',
+              platform: 'macos',
+              requestedPlane: CockpitTestPlane.semantic,
+              steps: const <CockpitTestStepResult>[],
+              primaryError: fixtureOutcome == CockpitTestOutcome.failed
+                  ? CockpitTestError(
+                      code: CockpitTestErrorCode.assertionFailed,
+                      message: 'Shard 2 fixture failed',
+                    )
+                  : null,
+            ),
+            artifacts: <CockpitTestReportArtifact>[
+              CockpitTestReportArtifact(
+                evidenceId: 'ev_fixture',
+                resourceId: 'res_fixture',
+                attemptId: 'at_suite_fixture',
+                kind: 'screenshot',
+                relativePath: 'run/fixtures/001-shared/shot.png',
+                mediaType: 'image/png',
+                sizeBytes: 4,
+                sha256: sha,
+                createdAt: now,
+              ),
+            ],
+          );
+          return CockpitTestReportBundle(
+            generatedAt: now,
+            report: report,
+            executions: <CockpitTestReportExecution>[fixtureExecution],
+          );
+        }
+
+        final dir1 = Directory(p.join(tempDir.path, 's1'))..createSync();
+        final dir2 = Directory(p.join(tempDir.path, 's2'))..createSync();
+        final outDir = Directory(p.join(tempDir.path, 'out'));
+        File(p.join(dir1.path, 'run', 'fixtures', '001-shared', 'shot.png'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(png1);
+        File(p.join(dir2.path, 'run', 'fixtures', '001-shared', 'shot.png'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(png2);
+        File(p.join(dir1.path, 'report.json')).writeAsStringSync(
+          jsonEncode(
+            buildBundle(
+              shardIndex: 1,
+              runId: 'run_s1',
+              entryId: 'c1',
+              caseId: 'c1Doc',
+              sha: '1' * 64,
+              fixtureOutcome: CockpitTestOutcome.passed,
+            ).toJson(),
+          ),
+        );
+        File(p.join(dir2.path, 'report.json')).writeAsStringSync(
+          jsonEncode(
+            buildBundle(
+              shardIndex: 2,
+              runId: 'run_s2',
+              entryId: 'c2',
+              caseId: 'c2Doc',
+              sha: '2' * 64,
+              fixtureOutcome: CockpitTestOutcome.failed,
+            ).toJson(),
+          ),
+        );
+
+        final merged = await const CockpitSuiteReportMerger().mergeDirectories(
+          <Directory>[dir1, dir2],
+          outDir,
+          runId: 'run_merged',
+        );
+        // Both >128-char colliding artifactIds stay distinct and <=128 chars,
+        // and the colliding second entry retains the run_s2_ prefix.
+        expect(merged.artifacts, hasLength(2));
+        expect(
+          merged.artifacts.every((a) => a.artifactId.length <= 128),
+          isTrue,
+        );
+        expect(
+          merged.artifacts.any((a) => a.artifactId.startsWith('run_s2_')),
+          isTrue,
+        );
+
+        final bundle = CockpitTestReportBundle.fromJson(
+          jsonDecode(
+            File(p.join(outDir.path, 'report.json')).readAsStringSync(),
+          ),
+        );
+        expect(bundle.executions, hasLength(2));
+        final failedExec = bundle.executions.singleWhere(
+          (e) => e.result.outcome == CockpitTestOutcome.failed,
+        );
+        expect(failedExec.result.context.attemptId, 'run_s2__at_suite_fixture');
+        final path1 = bundle.executions
+            .firstWhere((e) => e.result.outcome == CockpitTestOutcome.passed)
+            .artifacts
+            .single
+            .relativePath;
+        final path2 = failedExec.artifacts.single.relativePath;
+        expect(path1, 'run/fixtures/001-shared/shot.png');
+        expect(path2, isNot(path1));
+        expect(File(p.join(outDir.path, path1)).readAsBytesSync(), png1);
+        expect(File(p.join(outDir.path, path2)).readAsBytesSync(), png2);
+
+        // Symlinked top-level output file must be rejected.
+        final outsideFile = File(p.join(tempDir.path, 'outside.xml'))
+          ..writeAsStringSync('keep');
+        final symOutDir = Directory(p.join(tempDir.path, 'out_top_sym'))
+          ..createSync();
+        Link(p.join(symOutDir.path, 'junit.xml')).createSync(outsideFile.path);
+        await expectLater(
+          () => const CockpitSuiteReportMerger().mergeDirectories(
+            <Directory>[dir1, dir2],
+            symOutDir,
+            runId: 'run_merged',
+          ),
+          throwsFormatException,
+        );
+        expect(outsideFile.readAsStringSync(), 'keep');
+
+        // Symlinked shard report.json must be rejected.
+        final symReportDir = Directory(p.join(tempDir.path, 's1_sym_report'))
+          ..createSync();
+        Link(
+          p.join(symReportDir.path, 'report.json'),
+        ).createSync(p.join(dir1.path, 'report.json'));
+        await expectLater(
+          () => const CockpitSuiteReportMerger().mergeDirectories(
+            <Directory>[symReportDir, dir2],
+            Directory(p.join(tempDir.path, 'out_sym_report')),
+            runId: 'run_merged',
+          ),
+          throwsFormatException,
+        );
+      },
+    );
+
+    test(
+      'CockpitSuiteCompiler rejects sharded suite when filters match zero cases',
+      () async {
+        final suite = CockpitTestSuite(
+          id: 'emptyFilteredShard',
+          includeTags: const <String>['does-not-exist'],
+          cases: <CockpitTestSuiteEntry>[
+            CockpitTestSuiteEntry(
+              id: 'only',
+              tags: const <String>['smoke'],
+              source: _source('onlyCase'),
+            ),
+          ],
+        );
+        await expectLater(
+          _compile(suite, shardIndex: 1, shardCount: 2),
+          throwsFormatException,
+        );
+      },
+    );
   });
 }
 

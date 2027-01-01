@@ -128,6 +128,9 @@ extension CockpitLeaseLifecycleOperations on CockpitLeaseRegistry {
       );
       return get(leaseId);
     }
+    if (started.state == CockpitLeaseState.released) {
+      _localCleanup.remove(leaseId);
+    }
     return started;
   }
 

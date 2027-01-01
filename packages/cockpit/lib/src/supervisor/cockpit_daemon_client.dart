@@ -239,17 +239,44 @@ final class CockpitDaemonLifecycleClient {
     while (DateTime.now().isBefore(deadline)) {
       final current = await _store.read();
       if (current == null || !current.identifiesSameInstance(discovery)) {
+        await _waitForDaemonLockRelease(deadline);
         return;
       }
       final identity = await const CockpitSystemProcessIdentityProbe()
           .readStartIdentity(discovery.processId);
-      if (identity != discovery.processStartIdentity) return;
+      if (identity != discovery.processStartIdentity) {
+        await _waitForDaemonLockRelease(deadline);
+        return;
+      }
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     throw const CockpitDaemonException(
       'shutdownTimeout',
       'Daemon did not exit within the requested timeout.',
     );
+  }
+
+  Future<void> _waitForDaemonLockRelease(DateTime deadline) async {
+    final lockFile = File(paths.daemonLock);
+    if (!await lockFile.exists()) return;
+    while (DateTime.now().isBefore(deadline)) {
+      final handle = await lockFile.open(mode: FileMode.append);
+      var acquired = false;
+      try {
+        await handle.lock(FileLock.exclusive);
+        acquired = true;
+        return;
+      } on FileSystemException catch (error) {
+        if (!_isLifecycleLockContention(error)) rethrow;
+      } finally {
+        try {
+          if (acquired) await handle.unlock();
+        } finally {
+          await handle.close();
+        }
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
   }
 
   Future<CockpitDaemonDiscovery> restart({
@@ -502,7 +529,13 @@ final class CockpitDaemonLifecycleClient {
     required Duration timeout,
   }) async {
     final processId = await _startProcess(authorizationMode);
-    return _waitUntilReady(startedProcessId: processId, timeout: timeout);
+    final startedIdentity = await const CockpitSystemProcessIdentityProbe()
+        .readStartIdentity(processId);
+    return _waitUntilReady(
+      startedProcessId: processId,
+      startedIdentity: startedIdentity,
+      timeout: timeout,
+    );
   }
 
   Future<T> _withLifecycleLock<T>(
@@ -588,9 +621,12 @@ final class CockpitDaemonLifecycleClient {
 
   Future<CockpitDaemonDiscovery> _waitUntilReady({
     required int startedProcessId,
+    String? startedIdentity,
     required Duration timeout,
   }) async {
     final deadline = DateTime.now().add(timeout);
+    const probe = CockpitSystemProcessIdentityProbe();
+    var knownIdentity = startedIdentity;
     Object? lastError;
     while (DateTime.now().isBefore(deadline)) {
       try {
@@ -599,8 +635,8 @@ final class CockpitDaemonLifecycleClient {
       } on Object catch (error) {
         lastError = error;
       }
-      final processIdentity = await const CockpitSystemProcessIdentityProbe()
-          .readStartIdentity(startedProcessId);
+      final processIdentity = await probe.readStartIdentity(startedProcessId);
+      knownIdentity ??= processIdentity;
       if (processIdentity == null) {
         throw CockpitDaemonException(
           'daemonStartFailed',
@@ -611,10 +647,36 @@ final class CockpitDaemonLifecycleClient {
       }
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
+    await _terminateStartedDaemon(startedProcessId, knownIdentity, probe);
     throw CockpitDaemonException(
       'daemonStartTimeout',
       'Daemon did not publish a healthy discovery record${lastError == null ? '' : ': $lastError'}.',
     );
+  }
+
+  Future<void> _terminateStartedDaemon(
+    int processId,
+    String? startedIdentity,
+    CockpitSystemProcessIdentityProbe probe,
+  ) async {
+    if (startedIdentity == null || processId <= 1) return;
+    if (await probe.readStartIdentity(processId) != startedIdentity) return;
+    try {
+      Process.killPid(processId, ProcessSignal.sigterm);
+    } on Object {
+      return;
+    }
+    final deadline = DateTime.now().add(const Duration(seconds: 2));
+    while (DateTime.now().isBefore(deadline)) {
+      if (await probe.readStartIdentity(processId) != startedIdentity) return;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    if (await probe.readStartIdentity(processId) != startedIdentity) return;
+    try {
+      Process.killPid(processId, ProcessSignal.sigkill);
+    } on Object {
+      // Process may have exited concurrently.
+    }
   }
 
   Duration _remaining(DateTime deadline) {

@@ -217,7 +217,7 @@ final class CockpitSuiteCompiler {
       }
       expandedByEntry[entry.id] = entryRows;
     }
-    if (shard == null && rowCount == 0) {
+    if (rowCount == 0) {
       throw const FormatException('Suite expansion produced no case rows.');
     }
     final chosenByEntry = shard == null

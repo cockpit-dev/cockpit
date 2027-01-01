@@ -84,7 +84,7 @@ final class CockpitImageScreenshotInspector
               'chain requires at least ${minimumWidth}x$minimumHeight.',
         );
       }
-      if (requireVisiblePixels && !image.any((pixel) => pixel.a != 0)) {
+      if (requireVisiblePixels && !image.any((pixel) => pixel.a > 0)) {
         throw const CockpitScreenshotValidationException(
           'screenshotFullyTransparent',
           'Screenshot contains no visible pixels.',
@@ -94,7 +94,16 @@ final class CockpitImageScreenshotInspector
         final totalPixels = image.width * image.height;
         var darkPixels = 0;
         for (final pixel in image) {
-          if (pixel.a == 255 && pixel.r == 0 && pixel.g == 0 && pixel.b == 0) {
+          final maxChannel = pixel.maxChannelValue;
+          final isOpaque = maxChannel > 0
+              ? (pixel.a / maxChannel) >= 1.0 - 1e-6
+              : pixel.a > 0;
+          final isBlack = maxChannel > 0
+              ? (pixel.r / maxChannel) == 0 &&
+                    (pixel.g / maxChannel) == 0 &&
+                    (pixel.b / maxChannel) == 0
+              : pixel.r == 0 && pixel.g == 0 && pixel.b == 0;
+          if (isOpaque && isBlack) {
             darkPixels += 1;
           }
         }

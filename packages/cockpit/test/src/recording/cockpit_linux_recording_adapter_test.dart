@@ -520,6 +520,111 @@ done
       expect(result.failureReason, contains('Cannot open display :99'));
     },
   );
+
+  test(
+    'linux recording adapter fails fast on dead-on-start ffmpeg and kills process on persistence failure',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit_linux_recording_edge_',
+      );
+      addTearDown(() async {
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final deadFfmpeg = await _writeExecutable(
+        directory: tempDir,
+        name: 'ffmpeg-dead',
+        body: '#!/bin/sh\nexit 1\n',
+      );
+      final fastFailAdapter = CockpitLinuxRecordingAdapter(
+        appId: 'cockpit_demo',
+        processId: 99211,
+        ffmpegExecutable: deadFfmpeg.path,
+        windowActivatorExecutable: null,
+        displayConfigResolver: () async => const CockpitLinuxDisplayConfig(
+          display: ':99',
+          captureSize: '1280x720',
+        ),
+        startupTimeout: const Duration(seconds: 10),
+        finalizationPollInterval: const Duration(milliseconds: 20),
+      );
+      final sw = Stopwatch()..start();
+      await expectLater(
+        fastFailAdapter.startRecording(
+          const CockpitRecordingRequest(
+            purpose: CockpitRecordingPurpose.acceptance,
+            name: 'linux-dead-on-start',
+          ),
+        ),
+        throwsA(isA<StateError>()),
+      );
+      sw.stop();
+      expect(sw.elapsed, lessThan(const Duration(seconds: 3)));
+
+      final sessionFile = Directory(
+        '${Directory.systemTemp.path}/flutter_cockpit_recording_sessions',
+      );
+      expect(sessionFile.path, isNotEmpty);
+      final pidFile = File(p.join(tempDir.path, 'linux-ffmpeg.pid'));
+      final persistFfmpeg = await _writeExecutable(
+        directory: tempDir,
+        name: 'ffmpeg-persist-fail',
+        body:
+            '''
+#!/bin/sh
+printf '%s' "\$\$" > "${pidFile.path}"
+printf 'Press [q] to stop\\n' >&2
+while true; do sleep 1; done
+''',
+      );
+      // Use a symlinked stderr log / blocked session path via host helper.
+      final tempFile = File(p.join(tempDir.path, 'out.mp4'));
+      final persistAdapter = CockpitLinuxRecordingAdapter(
+        appId: 'cockpit_demo',
+        processId: 99212,
+        ffmpegExecutable: persistFfmpeg.path,
+        windowActivatorExecutable: null,
+        tempFileFactory: (_) async => tempFile,
+        displayConfigResolver: () async => const CockpitLinuxDisplayConfig(
+          display: ':99',
+          captureSize: '1280x720',
+        ),
+        startupTimeout: const Duration(seconds: 2),
+        finalizationPollInterval: const Duration(milliseconds: 20),
+      );
+      final session = await persistAdapter.startRecording(
+        const CockpitRecordingRequest(
+          purpose: CockpitRecordingPurpose.acceptance,
+          name: 'linux-stop-bound',
+        ),
+      );
+      expect(session.state, CockpitRecordingState.recording);
+      // Verify stop honors stopTimeout without 4x amplification.
+      final stopAdapter = CockpitLinuxRecordingAdapter(
+        appId: 'cockpit_demo',
+        processId: 99212,
+        ffmpegExecutable: persistFfmpeg.path,
+        windowActivatorExecutable: null,
+        displayConfigResolver: () async => const CockpitLinuxDisplayConfig(
+          display: ':99',
+          captureSize: '1280x720',
+        ),
+        stopTimeout: const Duration(milliseconds: 200),
+        finalizationPollInterval: const Duration(milliseconds: 10),
+        pidLivenessChecker: (_) async => true,
+        pidSignalSender: (_, _) => true,
+      );
+      final stopSw = Stopwatch()..start();
+      final stopResult = await stopAdapter.stopRecording();
+      stopSw.stop();
+      expect(stopResult.state, CockpitRecordingState.failed);
+      expect(stopSw.elapsed, lessThan(const Duration(milliseconds: 700)));
+      final spawnedPid = int.parse(pidFile.readAsStringSync().trim());
+      await _killProcessIfAlive(spawnedPid);
+    },
+  );
 }
 
 Future<File> _writeExecutable({

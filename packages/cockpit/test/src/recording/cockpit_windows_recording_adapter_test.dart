@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
 import 'package:cockpit/src/platform/windows/cockpit_windows_window_target.dart';
+import 'package:cockpit/src/recording/cockpit_host_recording_adapter.dart';
 import 'package:cockpit/src/recording/cockpit_windows_recording_adapter.dart';
 import 'package:test/test.dart';
 
@@ -59,6 +60,7 @@ void main() {
         startupTimeout: const Duration(seconds: 2),
         stopTimeout: const Duration(seconds: 2),
         finalizationPollInterval: const Duration(milliseconds: 10),
+        pidLivenessChecker: (_) async => true,
         ffprobeProcessRunner: (executable, arguments) async => ProcessResult(
           0,
           0,
@@ -143,6 +145,7 @@ void main() {
         startupEvidenceTimeout: const Duration(seconds: 2),
         stopTimeout: const Duration(seconds: 2),
         finalizationPollInterval: const Duration(milliseconds: 10),
+        pidLivenessChecker: (_) async => true,
         ffprobeProcessRunner: (executable, arguments) async => ProcessResult(
           0,
           0,
@@ -246,6 +249,7 @@ void main() {
         startupTimeout: const Duration(seconds: 2),
         stopTimeout: const Duration(seconds: 2),
         finalizationPollInterval: const Duration(milliseconds: 10),
+        pidLivenessChecker: (_) async => true,
       );
 
       final session = await adapter.startRecording(
@@ -261,6 +265,131 @@ void main() {
       expect(result.state, CockpitRecordingState.failed);
       expect(result.failureReason, contains('Recent ffmpeg output'));
       expect(result.failureReason, contains('Capturing window failed'));
+    },
+  );
+
+  test(
+    'windows recording adapter passes -nostats -loglevel warning, keeps streams draining, kills on persistence failure, and handles ffprobe absence vs timeout',
+    () async {
+      final sessionKey = 'windows:99301';
+      final sessionFile = cockpitHostRecordingSessionPaths(
+        sessionKey,
+      ).sessionFile;
+      final blocker = Directory(sessionFile.path)..createSync(recursive: true);
+      addTearDown(() async {
+        cockpitClearActiveHostRecordingSession(sessionKey);
+        if (blocker.existsSync()) {
+          await blocker.delete(recursive: true);
+        }
+      });
+
+      late _FakeRecordingProcess persistProcess;
+      List<String>? capturedArgs;
+      final persistAdapter = CockpitWindowsRecordingAdapter(
+        appId: 'cockpit_demo',
+        processId: 99301,
+        windowResolver:
+            ({
+              required appId,
+              required processId,
+              required timeout,
+              required activationSettleDelay,
+            }) async => const CockpitWindowsWindowTarget(
+              processId: 99301,
+              title: 'Cockpit Demo',
+              handle: 4242,
+              left: 0,
+              top: 0,
+              width: 320,
+              height: 240,
+            ),
+        processStarter: (_, arguments) async {
+          capturedArgs = List<String>.from(arguments);
+          persistProcess = _FakeRecordingProcess(
+            startupLine: 'Press [q] to stop',
+            onStopRequested: () async {},
+          );
+          return persistProcess;
+        },
+        pidLivenessChecker: (_) async => true,
+        startupTimeout: const Duration(seconds: 2),
+        finalizationPollInterval: const Duration(milliseconds: 10),
+      );
+
+      await expectLater(
+        persistAdapter.startRecording(
+          const CockpitRecordingRequest(
+            purpose: CockpitRecordingPurpose.acceptance,
+            name: 'win-persist-fail',
+          ),
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(
+        capturedArgs,
+        containsAllInOrder(<String>['-nostats', '-loglevel', 'warning']),
+      );
+      expect(persistProcess.killed, isTrue);
+      expect(persistProcess.stdoutCanceled, isTrue);
+      expect(persistProcess.stderrCanceled, isTrue);
+
+      // Missing ffprobe succeeds for stable output, while timeout fails.
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit_win_ffprobe_',
+      );
+      addTearDown(() => tempDir.delete(recursive: true));
+      late _FakeRecordingProcess activeProcess;
+      final missingProbeAdapter = CockpitWindowsRecordingAdapter(
+        appId: 'cockpit_demo',
+        processId: 99302,
+        tempFileFactory: (name) async => File('${tempDir.path}/$name'),
+        windowResolver:
+            ({
+              required appId,
+              required processId,
+              required timeout,
+              required activationSettleDelay,
+            }) async => const CockpitWindowsWindowTarget(
+              processId: 99302,
+              title: 'Cockpit Demo',
+              handle: 4242,
+              left: 0,
+              top: 0,
+              width: 320,
+              height: 240,
+            ),
+        processStarter: (_, arguments) async {
+          final outputPath = arguments.last;
+          activeProcess = _FakeRecordingProcess(
+            startupLine: 'Press [q] to stop',
+            onStopRequested: () async {
+              File(outputPath).writeAsStringSync('win-no-ffprobe');
+            },
+          );
+          return activeProcess;
+        },
+        ffprobeProcessRunner: (exe, args) async =>
+            throw ProcessException(exe, args, 'not found'),
+        pidLivenessChecker: (_) async => true,
+        startupTimeout: const Duration(seconds: 2),
+        stopTimeout: const Duration(seconds: 2),
+        finalizationPollInterval: const Duration(milliseconds: 10),
+      );
+      addTearDown(
+        () => cockpitClearActiveHostRecordingSession('windows:99302'),
+      );
+      await missingProbeAdapter.startRecording(
+        const CockpitRecordingRequest(
+          purpose: CockpitRecordingPurpose.acceptance,
+          name: 'win-missing-ffprobe',
+        ),
+      );
+      expect(activeProcess.stdoutCanceled, isFalse);
+      expect(activeProcess.stderrCanceled, isFalse);
+      final missingProbeResult = await missingProbeAdapter.stopRecording();
+      expect(missingProbeResult.state, CockpitRecordingState.completed);
+      expect(activeProcess.stdoutCanceled, isTrue);
+      expect(activeProcess.stderrCanceled, isTrue);
     },
   );
 }
@@ -295,10 +424,13 @@ final class _FakeRecordingProcess implements Process {
   final String? startupLine;
   final Future<void> Function()? onStarted;
   final Future<void> Function() _onStopRequested;
-  final StreamController<List<int>> _stdoutController =
-      StreamController<List<int>>();
-  final StreamController<List<int>> _stderrController =
-      StreamController<List<int>>();
+  bool killed = false;
+  bool stdoutCanceled = false;
+  bool stderrCanceled = false;
+  late final StreamController<List<int>> _stdoutController =
+      StreamController<List<int>>(onCancel: () => stdoutCanceled = true);
+  late final StreamController<List<int>> _stderrController =
+      StreamController<List<int>>(onCancel: () => stderrCanceled = true);
   final StreamController<List<int>> _stdinController =
       StreamController<List<int>>();
   final Completer<int> _exitCodeCompleter = Completer<int>();
@@ -322,6 +454,7 @@ final class _FakeRecordingProcess implements Process {
 
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    killed = true;
     if (!_exitCodeCompleter.isCompleted) {
       unawaited(_closeWithExitCode(0));
     }

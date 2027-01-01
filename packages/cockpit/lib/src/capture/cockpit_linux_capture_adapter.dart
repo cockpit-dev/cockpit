@@ -67,6 +67,18 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
     }
 
     final stopwatch = Stopwatch()..start();
+    final commandTimeout = command.timeoutMs;
+    final captureTimeout = commandTimeout == null || commandTimeout <= 0
+        ? _timeout
+        : Duration(milliseconds: commandTimeout);
+    Duration remainingTimeout() {
+      final remaining = captureTimeout - stopwatch.elapsed;
+      if (remaining <= Duration.zero) {
+        throw TimeoutException('Linux host screenshot deadline expired.');
+      }
+      return remaining;
+    }
+
     final artifact = cockpitCaptureArtifactForRequest(request);
     final outputFile = await _tempFileFactory(
       cockpitCaptureFileName(request.name),
@@ -77,9 +89,13 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
       if (outputFile.existsSync()) {
         outputFile.deleteSync();
       }
-      final windowTarget = await _tryResolveWindowTarget();
-      await _bestEffortActivate(windowTarget);
-      final result = await _capture(outputFile.path, windowTarget);
+      final windowTarget = await _tryResolveWindowTarget(remainingTimeout);
+      await _bestEffortActivate(windowTarget, remainingTimeout);
+      final result = await _capture(
+        outputFile.path,
+        windowTarget,
+        remainingTimeout,
+      );
       stopwatch.stop();
 
       if (result.processResult.exitCode != 0) {
@@ -148,13 +164,16 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
     }
   }
 
-  Future<CockpitLinuxWindowTarget?> _tryResolveWindowTarget() async {
+  Future<CockpitLinuxWindowTarget?> _tryResolveWindowTarget(
+    Duration Function() remainingTimeout,
+  ) async {
     try {
       return await _windowTargetResolver(
         appId: _appId,
         processId: _processId,
-        processRunner: _runProcess,
-        timeout: _timeout,
+        processRunner: (executable, arguments) =>
+            _runProcess(executable, arguments, timeout: remainingTimeout()),
+        timeout: remainingTimeout(),
       );
     } on Object {
       return null;
@@ -163,6 +182,7 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
 
   Future<void> _bestEffortActivate(
     CockpitLinuxWindowTarget? windowTarget,
+    Duration Function() remainingTimeout,
   ) async {
     final executable = _windowActivatorExecutable;
     if (executable == null || executable.isEmpty) {
@@ -172,7 +192,11 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
       final arguments = windowTarget == null
           ? <String>['-xa', _appId]
           : <String>['-ia', windowTarget.windowId];
-      final result = await _runProcess(executable, arguments);
+      final result = await _runProcess(
+        executable,
+        arguments,
+        timeout: remainingTimeout(),
+      );
       if (result.exitCode == 0 && _activationSettleDelay > Duration.zero) {
         await Future<void>.delayed(_activationSettleDelay);
       }
@@ -184,6 +208,7 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
   Future<_CockpitLinuxCaptureAttemptResult> _capture(
     String outputPath,
     CockpitLinuxWindowTarget? windowTarget,
+    Duration Function() remainingTimeout,
   ) async {
     Object? lastFailure;
     final attempts = <Map<String, Object?>>[];
@@ -194,17 +219,20 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
             outputPath,
             windowTarget,
             attempts,
+            remainingTimeout,
           ),
           'ffmpeg-x11grab' => await _captureWithFfmpegX11Grab(
             outputPath,
             windowTarget,
             attempts,
+            remainingTimeout,
           ),
           _ => await _captureWithExecutable(
             executable,
             outputPath,
             windowTarget,
             attempts,
+            remainingTimeout,
           ),
         };
         if (result.exitCode == 0) {
@@ -235,6 +263,7 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
     String outputPath,
     CockpitLinuxWindowTarget? windowTarget,
     List<Map<String, Object?>> attempts,
+    Duration Function() remainingTimeout,
   ) async {
     final arguments = _captureArgumentsFor(
       executable,
@@ -251,13 +280,14 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
         '$executable requires a resolved Linux window target for $_appId.',
       );
     }
-    return _runAttempt(executable, arguments, attempt);
+    return _runAttempt(executable, arguments, attempt, remainingTimeout);
   }
 
   Future<ProcessResult> _captureWithXwdAndFfmpeg(
     String outputPath,
     CockpitLinuxWindowTarget? windowTarget,
     List<Map<String, Object?>> attempts,
+    Duration Function() remainingTimeout,
   ) async {
     final rawFile = File('$outputPath.xwd');
     if (rawFile.existsSync()) {
@@ -275,7 +305,12 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
       ];
       final xwdAttempt = _startAttempt('xwd', xwdArguments);
       attempts.add(xwdAttempt);
-      final xwdResult = await _runAttempt('xwd', xwdArguments, xwdAttempt);
+      final xwdResult = await _runAttempt(
+        'xwd',
+        xwdArguments,
+        xwdAttempt,
+        remainingTimeout,
+      );
       if (xwdResult.exitCode != 0) {
         return xwdResult;
       }
@@ -297,7 +332,12 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
       ];
       final ffmpegAttempt = _startAttempt('xwd-ffmpeg', ffmpegArguments);
       attempts.add(ffmpegAttempt);
-      return await _runAttempt('ffmpeg', ffmpegArguments, ffmpegAttempt);
+      return await _runAttempt(
+        'ffmpeg',
+        ffmpegArguments,
+        ffmpegAttempt,
+        remainingTimeout,
+      );
     } finally {
       if (rawFile.existsSync()) {
         rawFile.deleteSync();
@@ -309,8 +349,11 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
     String outputPath,
     CockpitLinuxWindowTarget? windowTarget,
     List<Map<String, Object?>> attempts,
+    Duration Function() remainingTimeout,
   ) async {
-    final displayConfig = await _displayConfigResolver();
+    final displayConfig = await _displayConfigResolver().timeout(
+      remainingTimeout(),
+    );
     final arguments = <String>[
       '-y',
       '-loglevel',
@@ -335,7 +378,7 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
     ];
     final attempt = _startAttempt('ffmpeg-x11grab', arguments);
     attempts.add(attempt);
-    return _runAttempt('ffmpeg', arguments, attempt);
+    return _runAttempt('ffmpeg', arguments, attempt, remainingTimeout);
   }
 
   List<String>? _captureArgumentsFor(
@@ -363,15 +406,19 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
     };
   }
 
-  Future<ProcessResult> _runProcess(String executable, List<String> arguments) {
+  Future<ProcessResult> _runProcess(
+    String executable,
+    List<String> arguments, {
+    required Duration timeout,
+  }) {
     final injected = _processRunner;
     if (injected != null) {
-      return injected(executable, arguments).timeout(_timeout);
+      return injected(executable, arguments).timeout(timeout);
     }
     return cockpitRunProcessWithTimeout(
       executable,
       arguments,
-      timeout: _timeout,
+      timeout: timeout,
     );
   }
 
@@ -379,9 +426,14 @@ final class CockpitLinuxCaptureAdapter implements CockpitHostCaptureAdapter {
     String executable,
     List<String> arguments,
     Map<String, Object?> attempt,
+    Duration Function() remainingTimeout,
   ) async {
     try {
-      final result = await _runProcess(executable, arguments);
+      final result = await _runProcess(
+        executable,
+        arguments,
+        timeout: remainingTimeout(),
+      );
       attempt['exitCode'] = result.exitCode;
       if ('${result.stderr}'.trim().isNotEmpty) {
         attempt['stderr'] = '${result.stderr}'.trim();

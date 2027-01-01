@@ -2,9 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import 'cockpit_suite_report_renderer.dart';
+
+const int _maximumReportJsonBytes = 64 * 1024 * 1024;
 
 final class CockpitSuiteReportMerger {
   const CockpitSuiteReportMerger({
@@ -134,9 +137,21 @@ final class CockpitSuiteReportMerger {
           if (existing.sha256 == artifact.sha256) {
             continue;
           }
-          targetId = '${report.runId}_$targetId';
-          if (targetId.length > 128) {
-            targetId = targetId.substring(targetId.length - 128);
+          targetId = _boundedMergedId(
+            '${report.runId}_$targetId',
+            maxLength: 128,
+          );
+          var suffix = 2;
+          while (mergedArtifacts.containsKey(targetId) &&
+              mergedArtifacts[targetId]!.sha256 != artifact.sha256) {
+            targetId = _boundedMergedId(
+              '${report.runId}_${suffix}_${artifact.artifactId}',
+              maxLength: 128,
+            );
+            suffix += 1;
+          }
+          if (mergedArtifacts[targetId]?.sha256 == artifact.sha256) {
+            continue;
           }
         }
         mergedArtifacts[targetId] = CockpitArtifactReference(
@@ -189,9 +204,25 @@ final class CockpitSuiteReportMerger {
         <({Directory sourceDir, CockpitTestReportExecution execution})>[];
     for (final dir in shardDirs) {
       final reportFile = File(p.join(dir.path, 'report.json'));
-      if (!await reportFile.exists()) {
+      final reportType = FileSystemEntity.typeSync(
+        reportFile.path,
+        followLinks: false,
+      );
+      if (reportType == FileSystemEntityType.notFound) {
         throw FileSystemException(
           'Shard directory is missing report.json.',
+          reportFile.path,
+        );
+      }
+      if (reportType != FileSystemEntityType.file) {
+        throw FormatException(
+          'Shard report.json must be a regular file, got $reportType.',
+          reportFile.path,
+        );
+      }
+      if (await reportFile.length() > _maximumReportJsonBytes) {
+        throw FormatException(
+          'Shard report.json exceeds $_maximumReportJsonBytes bytes.',
           reportFile.path,
         );
       }
@@ -208,22 +239,28 @@ final class CockpitSuiteReportMerger {
       }
     }
     final merged = merge(reports, runId: runId);
-    final matchingExecutions = mergeExecutions(
+    final planned = _planMergedExecutions(
       reports,
-      executions,
+      executionSources,
       mergedRunId: merged.runId,
     );
     final mergedBundle = CockpitTestReportBundle(
       generatedAt: merged.finishedAt.toUtc(),
       report: merged,
-      executions: matchingExecutions,
+      executions: planned.executions,
     );
     await outputDir.create(recursive: true);
-    await copyArtifactsForMergedExecutions(
-      shardReports: reports,
-      executions: executionSources,
-      outputDir: outputDir,
-    );
+    final topLevelOutputs = <String>[
+      'report.json',
+      'junit.xml',
+      'index.html',
+      'summary.md',
+      if (writeGitHubStepSummary) 'github-step-summary.md',
+    ];
+    for (final name in topLevelOutputs) {
+      _assertRegularOrAbsentOutput(p.join(outputDir.path, name));
+    }
+    await _copyPlannedArtifacts(planned: planned, outputDir: outputDir);
     await _writeFile(
       p.join(outputDir.path, 'report.json'),
       '${const JsonEncoder.withIndent('  ').convert(mergedBundle.toJson())}\n',
@@ -252,93 +289,165 @@ final class CockpitSuiteReportMerger {
   /// Copies physical artifact files referenced by merged [executions] from each
   /// execution's originating shard directory into [outputDir].
   ///
-  /// Matches [mergeExecutions] selection semantics before `runId` re-homing,
-  /// rejects unsafe paths and symlinks on both source and destination, and
-  /// skips missing source files so metadata-only reports remain mergeable.
+  /// Matches [mergeExecutions] selection, attempt-id qualification, and
+  /// colliding relative-path remapping before `runId` re-homing, rejects
+  /// unsafe paths and symlinks on both source and destination, and skips
+  /// missing source files so metadata-only reports remain mergeable.
   Future<void> copyArtifactsForMergedExecutions({
     required List<CockpitTestSuiteReport> shardReports,
     required List<({Directory sourceDir, CockpitTestReportExecution execution})>
     executions,
     required Directory outputDir,
   }) async {
+    final planned = _planMergedExecutions(
+      shardReports,
+      executions,
+      mergedRunId: shardReports.isEmpty ? '' : shardReports.first.runId,
+    );
+    await _copyPlannedArtifacts(planned: planned, outputDir: outputDir);
+  }
+
+  Future<void> _copyPlannedArtifacts({
+    required _PlannedMergedExecutions planned,
+    required Directory outputDir,
+  }) async {
     await outputDir.create(recursive: true);
     final canonicalOutputRoot = p.normalize(
       outputDir.resolveSymbolicLinksSync(),
     );
-    final allowedRuns = <(String, String)>{
-      for (final report in shardReports) (report.workspaceId, report.runId),
-    };
-    final seenAttempts = <String>{};
-    for (final entry in executions) {
-      final context = entry.execution.result.context;
-      if (!allowedRuns.contains((context.workspaceId, context.runId))) {
-        continue;
-      }
-      if (!seenAttempts.add(context.attemptId)) {
-        continue;
-      }
-      if (entry.execution.artifacts.isEmpty) {
-        continue;
-      }
-      if (FileSystemEntity.typeSync(entry.sourceDir.path, followLinks: true) !=
+    for (final copy in planned.copies) {
+      final sourceDir = copy.sourceDir!;
+      if (FileSystemEntity.typeSync(sourceDir.path, followLinks: true) !=
           FileSystemEntityType.directory) {
         throw FileSystemException(
           'Shard directory does not exist.',
-          entry.sourceDir.path,
+          sourceDir.path,
         );
       }
       final canonicalSourceRoot = p.normalize(
-        entry.sourceDir.resolveSymbolicLinksSync(),
+        sourceDir.resolveSymbolicLinksSync(),
       );
-      for (final artifact in entry.execution.artifacts) {
-        final segments = _validateArtifactRelativePath(artifact.relativePath);
-        final sourcePath = _resolveConfinedSourceFile(
-          canonicalSourceRoot,
-          segments,
-          artifact.relativePath,
-        );
-        if (sourcePath == null) {
-          continue;
-        }
-        final targetPath = await _prepareConfinedTargetFile(
-          canonicalOutputRoot,
-          segments,
-          artifact.relativePath,
-        );
-        final canonicalSource = p.normalize(
-          File(sourcePath).resolveSymbolicLinksSync(),
-        );
-        if (p.equals(canonicalSource, targetPath)) {
-          continue;
-        }
-        await _copyFileAtomically(canonicalSource, targetPath);
+      final sourceSegments = _validateArtifactRelativePath(
+        copy.sourceRelativePath,
+      );
+      final sourcePath = _resolveConfinedSourceFile(
+        canonicalSourceRoot,
+        sourceSegments,
+        copy.sourceRelativePath,
+      );
+      if (sourcePath == null) {
+        continue;
       }
+      final targetSegments = _validateArtifactRelativePath(
+        copy.targetRelativePath,
+      );
+      final targetPath = await _prepareConfinedTargetFile(
+        canonicalOutputRoot,
+        targetSegments,
+        copy.targetRelativePath,
+      );
+      final canonicalSource = p.normalize(
+        File(sourcePath).resolveSymbolicLinksSync(),
+      );
+      if (p.equals(canonicalSource, targetPath)) {
+        continue;
+      }
+      await _copyFileAtomically(canonicalSource, targetPath);
     }
   }
 
-  /// Selects executions belonging to any input `(workspaceId, runId)` pair
-  /// and re-homes `result.context.runId` onto [mergedRunId] so the merged
-  /// [CockpitTestReportBundle] preserves shards 2..N while satisfying bundle
-  /// authority invariants.
+  /// Selects executions belonging to any input `(workspaceId, runId)` pair,
+  /// preserves colliding shard executions by qualifying duplicate `attemptId`s
+  /// with their source `runId`, remaps colliding artifact `relativePath`s (and
+  /// `resourceId`s), and re-homes `result.context.runId` onto [mergedRunId].
   List<CockpitTestReportExecution> mergeExecutions(
     List<CockpitTestSuiteReport> shardReports,
     List<CockpitTestReportExecution> executions, {
     required String mergedRunId,
   }) {
+    final planned = _planMergedExecutions(
+      shardReports,
+      <({Directory? sourceDir, CockpitTestReportExecution execution})>[
+        for (final execution in executions)
+          (sourceDir: null, execution: execution),
+      ],
+      mergedRunId: mergedRunId,
+    );
+    return planned.executions;
+  }
+
+  _PlannedMergedExecutions _planMergedExecutions(
+    List<CockpitTestSuiteReport> shardReports,
+    List<({Directory? sourceDir, CockpitTestReportExecution execution})>
+    executions, {
+    required String mergedRunId,
+  }) {
     final allowedRuns = <(String, String)>{
       for (final report in shardReports) (report.workspaceId, report.runId),
     };
-    final seenAttempts = <String>{};
+    final seenSourceAttempts = <(String, String, String)>{};
+    final assignedAttemptIds = <String>{};
+    final assignedResourceIds = <String>{};
+    final claimedPaths = <String>{};
     final result = <CockpitTestReportExecution>[];
-    for (final execution in executions) {
+    final copies = <_PlannedArtifactCopy>[];
+
+    for (final entry in executions) {
+      final execution = entry.execution;
       final context = execution.result.context;
       if (!allowedRuns.contains((context.workspaceId, context.runId))) {
         continue;
       }
-      if (!seenAttempts.add(context.attemptId)) {
+      if (!seenSourceAttempts.add((
+        context.workspaceId,
+        context.runId,
+        context.attemptId,
+      ))) {
         continue;
       }
-      if (context.runId == mergedRunId) {
+
+      final targetAttemptId = _allocateUniqueId(
+        preferred: context.attemptId,
+        provenance: context.runId,
+        assigned: assignedAttemptIds,
+      );
+      var changed =
+          context.runId != mergedRunId || targetAttemptId != context.attemptId;
+      final remappedArtifacts = <Map<String, Object?>>[];
+      for (final artifact in execution.artifacts) {
+        final targetResourceId = _allocateUniqueId(
+          preferred: artifact.resourceId,
+          provenance: context.runId,
+          assigned: assignedResourceIds,
+        );
+        final targetRelativePath = _allocateUniquePath(
+          preferred: artifact.relativePath,
+          runId: context.runId,
+          claimed: claimedPaths,
+        );
+        if (targetResourceId != artifact.resourceId ||
+            targetRelativePath != artifact.relativePath ||
+            targetAttemptId != artifact.attemptId) {
+          changed = true;
+        }
+        if (entry.sourceDir != null) {
+          copies.add(
+            _PlannedArtifactCopy(
+              sourceDir: entry.sourceDir,
+              sourceRelativePath: artifact.relativePath,
+              targetRelativePath: targetRelativePath,
+            ),
+          );
+        }
+        remappedArtifacts.add(
+          Map<String, Object?>.from(artifact.toJson())
+            ..['attemptId'] = targetAttemptId
+            ..['resourceId'] = targetResourceId
+            ..['relativePath'] = targetRelativePath,
+        );
+      }
+
+      if (!changed) {
         result.add(execution);
         continue;
       }
@@ -346,16 +455,111 @@ final class CockpitSuiteReportMerger {
       final resultMap = Map<String, Object?>.from(
         json['result']! as Map<Object?, Object?>,
       );
-      final contextMap = Map<String, Object?>.from(
-        resultMap['context']! as Map<Object?, Object?>,
-      )..['runId'] = mergedRunId;
+      final contextMap =
+          Map<String, Object?>.from(
+              resultMap['context']! as Map<Object?, Object?>,
+            )
+            ..['runId'] = mergedRunId
+            ..['attemptId'] = targetAttemptId;
       resultMap['context'] = contextMap;
       json['result'] = resultMap;
+      json['artifacts'] = remappedArtifacts;
       result.add(
         CockpitTestReportExecution.fromJson(json, path: r'$.executions[]'),
       );
     }
-    return result;
+    return _PlannedMergedExecutions(executions: result, copies: copies);
+  }
+}
+
+final class _PlannedMergedExecutions {
+  const _PlannedMergedExecutions({
+    required this.executions,
+    required this.copies,
+  });
+
+  final List<CockpitTestReportExecution> executions;
+  final List<_PlannedArtifactCopy> copies;
+}
+
+final class _PlannedArtifactCopy {
+  const _PlannedArtifactCopy({
+    required this.sourceDir,
+    required this.sourceRelativePath,
+    required this.targetRelativePath,
+  });
+
+  final Directory? sourceDir;
+  final String sourceRelativePath;
+  final String targetRelativePath;
+}
+
+String _allocateUniqueId({
+  required String preferred,
+  required String provenance,
+  required Set<String> assigned,
+}) {
+  if (assigned.add(preferred)) {
+    return preferred;
+  }
+  var candidate = _boundedMergedId('${provenance}__$preferred', maxLength: 128);
+  var suffix = 2;
+  while (!assigned.add(candidate)) {
+    candidate = _boundedMergedId(
+      '${provenance}_${suffix}__$preferred',
+      maxLength: 128,
+    );
+    suffix += 1;
+  }
+  return candidate;
+}
+
+String _allocateUniquePath({
+  required String preferred,
+  required String runId,
+  required Set<String> claimed,
+}) {
+  if (claimed.add(preferred)) {
+    return preferred;
+  }
+  final safeRunId = _safePathSegment(runId);
+  var candidate = 'shards/$safeRunId/$preferred';
+  var suffix = 2;
+  while (!claimed.add(candidate)) {
+    candidate = 'shards/$safeRunId/$suffix/$preferred';
+    suffix += 1;
+  }
+  return candidate;
+}
+
+String _boundedMergedId(String value, {required int maxLength}) {
+  if (value.length <= maxLength) {
+    return value;
+  }
+  final digest = sha256.convert(utf8.encode(value)).toString().substring(0, 12);
+  final prefixLength = maxLength - digest.length - 1;
+  return '${value.substring(0, prefixLength)}_$digest';
+}
+
+String _safePathSegment(String value) {
+  final sanitized = value.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
+  final bounded = sanitized.isEmpty
+      ? 'shard'
+      : sanitized.length <= 48
+      ? sanitized
+      : sanitized.substring(0, 48);
+  final digest = sha256.convert(utf8.encode(value)).toString().substring(0, 10);
+  return '${bounded}_$digest';
+}
+
+void _assertRegularOrAbsentOutput(String path) {
+  final type = FileSystemEntity.typeSync(path, followLinks: false);
+  if (type != FileSystemEntityType.notFound &&
+      type != FileSystemEntityType.file) {
+    throw FormatException(
+      'Merged report output path must be a regular file, got $type.',
+      path,
+    );
   }
 }
 
@@ -528,6 +732,7 @@ Future<void> _copyFileAtomically(String sourcePath, String targetPath) async {
 }
 
 Future<void> _writeFile(String path, String content) async {
+  _assertRegularOrAbsentOutput(path);
   final target = File(path);
   final temporary = File(
     '$path.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp',

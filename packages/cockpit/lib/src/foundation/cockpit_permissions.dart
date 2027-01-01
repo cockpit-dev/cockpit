@@ -89,8 +89,7 @@ final class CockpitWindowsAclPermissionHardener
   }
 
   Future<void> _apply(String path, {required bool directory}) async {
-    final sid = await (_currentSid ??= _readCurrentSid());
-    await _runIcacls(path, const <String>['/reset', '/Q', '/C']);
+    final sid = await _resolveCurrentSid();
     final inheritance = directory ? '(OI)(CI)' : '';
     await _runIcacls(path, <String>[
       '/inheritance:r',
@@ -102,6 +101,21 @@ final class CockpitWindowsAclPermissionHardener
       '/C',
     ]);
     await _runIcacls(path, <String>['/setowner', '*$sid', '/Q', '/C']);
+  }
+
+  static Future<String> _resolveCurrentSid() async {
+    final existing = _currentSid;
+    if (existing != null) return existing;
+    final pending = _readCurrentSid();
+    _currentSid = pending;
+    try {
+      return await pending;
+    } on Object {
+      if (identical(_currentSid, pending)) {
+        _currentSid = null;
+      }
+      rethrow;
+    }
   }
 
   static Future<String> _readCurrentSid() async {

@@ -13,6 +13,14 @@ extension CockpitLeaseRecoveryOperations on CockpitLeaseRegistry {
     }
   }
 
+  bool _isClaimActive(CockpitLeaseRecord record, DateTime now) {
+    final claimExpiry = record.cleanupClaimExpiresAt;
+    if (claimExpiry == null || !claimExpiry.isAfter(now)) {
+      return false;
+    }
+    return claimExpiry.difference(now) <= _cleanupTimeout + _cleanupClaimGrace;
+  }
+
   Future<Duration?> _pendingCrashRecoveryWait() async {
     final state = await _database.read();
     final now = _now;
@@ -22,18 +30,12 @@ extension CockpitLeaseRecoveryOperations on CockpitLeaseRegistry {
           record.state != CockpitLeaseState.expired) {
         continue;
       }
-      final claimExpiry = record.cleanupClaimExpiresAt;
-      if (claimExpiry == null || !claimExpiry.isAfter(now)) {
+      // Treat expired claims and claims beyond the recovery bound (e.g. after
+      // a backward wall-clock jump) as immediately reclaimable.
+      if (!_isClaimActive(record, now)) {
         return Duration.zero;
       }
-      final remaining = claimExpiry.difference(now);
-      final maximum = _cleanupTimeout + _cleanupClaimGrace;
-      if (remaining > maximum) {
-        throw const CockpitLeaseException(
-          code: 'leaseCleanupClaimInvalid',
-          message: 'Persisted cleanup claim exceeds its recovery bound.',
-        );
-      }
+      final remaining = record.cleanupClaimExpiresAt!.difference(now);
       if (earliest == null || remaining < earliest) earliest = remaining;
     }
     return earliest;
@@ -189,7 +191,7 @@ extension CockpitLeaseRecoveryOperations on CockpitLeaseRegistry {
           !record.needsCleanup ||
           record.state == CockpitLeaseState.quarantined &&
               !includeQuarantined ||
-          record.cleanupClaimExpiresAt?.isAfter(now) == true) {
+          _isClaimActive(record, now)) {
         continue;
       }
       final claimId = _newId(state, CockpitIdKind.cleanup);

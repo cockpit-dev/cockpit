@@ -50,6 +50,10 @@ String? readWindowsProcessStartIdentity(int processId) {
     if (creation.dwLowDateTime == 0 && creation.dwHighDateTime == 0) {
       return null;
     }
+    final exitTime = (times + 1).ref;
+    if (exitTime.dwLowDateTime != 0 || exitTime.dwHighDateTime != 0) {
+      return null;
+    }
     return formatWindowsFileTimeUtc(
       lowDateTime: creation.dwLowDateTime,
       highDateTime: creation.dwHighDateTime,

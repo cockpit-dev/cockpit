@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cockpit_protocol/cockpit_protocol.dart';
@@ -332,6 +333,113 @@ exit 1
       );
       expect(sentSignals, contains(ProcessSignal.sigkill));
       expect(commands.any((cmd) => cmd.contains(' pull ')), isFalse);
+    },
+  );
+
+  test(
+    'adb adapter uses exact ps token match, fails startup when ps proves absent, and preserves remote file on pull timeout',
+    () async {
+      const deviceId = 'emulator-ps-token';
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit_adb_ps_token_',
+      );
+      addTearDown(() async {
+        cockpitClearActiveHostRecordingSession('adb:$deviceId');
+        cockpitClearPersistedHostRecordingSession('adb:$deviceId');
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final executable = await _writeExecutable(
+        directory: tempDir,
+        name: 'adb',
+        body: '#!/bin/sh\nprintf "permission denied\\n" >&2\nsleep 30\n',
+      );
+      final falseMatchAdapter = CockpitAdbRecordingAdapter(
+        deviceId: deviceId,
+        executable: executable.path,
+        startupTimeout: const Duration(milliseconds: 500),
+        processRunner: (_, args) async {
+          final joined = args.join(' ');
+          if (joined.contains('shell pidof screenrecord')) {
+            return ProcessResult(0, 1, '', '');
+          }
+          if (joined.contains('shell ps -A')) {
+            return ProcessResult(
+              0,
+              0,
+              'USER PID PPID VSZ RSS WCHAN ADDR S NAME\n'
+                  'shell 111 1 0 0 0 0 S grep screenrecord\n'
+                  'shell 222 1 0 0 0 0 S screenrecord_helper\n'
+                  'shell 333 1 0 0 0 0 S com.example.screenrecord\n',
+              '',
+            );
+          }
+          return ProcessResult(0, 1, '', '');
+        },
+      );
+      await expectLater(
+        falseMatchAdapter.startRecording(
+          const CockpitRecordingRequest(
+            purpose: CockpitRecordingPurpose.acceptance,
+            name: 'ps-false-positive',
+          ),
+        ),
+        throwsA(
+          isA<TimeoutException>().having(
+            (e) => e.message,
+            'message',
+            contains('permission denied'),
+          ),
+        ),
+      );
+
+      // Exact /system/bin/screenrecord match succeeds, and pull timeout
+      // preserves the remote MP4 (no shell rm).
+      final commands = <String>[];
+      var screenrecordRunning = true;
+      final pullTimeoutAdapter = CockpitAdbRecordingAdapter(
+        deviceId: deviceId,
+        executable: executable.path,
+        startupTimeout: const Duration(seconds: 2),
+        stopTimeout: const Duration(milliseconds: 300),
+        processRunner: (_, args) async {
+          final joined = args.join(' ');
+          commands.add(joined);
+          if (joined.contains('shell pidof screenrecord')) {
+            return ProcessResult(0, 1, '', '');
+          }
+          if (joined.contains('shell ps -A')) {
+            return ProcessResult(
+              0,
+              0,
+              'USER PID PPID VSZ RSS WCHAN ADDR S NAME\n'
+                  '${screenrecordRunning ? 'shell 444 1 0 0 0 0 S /system/bin/screenrecord\n' : ''}',
+              '',
+            );
+          }
+          if (joined.contains('shell killall -s INT screenrecord')) {
+            screenrecordRunning = false;
+            return ProcessResult(0, 0, '', '');
+          }
+          if (joined.contains(' pull ')) {
+            throw TimeoutException('pull hung');
+          }
+          return ProcessResult(0, 0, '', '');
+        },
+      );
+
+      await pullTimeoutAdapter.startRecording(
+        const CockpitRecordingRequest(
+          purpose: CockpitRecordingPurpose.acceptance,
+          name: 'pull-timeout-preserve',
+        ),
+      );
+      final result = await pullTimeoutAdapter.stopRecording();
+      expect(result.state, CockpitRecordingState.failed);
+      expect(result.failureReason, contains('preserved'));
+      expect(commands.any((cmd) => cmd.contains('shell rm ')), isFalse);
     },
   );
 }

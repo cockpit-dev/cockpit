@@ -1,7 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cockpit/src/foundation/cockpit_home.dart';
+import 'package:cockpit/src/foundation/cockpit_locked_json_store.dart';
+import 'package:cockpit/src/foundation/cockpit_permissions.dart';
 import 'package:cockpit/src/supervisor/cockpit_daemon_client.dart';
+import 'package:cockpit/src/supervisor/cockpit_daemon_discovery.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 void main() {
@@ -45,5 +50,72 @@ void main() {
     expect(lines.single, startsWith('…[truncated]'));
     expect(lines.single, endsWith('tail-marker'));
     expect(lines.single.length, lessThan(17 * 1024));
+  });
+
+  test('daemonStartTimeout terminates the hung spawned process', () async {
+    final temp = await Directory.systemTemp.createTemp(
+      'cockpit-daemon-start-timeout-',
+    );
+    addTearDown(() async {
+      if (await temp.exists()) await temp.delete(recursive: true);
+    });
+    final home = await Directory(
+      p.join(temp.path, 'home'),
+    ).create(recursive: true);
+    final canonicalHome = await home.resolveSymbolicLinks();
+    final pidFile = File(p.join(temp.path, 'hung.pid'));
+    final hungScript = File(p.join(temp.path, 'hung_daemon.dart'));
+    await hungScript.writeAsString('''
+import 'dart:async';
+import 'dart:io';
+
+Future<void> main(List<String> args) async {
+  await File('${pidFile.path}').writeAsString('\$pid', flush: true);
+  await Future<void>.delayed(const Duration(seconds: 30));
+}
+''');
+    final paths = CockpitHomePaths(canonicalHome);
+    final policy = Platform.isWindows
+        ? const CockpitWindowsAclPermissionHardener()
+        : const CockpitPosixPermissionHardener();
+    final syncer = CockpitSystemDirectorySyncer(
+      Platform.isWindows
+          ? CockpitHostPlatform.windows
+          : Platform.isMacOS
+          ? CockpitHostPlatform.macos
+          : CockpitHostPlatform.linux,
+    );
+    final lifecycle = CockpitDaemonLifecycleClient(
+      paths: paths,
+      executable: Platform.resolvedExecutable,
+      daemonArguments: <String>[hungScript.path],
+      restartArguments: <String>[hungScript.path],
+      permissionHardener: policy,
+      directorySyncer: syncer,
+      requiredEngineVersion: 'test',
+    );
+
+    await expectLater(
+      lifecycle.start(timeout: const Duration(milliseconds: 600)),
+      throwsA(
+        isA<CockpitDaemonException>().having(
+          (e) => e.code,
+          'code',
+          'daemonStartTimeout',
+        ),
+      ),
+    );
+    expect(pidFile.existsSync(), isTrue);
+    final spawnedPid = int.parse(pidFile.readAsStringSync().trim());
+    addTearDown(() {
+      try {
+        Process.killPid(spawnedPid, ProcessSignal.sigkill);
+      } on Object {
+        // Already exited.
+      }
+    });
+    final identity = await const CockpitSystemProcessIdentityProbe()
+        .readStartIdentity(spawnedPid);
+    expect(identity, isNull);
   });
 }

@@ -473,6 +473,42 @@ void main() {
     expect(execution.result.success, isFalse);
     expect(createdFile.parent.existsSync(), isFalse);
   });
+
+  test('linux capture adapter honors command timeoutMs', () async {
+    final adapter = CockpitLinuxCaptureAdapter(
+      appId: 'cockpit_demo',
+      captureExecutables: const <String>['import'],
+      windowActivatorExecutable: null,
+      timeout: const Duration(seconds: 10),
+      windowTargetResolver:
+          ({
+            required appId,
+            required processId,
+            required processRunner,
+            required timeout,
+          }) async => throw StateError('No window'),
+      processRunner: (_, _) async {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        return ProcessResult(0, 0, '', '');
+      },
+      activationSettleDelay: Duration.zero,
+    );
+
+    final execution = await adapter.capture(
+      CockpitCommand(
+        commandId: 'capture-linux-timeout',
+        commandType: CockpitCommandType.captureScreenshot,
+        timeoutMs: 60,
+        screenshotRequest: const CockpitScreenshotRequest(
+          reason: CockpitScreenshotReason.acceptance,
+          name: 'linux-timeout',
+        ),
+      ),
+    );
+
+    expect(execution.result.success, isFalse);
+    expect(execution.result.error?.message, contains('timed out'));
+  });
 }
 
 final List<int> _opaquePng = base64Decode(
