@@ -8,7 +8,7 @@ import '../infrastructure/cockpit_process_manager.dart';
 import 'cockpit_host_recording_adapter.dart';
 
 const Duration cockpitDefaultSimctlRecordingStartupTimeout = Duration(
-  seconds: 15,
+  seconds: 20,
 );
 const Duration cockpitDefaultSimctlRecordingStopTimeout = Duration(seconds: 45);
 
@@ -134,17 +134,15 @@ final class CockpitSimctlRecordingAdapter
 
     final startupCompleter = Completer<void>();
     final stderrBuffer = StringBuffer();
-    final stderrSubscription = process.stderr
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen((line) {
-          stderrBuffer.writeln(line);
-          if (!startupCompleter.isCompleted &&
-              (line.contains('Recording started') ||
-                  line.contains('Defaulting to display:'))) {
-            startupCompleter.complete();
-          }
-        });
+    final stderrSubscription = process.stderr.transform(utf8.decoder).listen((
+      chunk,
+    ) {
+      stderrBuffer.write(chunk);
+      if (!startupCompleter.isCompleted &&
+          stderrBuffer.toString().contains('Recording started')) {
+        startupCompleter.complete();
+      }
+    });
 
     try {
       await _waitForProcessStartup(

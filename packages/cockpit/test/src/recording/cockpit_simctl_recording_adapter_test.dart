@@ -83,7 +83,8 @@ void main() {
       final runtime = _FakeSimctlRuntime(
         pid: 4201,
         startupLine:
-            'Note: No display specified. Defaulting to display: screen-1',
+            'Note: No display specified. Defaulting to display: screen-1\n'
+            'Recording started',
       );
 
       final adapter = CockpitSimctlRecordingAdapter(
@@ -775,6 +776,125 @@ void main() {
       expect(runtime.receivedSignals, contains(ProcessSignal.sigint));
     },
   );
+
+  test(
+    'simctl adapter does not treat Defaulting to display banner as started',
+    () async {
+      const deviceId = 'simulator-display-banner-only';
+      await _deletePersistedSession(deviceId);
+      addTearDown(() => _deletePersistedSession(deviceId));
+
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit_simctl_recording_display_banner_only',
+      );
+      addTearDown(() async {
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final runtime = _FakeSimctlRuntime(
+        pid: 4610,
+        startupLine:
+            'Note: No display specified. Defaulting to display: screen-1',
+      );
+
+      final adapter = CockpitSimctlRecordingAdapter(
+        deviceId: deviceId,
+        processStarter: runtime.start,
+        pidSignalSender: runtime.sendSignal,
+        pidLivenessChecker: runtime.isRunning,
+        tempFileFactory: (basename) async =>
+            File(p.join(tempDir.path, basename)),
+        processRunner: _ffprobeUnavailable,
+        startupTimeout: const Duration(milliseconds: 120),
+        stopTimeout: const Duration(milliseconds: 120),
+        finalizationPollInterval: const Duration(milliseconds: 10),
+      );
+
+      await expectLater(
+        adapter.startRecording(
+          const CockpitRecordingRequest(
+            purpose: CockpitRecordingPurpose.acceptance,
+            name: 'host-simctl-display-banner-only',
+            attachToStep: true,
+          ),
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(runtime.receivedSignals, contains(ProcessSignal.sigkill));
+      expect(cockpitHasActiveSimctlRecordingSession(deviceId), isFalse);
+    },
+  );
+
+  test(
+    'simctl adapter waits for Recording started even without trailing newline',
+    () async {
+      const deviceId = 'simulator-delayed-started';
+      await _deletePersistedSession(deviceId);
+      addTearDown(() => _deletePersistedSession(deviceId));
+
+      final tempDir = await Directory.systemTemp.createTemp(
+        'cockpit_simctl_recording_delayed_started',
+      );
+      addTearDown(() async {
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final runtime = _FakeSimctlRuntime(
+        pid: 4611,
+        startupLine:
+            'Note: No display specified. Defaulting to display: screen-1',
+        onStop: (outputPath) async {
+          File(outputPath).writeAsStringSync('delayed-started-video');
+        },
+      );
+
+      final adapter = CockpitSimctlRecordingAdapter(
+        deviceId: deviceId,
+        processStarter: runtime.start,
+        pidSignalSender: runtime.sendSignal,
+        pidLivenessChecker: runtime.isRunning,
+        tempFileFactory: (basename) async =>
+            File(p.join(tempDir.path, basename)),
+        processRunner: runtime.runProcess,
+        startupTimeout: const Duration(seconds: 2),
+        stopTimeout: const Duration(milliseconds: 300),
+        finalizationPollInterval: const Duration(milliseconds: 10),
+      );
+
+      var completed = false;
+      final startFuture = adapter
+          .startRecording(
+            const CockpitRecordingRequest(
+              purpose: CockpitRecordingPurpose.acceptance,
+              name: 'host-simctl-delayed-started',
+              attachToStep: true,
+            ),
+          )
+          .whenComplete(() => completed = true);
+
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(completed, isFalse);
+
+      runtime.emitStderr('Recording ');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(completed, isFalse);
+      runtime.emitStderr('started');
+
+      final session = await startFuture;
+      expect(session.state, CockpitRecordingState.recording);
+
+      final result = await adapter.stopRecording();
+      expect(
+        result.state,
+        CockpitRecordingState.completed,
+        reason: result.failureReason,
+      );
+    },
+  );
 }
 
 Future<ProcessResult> _ffprobeUnavailable(
@@ -860,6 +980,8 @@ final class _FakeSimctlRuntime {
 
   bool get stdoutCanceled => _process.stdoutCanceled;
   bool get stderrCanceled => _process.stderrCanceled;
+
+  void emitStderr(String text) => _process.emitStderr(text);
 
   Future<Process> start(String executable, List<String> arguments) async {
     lastArguments = List<String>.of(arguments);
@@ -1012,6 +1134,12 @@ final class _FakeSimctlProcess implements Process {
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
     unawaited(closeWithExitCode(0));
     return true;
+  }
+
+  void emitStderr(String text) {
+    if (!_stderrController.isClosed) {
+      _stderrController.add(utf8.encode(text));
+    }
   }
 
   Future<void> closeWithExitCode(int code) async {
