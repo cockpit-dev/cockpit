@@ -303,7 +303,7 @@ final class CockpitWorldAssetStore {
 
   /// Reads the bytes for [sha256] from the memory LRU cache or disk, or throws
   /// [CockpitWorldAssetException] if absent.
-  Future<Uint8List> readBytes(String sha256) async {
+  Future<Uint8List> readBytes(String sha256) => _serialized(() async {
     final digest = validateSha256(sha256);
     final memoryBytes = _memoryOnly[digest];
     if (memoryBytes != null) {
@@ -332,7 +332,7 @@ final class CockpitWorldAssetStore {
     final bytes = await file.readAsBytes();
     _putLru(digest, bytes);
     return bytes;
-  }
+  });
 
   /// Removes every asset not referenced in [activeSha256s] from memory and disk
   /// (including stray temporary upload files).

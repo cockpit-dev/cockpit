@@ -1505,6 +1505,105 @@ void main() {
   );
 
   test(
+    'multi-hop redirect to SSE releases every hop cancel callback on cancel and completion',
+    () async {
+      final world = CockpitWorld(
+        world: 'redirect-sse',
+        http: <CockpitWorldHttpRule>[
+          CockpitWorldHttpRule(
+            id: 'hop-1',
+            path: '/hop-1',
+            status: 302,
+            headers: const <String, List<String>>{
+              'location': <String>['/hop-2'],
+            },
+          ),
+          CockpitWorldHttpRule(
+            id: 'hop-2',
+            path: '/hop-2',
+            status: 302,
+            headers: const <String, List<String>>{
+              'location': <String>['/events'],
+            },
+          ),
+          CockpitWorldHttpRule(
+            id: 'hop-finite-1',
+            path: '/hop-finite-1',
+            status: 302,
+            headers: const <String, List<String>>{
+              'location': <String>['/hop-finite-2'],
+            },
+          ),
+          CockpitWorldHttpRule(
+            id: 'hop-finite-2',
+            path: '/hop-finite-2',
+            status: 302,
+            headers: const <String, List<String>>{
+              'location': <String>['/events-finite'],
+            },
+          ),
+          CockpitWorldHttpRule(
+            id: 'sse-open',
+            path: '/events',
+            mode: CockpitWorldHttpMode.sse,
+            events: <CockpitWorldSseEvent>[
+              CockpitWorldSseEvent(event: 'open', data: '1'),
+              CockpitWorldSseEvent(delayMs: 60000, event: 'late', data: '2'),
+            ],
+          ),
+          CockpitWorldHttpRule(
+            id: 'sse-finite',
+            path: '/events-finite',
+            mode: CockpitWorldHttpMode.sse,
+            events: <CockpitWorldSseEvent>[
+              CockpitWorldSseEvent(event: 'done', data: 'ok'),
+            ],
+          ),
+        ],
+      );
+      final observer = CockpitHttpNetworkObserver();
+      final transport = CockpitHttpWorldTransport();
+      final assets = CockpitWorldAssetStore();
+      observer.world = transport;
+      await transport.apply(world, assets);
+
+      await HttpOverrides.runZoned(() async {
+        final client = HttpClient();
+
+        // Cancel path: 2 redirect hops + 1 SSE hop must all detach on cancel.
+        final openRes = await (await client.getUrl(
+          Uri.parse('http://a.test/hop-1'),
+        )).close();
+        expect(openRes.redirects, hasLength(2));
+        await Future<void>.delayed(Duration.zero);
+        expect(transport.activeCancelCount, 3);
+        final firstEvent = Completer<List<int>>();
+        final sub = openRes.listen((chunk) {
+          if (!firstEvent.isCompleted) {
+            firstEvent.complete(chunk);
+          }
+        });
+        await firstEvent.future;
+        await sub.cancel();
+        await Future<void>.delayed(Duration.zero);
+        expect(transport.activeCancelCount, 0);
+
+        // Completion path: finite SSE reached via 2 redirects leaves 0 callbacks.
+        final finiteRes = await (await client.getUrl(
+          Uri.parse('http://a.test/hop-finite-1'),
+        )).close();
+        expect(finiteRes.redirects, hasLength(2));
+        await finiteRes.drain<void>();
+        await Future<void>.delayed(Duration.zero);
+        expect(transport.activeCancelCount, 0);
+
+        await transport.dispose();
+        client.close(force: true);
+      }, createHttpClient: observer.createHttpClient);
+    },
+  );
+
+  test(
     'patch handles HEAD JSON responses cleanly and cancels upstream body subscription on abort',
     () async {
       final server = await _serve((request) async {

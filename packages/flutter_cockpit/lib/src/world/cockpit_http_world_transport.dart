@@ -1,4 +1,5 @@
 import 'package:cockpit_protocol/cockpit_protocol.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'cockpit_http_world_router.dart';
 import 'cockpit_world_asset_store.dart';
@@ -21,6 +22,10 @@ final class CockpitHttpWorldTransport implements CockpitWorldTransport {
 
   /// Current world generation, incremented on every [apply] and [dispose].
   int get generation => _generation;
+
+  /// Number of active request cancellation callbacks currently retained.
+  @visibleForTesting
+  int get activeCancelCount => _activeCancels.length;
 
   /// Active world installed on this transport, or null when cleared.
   CockpitWorld? get activeWorld => _world;

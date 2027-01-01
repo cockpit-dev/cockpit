@@ -18,8 +18,8 @@ import 'cockpit_debug_tools.dart';
 import 'cockpit_devtools_profiler.dart';
 import 'cockpit_performance_html.dart';
 import 'cockpit_performance_archive.dart';
-import 'cockpit_performance_html_io.dart'
-    if (dart.library.html) 'cockpit_performance_html_web.dart';
+import 'cockpit_performance_html_web.dart'
+    if (dart.library.io) 'cockpit_performance_html_io.dart';
 import 'cockpit_performance_memory_sampler.dart';
 import 'cockpit_performance_memory_sampler_contract.dart';
 import 'cockpit_startup_report.dart';

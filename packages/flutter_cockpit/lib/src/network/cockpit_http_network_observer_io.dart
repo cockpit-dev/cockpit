@@ -762,7 +762,7 @@ void _trackWorldRequest(
       if (response is CockpitHttpWorldResponse &&
           response.isSseStream &&
           !response.isStreamClosed) {
-        response.onStreamClosed = unregister;
+        response.addOnStreamClosed(unregister);
       } else {
         unregister();
       }

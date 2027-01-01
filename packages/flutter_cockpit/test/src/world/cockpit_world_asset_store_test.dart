@@ -298,6 +298,60 @@ void main() {
       expect(File('${tempDir.path}/$memSha').existsSync(), isFalse);
     },
   );
+
+  test(
+    'readBytes serializes with clear without resurrecting bytes or throwing PathNotFoundException',
+    () async {
+      final payload = Uint8List.fromList(utf8.encode('cached-asset'));
+      final digest = await _sha256WithOpensslOrFallback(payload);
+
+      // Seed disk then reopen with a cold LRU cache.
+      final seed = CockpitWorldAssetStore(directory: tempDir);
+      await seed.putBytes(digest, payload);
+      final store1 = CockpitWorldAssetStore(directory: tempDir);
+      expect(store1.memoryCacheBytes, 0);
+
+      final readFirst = store1.readBytes(digest);
+      final clearAfter = store1.clear();
+      expect(await readFirst, payload);
+      await clearAfter;
+      expect(store1.memoryCacheBytes, 0);
+      expect(store1.totalBytes, 0);
+      expect(store1.contains(digest), isFalse);
+      await expectLater(
+        store1.readBytes(digest),
+        throwsA(
+          isA<CockpitWorldAssetException>().having(
+            (e) => e.code,
+            'code',
+            'assetMissing',
+          ),
+        ),
+      );
+
+      // Reverse order: clear queued before cold readBytes yields assetMissing.
+      await seed.putBytes(digest, payload);
+      final store2 = CockpitWorldAssetStore(directory: tempDir);
+      expect(store2.memoryCacheBytes, 0);
+
+      final clearFirst = store2.clear();
+      final readAfter = store2.readBytes(digest);
+      await clearFirst;
+      await expectLater(
+        readAfter,
+        throwsA(
+          isA<CockpitWorldAssetException>().having(
+            (e) => e.code,
+            'code',
+            'assetMissing',
+          ),
+        ),
+      );
+      expect(store2.memoryCacheBytes, 0);
+      expect(store2.totalBytes, 0);
+      expect(store2.contains(digest), isFalse);
+    },
+  );
 }
 
 Future<String> _sha256WithOpensslOrFallback(List<int> bytes) async {

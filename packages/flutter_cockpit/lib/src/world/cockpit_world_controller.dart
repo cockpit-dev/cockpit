@@ -169,20 +169,22 @@ final class CockpitWorldController {
     if (_disposed) {
       return Future<void>.error(StateError(_disposedMessage));
     }
-    return _serialize(() async {
-      final record = _restartRecord;
-      _recordedWorld = record?.exists == true ? record!.world : null;
-      final target = record?.exists == true ? record!.world : launchWorld;
-      if (target == null) {
-        await _install(null);
-        await _assets.retainOnly(_referencedAssets(null, _recordedWorld));
-        return;
-      }
-      _validateSupported(target);
-      _validateAssetsPresent(target);
-      await _install(target);
-      await _assets.retainOnly(_referencedAssets(target, _recordedWorld));
-    });
+    return _serialize(() => _restoreUnlocked(launchWorld: launchWorld));
+  }
+
+  Future<void> _restoreUnlocked({CockpitWorld? launchWorld}) async {
+    final record = _restartRecord;
+    _recordedWorld = record?.exists == true ? record!.world : null;
+    final target = record?.exists == true ? record!.world : launchWorld;
+    if (target == null) {
+      await _install(null);
+      await _assets.retainOnly(_referencedAssets(null, _recordedWorld));
+      return;
+    }
+    _validateSupported(target);
+    _validateAssetsPresent(target);
+    await _install(target);
+    await _assets.retainOnly(_referencedAssets(target, _recordedWorld));
   }
 
   /// Attaches [record] (and optionally migrates [assets] to [record.assetsDirectory])
@@ -195,17 +197,15 @@ final class CockpitWorldController {
     if (_disposed) {
       return Future<void>.error(StateError(_disposedMessage));
     }
-    _restartRecord = record;
-    if (assets != null) {
-      _assets = assets;
-      return restore(launchWorld: launchWorld);
-    }
-    if (record != null) {
-      return _assets
-          .attachDirectory(record.assetsDirectory)
-          .then((_) => restore(launchWorld: launchWorld));
-    }
-    return restore(launchWorld: launchWorld);
+    return _serialize(() async {
+      if (assets != null) {
+        _assets = assets;
+      } else if (record != null) {
+        await _assets.attachDirectory(record.assetsDirectory);
+      }
+      _restartRecord = record;
+      await _restoreUnlocked(launchWorld: launchWorld);
+    });
   }
 
   /// Validates and activates [world] atomically across all transports.

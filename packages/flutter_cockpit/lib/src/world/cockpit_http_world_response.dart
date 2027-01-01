@@ -67,7 +67,17 @@ final class CockpitHttpWorldResponse extends Stream<List<int>>
   bool _streamClosed = false;
   Object? _cancelError;
   StackTrace? _cancelStackTrace;
-  void Function()? onStreamClosed;
+  final List<void Function()> _onStreamClosedCallbacks = <void Function()>[];
+
+  /// Registers [callback] to run once when this SSE stream ends or is
+  /// cancelled. If the stream is already closed, [callback] runs immediately.
+  void addOnStreamClosed(void Function() callback) {
+    if (_streamClosed) {
+      callback();
+      return;
+    }
+    _onStreamClosedCallbacks.add(callback);
+  }
 
   /// Whether this SSE stream has already ended or been cancelled.
   bool get isStreamClosed => _streamClosed;
@@ -139,10 +149,15 @@ final class CockpitHttpWorldResponse extends Stream<List<int>>
   }
 
   void _notifyStreamClosed() {
+    if (_streamClosed) {
+      return;
+    }
     _streamClosed = true;
-    final callback = onStreamClosed;
-    onStreamClosed = null;
-    callback?.call();
+    final callbacks = List<void Function()>.of(_onStreamClosedCallbacks);
+    _onStreamClosedCallbacks.clear();
+    for (final callback in callbacks) {
+      callback();
+    }
   }
 
   /// Strict single-subscription response body stream.

@@ -445,6 +445,147 @@ void main() {
       expect(controller.activeWorld, isNull);
     },
   );
+
+  test(
+    'attachRestartRecord keeps previous record if attachDirectory throws',
+    () async {
+      CockpitWorldRestartRecord.open(
+        launchId: 'launch-a',
+        directory: tempDir.path,
+      )!.write(_worldA);
+      final recordA = CockpitWorldRestartRecord.open(
+        launchId: 'launch-a',
+        directory: tempDir.path,
+      )!;
+      final recordB = CockpitWorldRestartRecord.open(
+        launchId: 'launch-b',
+        directory: tempDir.path,
+      )!;
+      final diskBytes = List<int>.filled(12, 1);
+      final memBytes = List<int>.filled(12, 2);
+      final diskSha = await _sha256Hex(diskBytes);
+      final memSha = await _sha256Hex(memBytes);
+      recordB.assetsDirectory.createSync(recursive: true);
+      File(
+        '${recordB.assetsDirectory.path}/$diskSha',
+      ).writeAsBytesSync(diskBytes);
+
+      final assets = CockpitWorldAssetStore(
+        maxAssetBytes: 16,
+        maxTotalBytes: 20,
+      );
+
+      final controller = CockpitWorldController(
+        transports: <CockpitWorldTransport>[CockpitHttpWorldTransport()],
+        assets: assets,
+        restartRecord: recordA,
+      );
+      await controller.restore();
+      expect(controller.activeWorld, _worldA);
+
+      // Upload pending in-memory asset after restore() so GC does not evict it.
+      await assets.putBytes(memSha, memBytes);
+
+      await expectLater(
+        controller.attachRestartRecord(recordB),
+        throwsA(
+          isA<CockpitWorldAssetException>().having(
+            (e) => e.code,
+            'code',
+            'assetTotalLimitExceeded',
+          ),
+        ),
+      );
+
+      // Subsequent persisted apply must still write to recordA, never recordB.
+      await controller.apply(_worldB);
+      final reopenedA = CockpitWorldRestartRecord.open(
+        launchId: 'launch-a',
+        directory: tempDir.path,
+      )!;
+      final reopenedB = CockpitWorldRestartRecord.open(
+        launchId: 'launch-b',
+        directory: tempDir.path,
+      )!;
+      expect(reopenedA.world, _worldB);
+      expect(reopenedB.exists, isFalse);
+    },
+  );
+
+  test(
+    'attachRestartRecord serializes with concurrent apply in FIFO order',
+    () async {
+      CockpitWorldRestartRecord.open(
+        launchId: 'launch-fifo',
+        directory: tempDir.path,
+      )!.write(_worldA);
+      final record = CockpitWorldRestartRecord.open(
+        launchId: 'launch-fifo',
+        directory: tempDir.path,
+      )!;
+
+      final payload = 'abc'.codeUnits;
+      const abcSha =
+          'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+      final assets = CockpitWorldAssetStore();
+      final pendingUpload = StreamController<List<int>>();
+      final uploadFuture = assets.putStream(
+        abcSha,
+        pendingUpload.stream,
+        contentLength: payload.length,
+      );
+
+      final events = <String>[];
+      final controller = CockpitWorldController(
+        transports: <CockpitWorldTransport>[
+          _StubWorldTransport(
+            id: 'http',
+            onApply: (world) async => events.add('apply:${world?.world}'),
+          ),
+        ],
+        assets: assets,
+      );
+
+      final attachFuture = controller.attachRestartRecord(record);
+      final applyFuture = controller.apply(_worldB);
+      expect(events, isEmpty);
+
+      pendingUpload.add(payload);
+      unawaited(pendingUpload.close());
+      await Future.wait<Object?>(<Future<Object?>>[
+        uploadFuture,
+        attachFuture,
+        applyFuture,
+      ]);
+
+      expect(events, const <String>['apply:alpha', 'apply:beta']);
+      expect(controller.activeWorld, _worldB);
+      final reopened = CockpitWorldRestartRecord.open(
+        launchId: 'launch-fifo',
+        directory: tempDir.path,
+      )!;
+      expect(reopened.world, _worldB);
+    },
+  );
+}
+
+Future<String> _sha256Hex(List<int> bytes) async {
+  final process = await Process.start('openssl', const <String>[
+    'dgst',
+    '-sha256',
+    '-hex',
+  ]);
+  final stdoutFuture = process.stdout
+      .transform(const SystemEncoding().decoder)
+      .join();
+  process.stdin.add(bytes);
+  await process.stdin.close();
+  final exitCode = await process.exitCode;
+  final out = (await stdoutFuture).trim();
+  if (exitCode != 0) {
+    throw StateError('openssl failed ($exitCode): $out');
+  }
+  return out.split(' ').last.trim().toLowerCase();
 }
 
 final class _StubWorldTransport implements CockpitWorldTransport {
