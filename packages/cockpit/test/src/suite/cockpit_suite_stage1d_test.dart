@@ -1214,6 +1214,240 @@ cases:
     );
 
     test(
+      'CockpitSuiteReportMerger.mergeDirectories copies physical shard artifacts and blocks symlink escapes',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'cockpit_merge_copy_',
+        );
+        addTearDown(() => tempDir.delete(recursive: true));
+        final now = DateTime.utc(2026, 12, 30, 12, 0, 0);
+        final suite = CockpitTestSuite(
+          id: 'copySuite',
+          cases: <CockpitTestSuiteEntry>[
+            CockpitTestSuiteEntry(id: 'c1', source: _source('c1Doc')),
+            CockpitTestSuiteEntry(id: 'c2', source: _source('c2Doc')),
+          ],
+        );
+
+        CockpitTestReportBundle buildBundle({
+          required int shardIndex,
+          required String runId,
+          required String entryId,
+          required String caseId,
+          required String attemptId,
+          required String relativePath,
+          required int sizeBytes,
+          required String sha,
+        }) {
+          final report = CockpitTestSuiteReport(
+            projectId: 'proj_1',
+            workspaceId: 'ws_1',
+            runId: runId,
+            suiteId: suite.id,
+            definition: suite,
+            sourceSha256: 'e' * 64,
+            outcome: CockpitRunOutcome.passed,
+            stability: CockpitRunStability.stable,
+            startedAt: now,
+            finishedAt: now.add(const Duration(seconds: 1)),
+            durationMs: 1000,
+            execution: suite.execution,
+            reportPolicy: suite.report,
+            shard: CockpitTestReportShard(index: shardIndex, total: 2),
+            cases: <CockpitTestCaseReport>[
+              CockpitTestCaseReport(
+                entryId: entryId,
+                caseId: caseId,
+                definition: _testCase(caseId),
+                sourceSha256: sha,
+                outcome: CockpitRunOutcome.passed,
+                stability: CockpitRunStability.stable,
+                targetId: 't1',
+                attempts: <CockpitTestAttemptReport>[_attempt(attemptId, 1)],
+              ),
+            ],
+          );
+          return CockpitTestReportBundle(
+            generatedAt: now,
+            report: report,
+            executions: <CockpitTestReportExecution>[
+              CockpitTestReportExecution(
+                role: CockpitTestReportExecutionRole.testCase,
+                entryId: entryId,
+                attemptNumber: 1,
+                result: CockpitTestAttemptResult(
+                  context: CockpitTestRunContext(
+                    projectId: 'proj_1',
+                    workspaceId: 'ws_1',
+                    runId: runId,
+                    caseId: caseId,
+                    attemptId: attemptId,
+                    engineVersion: '5.0.0',
+                  ),
+                  lifecycle: CockpitTestLifecycle.completed,
+                  outcome: CockpitTestOutcome.passed,
+                  stability: CockpitTestStability.stable,
+                  startedAt: now,
+                  finishedAt: now,
+                  durationMs: 0,
+                  targetId: 't1',
+                  platform: 'macos',
+                  requestedPlane: CockpitTestPlane.semantic,
+                  steps: const <CockpitTestStepResult>[],
+                ),
+                artifacts: <CockpitTestReportArtifact>[
+                  CockpitTestReportArtifact(
+                    evidenceId: 'ev_$shardIndex',
+                    resourceId: 'res_$shardIndex',
+                    attemptId: attemptId,
+                    kind: 'screenshot',
+                    relativePath: relativePath,
+                    mediaType: 'image/png',
+                    sizeBytes: sizeBytes,
+                    sha256: sha,
+                    createdAt: now,
+                  ),
+                ],
+              ),
+            ],
+          );
+        }
+
+        final dir1 = Directory(p.join(tempDir.path, 's1'))..createSync();
+        final dir2 = Directory(p.join(tempDir.path, 's2'))..createSync();
+        final outDir = Directory(p.join(tempDir.path, 'out'));
+        final png1 = <int>[137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4];
+        final png2 = <int>[137, 80, 78, 71, 13, 10, 26, 10, 9, 8, 7, 6];
+        File(p.join(dir1.path, 'cases', 'c1', 'shot.png'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(png1);
+        File(p.join(dir2.path, 'cases', 'c2', 'nested', 'shot.png'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(png2);
+
+        final b1 = buildBundle(
+          shardIndex: 1,
+          runId: 'run_s1',
+          entryId: 'c1',
+          caseId: 'c1Doc',
+          attemptId: 'at_1',
+          relativePath: 'cases/c1/shot.png',
+          sizeBytes: png1.length,
+          sha: '1' * 64,
+        );
+        final b2 = buildBundle(
+          shardIndex: 2,
+          runId: 'run_s2',
+          entryId: 'c2',
+          caseId: 'c2Doc',
+          attemptId: 'at_2',
+          relativePath: 'cases/c2/nested/shot.png',
+          sizeBytes: png2.length,
+          sha: '2' * 64,
+        );
+        File(
+          p.join(dir1.path, 'report.json'),
+        ).writeAsStringSync(jsonEncode(b1.toJson()));
+        File(
+          p.join(dir2.path, 'report.json'),
+        ).writeAsStringSync(jsonEncode(b2.toJson()));
+
+        await const CockpitSuiteReportMerger().mergeDirectories(
+          <Directory>[dir1, dir2],
+          outDir,
+          runId: 'run_merged',
+        );
+
+        final copied1 = File(p.join(outDir.path, 'cases', 'c1', 'shot.png'));
+        final copied2 = File(
+          p.join(outDir.path, 'cases', 'c2', 'nested', 'shot.png'),
+        );
+        expect(copied1.readAsBytesSync(), png1);
+        expect(copied2.readAsBytesSync(), png2);
+        final html = File(p.join(outDir.path, 'index.html')).readAsStringSync();
+        expect(html, contains('cases/c1/shot.png'));
+        expect(html, contains('cases/c2/nested/shot.png'));
+
+        // Same-directory merge stays idempotent without corrupting artifacts.
+        await const CockpitSuiteReportMerger().mergeDirectories(
+          <Directory>[outDir],
+          outDir,
+          runId: 'run_merged',
+        );
+        expect(copied1.readAsBytesSync(), png1);
+
+        // Source symlink escape must be rejected.
+        final outsideDir = Directory(p.join(tempDir.path, 'outside'))
+          ..createSync();
+        final secretFile = File(p.join(outsideDir.path, 'secret.png'))
+          ..writeAsBytesSync(const <int>[42]);
+        final symSourceDir = Directory(p.join(tempDir.path, 'sym_s1'))
+          ..createSync();
+        Directory(
+          p.join(symSourceDir.path, 'cases', 'c1'),
+        ).createSync(recursive: true);
+        Link(
+          p.join(symSourceDir.path, 'cases', 'c1', 'shot.png'),
+        ).createSync(secretFile.path);
+        File(
+          p.join(symSourceDir.path, 'report.json'),
+        ).writeAsStringSync(jsonEncode(b1.toJson()));
+        await expectLater(
+          () => const CockpitSuiteReportMerger().mergeDirectories(
+            <Directory>[symSourceDir, dir2],
+            Directory(p.join(tempDir.path, 'out_sym_src')),
+            runId: 'run_merged',
+          ),
+          throwsFormatException,
+        );
+
+        // Source symlinked parent directory must be rejected.
+        final symParentDir = Directory(p.join(tempDir.path, 'sym_parent_s1'))
+          ..createSync();
+        final outsideCaseDir = Directory(p.join(outsideDir.path, 'c1'))
+          ..createSync();
+        File(p.join(outsideCaseDir.path, 'shot.png')).writeAsBytesSync(png1);
+        Directory(p.join(symParentDir.path, 'cases')).createSync();
+        Link(
+          p.join(symParentDir.path, 'cases', 'c1'),
+        ).createSync(outsideCaseDir.path);
+        File(
+          p.join(symParentDir.path, 'report.json'),
+        ).writeAsStringSync(jsonEncode(b1.toJson()));
+        await expectLater(
+          () => const CockpitSuiteReportMerger().mergeDirectories(
+            <Directory>[symParentDir, dir2],
+            Directory(p.join(tempDir.path, 'out_sym_parent')),
+            runId: 'run_merged',
+          ),
+          throwsFormatException,
+        );
+
+        // Destination symlink escape must never write outside outputDir.
+        final symOutDir = Directory(p.join(tempDir.path, 'out_sym_dst'))
+          ..createSync();
+        Directory(p.join(symOutDir.path, 'cases')).createSync();
+        final escapeTargetDir = Directory(p.join(outsideDir.path, 'escape'))
+          ..createSync();
+        Link(
+          p.join(symOutDir.path, 'cases', 'c1'),
+        ).createSync(escapeTargetDir.path);
+        await expectLater(
+          () => const CockpitSuiteReportMerger().mergeDirectories(
+            <Directory>[dir1, dir2],
+            symOutDir,
+            runId: 'run_merged',
+          ),
+          throwsFormatException,
+        );
+        expect(
+          File(p.join(escapeTargetDir.path, 'shot.png')).existsSync(),
+          isFalse,
+        );
+      },
+    );
+
+    test(
       'CockpitSuiteCompiler merges referenced testCase tags with entry tags',
       () async {
         final taggedCase = CockpitTestCase(

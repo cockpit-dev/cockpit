@@ -292,12 +292,26 @@ void main() {
       'minimum_flutter',
       'dart_tests',
       'flutter_tests',
+      'stateless_verify_and_sharding',
+      'full_feature_e2e',
+      'console_e2e',
       'publication',
       'darwin_packaging',
       'regression',
       'release_gate',
     ]) {
       expect(acceptanceWorkflow, contains('\n  $job:\n'));
+    }
+    for (final script in const <String>[
+      'verify-recording-artifacts.py',
+      'verify-stateless-live.py',
+      'verify-full-mock-and-features.py',
+    ]) {
+      expect(
+        acceptanceWorkflow,
+        contains('.github/scripts/$script'),
+        reason: '$script must stay wired into CI.',
+      );
     }
     expect(
       RegExp(
@@ -308,7 +322,7 @@ void main() {
     expect(acceptanceWorkflow, isNot(contains('needs: quality')));
     expect(
       RegExp('--require-recording').allMatches(acceptanceWorkflow),
-      hasLength(2),
+      hasLength(3),
     );
     expect(rootReadme, contains('Flutter 3.32.0'));
     expect(rootReadme, contains('Dart 3.8.0'));

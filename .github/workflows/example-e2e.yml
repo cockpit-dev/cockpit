@@ -852,7 +852,8 @@ jobs:
         run: >-
           dart run tool/verify.dart --platform macos
           ${{ matrix.visual_args }}
-          --output-root "$ACCEPTANCE_OUTPUT" --stop-daemon &&
+          --output-root "$ACCEPTANCE_OUTPUT" --require-recording
+          --stop-daemon &&
           flutter drive --no-dds
           --driver=integration_test/driver.dart
           --target=integration_test/cockpit_facade_test.dart
@@ -895,6 +896,29 @@ jobs:
           --driver=integration_test/driver.dart
           --target=integration_test/cockpit_facade_test.dart
           -d linux
+
+      - name: Verify recorded MP4 video frames
+        if: matrix.platform == 'android' || matrix.platform == 'ios' || matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ffprobe >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1; then
+            if [[ "${{ matrix.platform }}" == "android" ]]; then
+              while IFS= read -r source; do
+                sudo mv "$source" "$source.cockpit-disabled"
+              done < <(
+                sudo find /etc/apt/sources.list.d -maxdepth 1 -type f \
+                  \( -iname '*microsoft*' -o -iname '*azure*' \) -print
+              )
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends ffmpeg
+            else
+              brew install ffmpeg
+            fi
+          fi
+          python3 .github/scripts/verify-recording-artifacts.py \
+            "$ACCEPTANCE_OUTPUT" \
+            --platform "${{ matrix.platform }}"
 
       - name: Collect Windows build diagnostics
         if: always() && matrix.platform == 'windows'
@@ -1047,36 +1071,132 @@ jobs:
   stateless_verify_and_sharding:
     name: stateless verify & sharding (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: linux
             os: ubuntu-latest
+            device: linux
+            python: python3
           - platform: macos
             os: macos-latest
+            device: macos
+            python: python3
+          - platform: windows
+            os: windows-2022
+            device: windows
+            python: python
+          - platform: web
+            os: ubuntu-latest
+            device: chrome
+            python: python3
     env:
-      COCKPIT_HOME: ${{ runner.temp }}/cockpit-stateless-home
       COCKPIT_CI_CANARY_SECRET: cockpit-canary-do-not-leak-98765
     steps:
       - uses: actions/checkout@v6
+
+      - name: Configure MSVC developer environment
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere)) {
+            throw "Visual Studio locator was not found: $vswhere"
+          }
+          $installationPath = & $vswhere -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath |
+            Select-Object -First 1
+          if ([string]::IsNullOrWhiteSpace($installationPath)) {
+            throw 'No Visual Studio installation with the MSVC toolset was found.'
+          }
+          $vcvars = Join-Path $installationPath 'VC\Auxiliary\Build\vcvarsall.bat'
+          if (-not (Test-Path -LiteralPath $vcvars)) {
+            throw "MSVC environment script was not found: $vcvars"
+          }
+          function Read-CmdEnvironment([string] $command) {
+            $values = @{}
+            foreach ($line in (& cmd.exe /d /s /c $command)) {
+              $separator = $line.IndexOf('=')
+              if ($separator -le 0) { continue }
+              $name = $line.Substring(0, $separator)
+              if ($name -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { continue }
+              $values[$name] = $line.Substring($separator + 1)
+            }
+            return $values
+          }
+          $before = Read-CmdEnvironment 'set'
+          $after = Read-CmdEnvironment ('call "' + $vcvars + '" x64 >nul && set')
+          $pathVariables = @('PATH', 'INCLUDE', 'LIB', 'LIBPATH')
+          foreach ($name in $after.Keys) {
+            $value = $after[$name]
+            if ($before.ContainsKey($name) -and $before[$name] -eq $value) { continue }
+            if ($pathVariables -contains $name.ToUpperInvariant()) {
+              $value = ($value -split ';' | Select-Object -Unique) -join ';'
+            }
+            "$name=$value" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
 
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.CURRENT_FLUTTER_VERSION }}
           channel: stable
 
-      - name: Install Linux runtime dependencies
-        if: matrix.platform == 'linux'
+      - name: Configure short Windows runtime paths
+        if: matrix.platform == 'windows'
+        shell: pwsh
         run: |
+          New-Item -ItemType Directory -Path 'C:\csh', 'C:\cso', 'C:\cbin' -Force | Out-Null
+          'COCKPIT_HOME=C:\csh' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          'STATELESS_OUTPUT=C:\cso' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Configure Unix runtime paths
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/cockpit-stateless-home" "$RUNNER_TEMP/cockpit-stateless-output"
+          echo "COCKPIT_HOME=$RUNNER_TEMP/cockpit-stateless-home" >> "$GITHUB_ENV"
+          echo "STATELESS_OUTPUT=$RUNNER_TEMP/cockpit-stateless-output" >> "$GITHUB_ENV"
+
+      - name: Install Linux runtime dependencies
+        if: matrix.platform == 'linux' || matrix.platform == 'web'
+        shell: bash
+        run: |
+          while IFS= read -r source; do
+            sudo mv "$source" "$source.cockpit-disabled"
+          done < <(
+            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f \
+              \( -iname '*microsoft*' -o -iname '*azure*' \) -print
+          )
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             xvfb x11-utils xdotool imagemagick ffmpeg clang cmake ninja-build \
-            pkg-config libgtk-3-dev liblzma-dev
+            pkg-config libgtk-3-dev liblzma-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev
+
+      - name: Verify Chrome availability for Web
+        if: matrix.platform == 'web'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v google-chrome >/dev/null 2>&1; then
+            google-chrome --version
+          elif command -v chromium >/dev/null 2>&1; then
+            chromium --version
+            echo "CHROME_EXECUTABLE=$(command -v chromium)" >> "$GITHUB_ENV"
+          elif command -v chromium-browser >/dev/null 2>&1; then
+            chromium-browser --version
+            echo "CHROME_EXECUTABLE=$(command -v chromium-browser)" >> "$GITHUB_ENV"
+          else
+            echo "No Chrome or Chromium executable found on PATH." >&2
+            exit 1
+          fi
 
       - name: Start Linux display server
-        if: matrix.platform == 'linux'
+        if: matrix.platform == 'linux' || matrix.platform == 'web'
+        shell: bash
         run: |
           Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >"$RUNNER_TEMP/xvfb.log" 2>&1 &
           echo "XVFB_PID=$!" >> "$GITHUB_ENV"
@@ -1089,108 +1209,75 @@ jobs:
           exit 1
 
       - name: Enable desktop target
+        if: matrix.platform == 'linux' || matrix.platform == 'macos' || matrix.platform == 'windows'
+        shell: bash
         run: flutter config --enable-${{ matrix.platform }}-desktop
 
       - name: Bootstrap workspace
+        shell: bash
         run: flutter pub get
 
-      - name: Install AOT cockpit CLI
+      - name: Bootstrap development shell
+        working-directory: examples/cockpit_demo/cockpit
+        shell: bash
+        run: flutter pub get
+
+      - name: Prepare trusted Windows workspace
+        if: matrix.platform == 'windows'
+        shell: pwsh
         run: |
-          mkdir -p "$RUNNER_TEMP/cockpit-bin" "$COCKPIT_HOME"
+          $workspace = Join-Path $env:USERPROFILE 'cockpit-ci-workspace'
+          & robocopy $env:GITHUB_WORKSPACE $workspace /MIR /XD .git cockpit-ci-home cockpit-ci-acceptance /NFL /NDL /NJH /NJS /NP
+          if ($LASTEXITCODE -gt 7) { exit $LASTEXITCODE }
+          $owner = "$env:USERDOMAIN\$env:USERNAME"
+          & icacls.exe $workspace /setowner $owner /T /C
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location $workspace
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location (Join-Path $workspace 'examples\cockpit_demo\cockpit')
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "COCKPIT_WINDOWS_WORKSPACE=$workspace" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install AOT cockpit CLI (Unix)
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cockpit-bin" "$COCKPIT_HOME" "$STATELESS_OUTPUT"
           dart run tool/install_cockpit.dart --output "$RUNNER_TEMP/cockpit-bin/cockpit"
+          echo "COCKPIT_BIN=$RUNNER_TEMP/cockpit-bin/cockpit" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/cockpit-bin" >> "$GITHUB_PATH"
 
-      - name: Run stateless module-mode verify preflight and DAG sharding
-        working-directory: examples/cockpit_demo
+      - name: Install AOT cockpit CLI (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          Set-Location $env:COCKPIT_WINDOWS_WORKSPACE
+          dart run tool/install_cockpit.dart --output 'C:\cbin\cockpit.exe'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'COCKPIT_BIN=C:\cbin\cockpit.exe' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          'C:\cbin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Run live stateless verification (${{ matrix.platform }})
+        shell: bash
         run: |
           set -euo pipefail
-          OUT="$RUNNER_TEMP/stateless-demo-reports"
-          mkdir -p "$OUT"
-          cockpit verify \
-            --preflight \
-            --config cockpit/cockpit.yaml \
-            --profile smoke \
+          REPO_ROOT="$GITHUB_WORKSPACE"
+          if [[ "${{ matrix.platform }}" == "windows" ]]; then
+            REPO_ROOT="$COCKPIT_WINDOWS_WORKSPACE"
+          fi
+          "${{ matrix.python }}" .github/scripts/verify-stateless-live.py \
+            --cockpit-bin "$COCKPIT_BIN" \
+            --repo-root "$REPO_ROOT" \
             --platform "${{ matrix.platform }}" \
-            --isolated \
-            --output-dir "$OUT/full"
-          for idx in 1 2 3; do
-            cockpit verify \
-              --preflight \
-              --config cockpit/cockpit.yaml \
-              --profile smoke \
-              --platform "${{ matrix.platform }}" \
-              --isolated \
-              --shard "${idx}/3" \
-              --output-dir "$OUT/shard-${idx}"
-          done
-          cockpit report merge \
-            --inputs "$OUT/shard-1,$OUT/shard-2,$OUT/shard-3" \
-            --out "$OUT/merged" \
-            --github-summary
-
-      - name: Run stateless direct-mode verify preflight on cockpit_console
-        working-directory: packages/cockpit_console
-        run: |
-          cockpit verify \
-            --preflight \
-            --suite cockpit/e2e/suites/console_regression.suite.yaml \
-            --platform "${{ matrix.platform }}" \
-            --isolated \
-            --output-dir "$RUNNER_TEMP/stateless-console-reports"
-
-      - name: Validate merged JUnit XML and canary secret redaction
-        run: |
-          python3 - <<'PY'
-          import os
-          import xml.etree.ElementTree as ET
-
-          canary = os.environ['COCKPIT_CI_CANARY_SECRET']
-          roots = [
-              os.path.join(os.environ['RUNNER_TEMP'], 'stateless-demo-reports'),
-              os.path.join(os.environ['RUNNER_TEMP'], 'stateless-console-reports'),
-          ]
-          junit_paths = [
-              os.path.join(roots[0], 'merged', 'junit.xml'),
-              os.path.join(roots[1], 'junit.xml'),
-          ]
-          for junit_path in junit_paths:
-              tree = ET.parse(junit_path)
-              junit_root = tree.getroot()
-              suites = [junit_root] if junit_root.tag == 'testsuite' else list(junit_root.findall('testsuite'))
-              if not suites:
-                  raise SystemExit(f'No <testsuite> elements found in {junit_path}')
-              total_tests = sum(int(suite.attrib.get('tests', '0')) for suite in suites)
-              failures = sum(int(suite.attrib.get('failures', '0')) for suite in suites)
-              errors = sum(int(suite.attrib.get('errors', '0')) for suite in suites)
-              if total_tests <= 0:
-                  raise SystemExit(f'JUnit XML has no tests (tests={total_tests}) in {junit_path}')
-              if failures != 0 or errors != 0:
-                  raise SystemExit(f'JUnit XML reported failures={failures}, errors={errors} in {junit_path}')
-
-          for root in roots:
-              for dirpath, _, filenames in os.walk(root):
-                  for name in filenames:
-                      path = os.path.join(dirpath, name)
-                      try:
-                          content = open(path, encoding='utf-8', errors='ignore').read()
-                      except OSError:
-                          continue
-                      if canary in content:
-                          raise SystemExit(f'Canary secret leaked into {path}')
-          print('JUnit XML valid and canary secret absent from all reports.')
-          PY
-
-      - name: Smoke-check cockpit init and doctor on a temporary project
-        run: |
-          set -euo pipefail
-          TMP_APP="$RUNNER_TEMP/cockpit-init-smoke"
-          mkdir -p "$TMP_APP"
-          printf 'name: cockpit_init_smoke\nversion: 1.0.0\nenvironment:\n  sdk: ^3.8.0\n' > "$TMP_APP/pubspec.yaml"
-          cockpit init --dir "$TMP_APP"
-          cockpit doctor --dir "$TMP_APP" --format json
+            --device "${{ matrix.device }}" \
+            --output-dir "$STATELESS_OUTPUT"
 
       - name: Stop Linux display server
-        if: always() && matrix.platform == 'linux'
+        if: always() && (matrix.platform == 'linux' || matrix.platform == 'web')
+        shell: bash
         run: |
           if [[ -n "${XVFB_PID:-}" ]]; then kill "$XVFB_PID" 2>/dev/null || true; fi
 
@@ -1201,42 +1288,113 @@ jobs:
           name: cockpit-stateless-verify-${{ matrix.platform }}
           retention-days: 14
           if-no-files-found: warn
-          path: |
-            ${{ runner.temp }}/stateless-demo-reports
-            ${{ runner.temp }}/stateless-console-reports
+          path: ${{ env.STATELESS_OUTPUT }}
 
-  console_e2e:
-    name: Cockpit Console E2E (${{ matrix.platform }})
+  full_feature_e2e:
+    name: full mock & feature E2E (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: linux
             os: ubuntu-latest
+            device: linux
+            python: python3
           - platform: macos
             os: macos-latest
-    env:
-      COCKPIT_HOME: ${{ runner.temp }}/cockpit-console-e2e-home
+            device: macos
+            python: python3
+          - platform: windows
+            os: windows-2022
+            device: windows
+            python: python
     steps:
       - uses: actions/checkout@v6
+
+      - name: Configure MSVC developer environment
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere)) {
+            throw "Visual Studio locator was not found: $vswhere"
+          }
+          $installationPath = & $vswhere -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath |
+            Select-Object -First 1
+          if ([string]::IsNullOrWhiteSpace($installationPath)) {
+            throw 'No Visual Studio installation with the MSVC toolset was found.'
+          }
+          $vcvars = Join-Path $installationPath 'VC\Auxiliary\Build\vcvarsall.bat'
+          if (-not (Test-Path -LiteralPath $vcvars)) {
+            throw "MSVC environment script was not found: $vcvars"
+          }
+          function Read-CmdEnvironment([string] $command) {
+            $values = @{}
+            foreach ($line in (& cmd.exe /d /s /c $command)) {
+              $separator = $line.IndexOf('=')
+              if ($separator -le 0) { continue }
+              $name = $line.Substring(0, $separator)
+              if ($name -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { continue }
+              $values[$name] = $line.Substring($separator + 1)
+            }
+            return $values
+          }
+          $before = Read-CmdEnvironment 'set'
+          $after = Read-CmdEnvironment ('call "' + $vcvars + '" x64 >nul && set')
+          $pathVariables = @('PATH', 'INCLUDE', 'LIB', 'LIBPATH')
+          foreach ($name in $after.Keys) {
+            $value = $after[$name]
+            if ($before.ContainsKey($name) -and $before[$name] -eq $value) { continue }
+            if ($pathVariables -contains $name.ToUpperInvariant()) {
+              $value = ($value -split ';' | Select-Object -Unique) -join ';'
+            }
+            "$name=$value" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
 
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.CURRENT_FLUTTER_VERSION }}
           channel: stable
 
+      - name: Configure short Windows runtime paths
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path 'C:\cvh', 'C:\cvo', 'C:\cbin' -Force | Out-Null
+          'COCKPIT_HOME=C:\cvh' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          'FULL_FEATURE_OUTPUT=C:\cvo' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Configure Unix runtime paths
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/cockpit-full-feature-home" "$RUNNER_TEMP/cockpit-full-feature-output"
+          echo "COCKPIT_HOME=$RUNNER_TEMP/cockpit-full-feature-home" >> "$GITHUB_ENV"
+          echo "FULL_FEATURE_OUTPUT=$RUNNER_TEMP/cockpit-full-feature-output" >> "$GITHUB_ENV"
+
       - name: Install Linux runtime dependencies
         if: matrix.platform == 'linux'
+        shell: bash
         run: |
+          while IFS= read -r source; do
+            sudo mv "$source" "$source.cockpit-disabled"
+          done < <(
+            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f \
+              \( -iname '*microsoft*' -o -iname '*azure*' \) -print
+          )
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             xvfb x11-utils xdotool imagemagick ffmpeg clang cmake ninja-build \
-            pkg-config libgtk-3-dev liblzma-dev
+            pkg-config libgtk-3-dev liblzma-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev
 
       - name: Start Linux display server
         if: matrix.platform == 'linux'
+        shell: bash
         run: |
           Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >"$RUNNER_TEMP/xvfb.log" 2>&1 &
           echo "XVFB_PID=$!" >> "$GITHUB_ENV"
@@ -1249,27 +1407,257 @@ jobs:
           exit 1
 
       - name: Enable desktop target
+        shell: bash
         run: flutter config --enable-${{ matrix.platform }}-desktop
 
       - name: Bootstrap workspace
+        shell: bash
         run: flutter pub get
 
-      - name: Install AOT cockpit CLI
+      - name: Bootstrap development shell
+        working-directory: examples/cockpit_demo/cockpit
+        shell: bash
+        run: flutter pub get
+
+      - name: Prepare trusted Windows workspace
+        if: matrix.platform == 'windows'
+        shell: pwsh
         run: |
-          mkdir -p "$RUNNER_TEMP/cockpit-bin" "$COCKPIT_HOME"
+          $workspace = Join-Path $env:USERPROFILE 'cockpit-ci-workspace'
+          & robocopy $env:GITHUB_WORKSPACE $workspace /MIR /XD .git cockpit-ci-home cockpit-ci-acceptance /NFL /NDL /NJH /NJS /NP
+          if ($LASTEXITCODE -gt 7) { exit $LASTEXITCODE }
+          $owner = "$env:USERDOMAIN\$env:USERNAME"
+          & icacls.exe $workspace /setowner $owner /T /C
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location $workspace
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location (Join-Path $workspace 'examples\cockpit_demo\cockpit')
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "COCKPIT_WINDOWS_WORKSPACE=$workspace" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install AOT cockpit CLI (Unix)
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cockpit-bin" "$COCKPIT_HOME" "$FULL_FEATURE_OUTPUT"
+          dart run tool/install_cockpit.dart --output "$RUNNER_TEMP/cockpit-bin/cockpit"
+          echo "COCKPIT_BIN=$RUNNER_TEMP/cockpit-bin/cockpit" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/cockpit-bin" >> "$GITHUB_PATH"
+
+      - name: Install AOT cockpit CLI (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          Set-Location $env:COCKPIT_WINDOWS_WORKSPACE
+          dart run tool/install_cockpit.dart --output 'C:\cbin\cockpit.exe'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'COCKPIT_BIN=C:\cbin\cockpit.exe' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          'C:\cbin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Run full mock & feature verification (${{ matrix.platform }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPO_ROOT="$GITHUB_WORKSPACE"
+          if [[ "${{ matrix.platform }}" == "windows" ]]; then
+            REPO_ROOT="$COCKPIT_WINDOWS_WORKSPACE"
+          fi
+          "${{ matrix.python }}" .github/scripts/verify-full-mock-and-features.py \
+            --cockpit-bin "$COCKPIT_BIN" \
+            --repo-root "$REPO_ROOT" \
+            --platform "${{ matrix.platform }}" \
+            --device "${{ matrix.device }}" \
+            --output-dir "$FULL_FEATURE_OUTPUT"
+
+      - name: Stop Linux display server
+        if: always() && matrix.platform == 'linux'
+        shell: bash
+        run: |
+          if [[ -n "${XVFB_PID:-}" ]]; then kill "$XVFB_PID" 2>/dev/null || true; fi
+
+      - name: Upload full feature artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cockpit-full-feature-${{ matrix.platform }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: ${{ env.FULL_FEATURE_OUTPUT }}
+
+  console_e2e:
+    name: Cockpit Console E2E (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-latest
+            python: python3
+          - platform: macos
+            os: macos-latest
+            python: python3
+          - platform: windows
+            os: windows-2022
+            python: python
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Configure MSVC developer environment
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere)) {
+            throw "Visual Studio locator was not found: $vswhere"
+          }
+          $installationPath = & $vswhere -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath |
+            Select-Object -First 1
+          if ([string]::IsNullOrWhiteSpace($installationPath)) {
+            throw 'No Visual Studio installation with the MSVC toolset was found.'
+          }
+          $vcvars = Join-Path $installationPath 'VC\Auxiliary\Build\vcvarsall.bat'
+          if (-not (Test-Path -LiteralPath $vcvars)) {
+            throw "MSVC environment script was not found: $vcvars"
+          }
+          function Read-CmdEnvironment([string] $command) {
+            $values = @{}
+            foreach ($line in (& cmd.exe /d /s /c $command)) {
+              $separator = $line.IndexOf('=')
+              if ($separator -le 0) { continue }
+              $name = $line.Substring(0, $separator)
+              if ($name -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { continue }
+              $values[$name] = $line.Substring($separator + 1)
+            }
+            return $values
+          }
+          $before = Read-CmdEnvironment 'set'
+          $after = Read-CmdEnvironment ('call "' + $vcvars + '" x64 >nul && set')
+          $pathVariables = @('PATH', 'INCLUDE', 'LIB', 'LIBPATH')
+          foreach ($name in $after.Keys) {
+            $value = $after[$name]
+            if ($before.ContainsKey($name) -and $before[$name] -eq $value) { continue }
+            if ($pathVariables -contains $name.ToUpperInvariant()) {
+              $value = ($value -split ';' | Select-Object -Unique) -join ';'
+            }
+            "$name=$value" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.CURRENT_FLUTTER_VERSION }}
+          channel: stable
+
+      - name: Configure short Windows runtime paths
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path 'C:\ceh', 'C:\ceo', 'C:\cbin' -Force | Out-Null
+          'COCKPIT_HOME=C:\ceh' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          'CONSOLE_OUTPUT=C:\ceo' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Configure Unix runtime paths
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/cockpit-console-e2e-home" "$RUNNER_TEMP/console-e2e-reports"
+          echo "COCKPIT_HOME=$RUNNER_TEMP/cockpit-console-e2e-home" >> "$GITHUB_ENV"
+          echo "CONSOLE_OUTPUT=$RUNNER_TEMP/console-e2e-reports" >> "$GITHUB_ENV"
+
+      - name: Install Linux runtime dependencies
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          while IFS= read -r source; do
+            sudo mv "$source" "$source.cockpit-disabled"
+          done < <(
+            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f \
+              \( -iname '*microsoft*' -o -iname '*azure*' \) -print
+          )
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb x11-utils xdotool imagemagick ffmpeg clang cmake ninja-build \
+            pkg-config libgtk-3-dev liblzma-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev
+
+      - name: Start Linux display server
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >"$RUNNER_TEMP/xvfb.log" 2>&1 &
+          echo "XVFB_PID=$!" >> "$GITHUB_ENV"
+          echo 'DISPLAY=:99' >> "$GITHUB_ENV"
+          for _ in $(seq 1 30); do
+            if DISPLAY=:99 xdpyinfo >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/xvfb.log" >&2
+          exit 1
+
+      - name: Enable desktop target
+        shell: bash
+        run: flutter config --enable-${{ matrix.platform }}-desktop
+
+      - name: Bootstrap workspace
+        shell: bash
+        run: flutter pub get
+
+      - name: Prepare trusted Windows workspace
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $workspace = Join-Path $env:USERPROFILE 'cockpit-ci-workspace'
+          & robocopy $env:GITHUB_WORKSPACE $workspace /MIR /XD .git cockpit-ci-home cockpit-ci-acceptance /NFL /NDL /NJH /NJS /NP
+          if ($LASTEXITCODE -gt 7) { exit $LASTEXITCODE }
+          $owner = "$env:USERDOMAIN\$env:USERNAME"
+          & icacls.exe $workspace /setowner $owner /T /C
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location $workspace
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "COCKPIT_WINDOWS_WORKSPACE=$workspace" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install AOT cockpit CLI (Unix)
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cockpit-bin" "$COCKPIT_HOME" "$CONSOLE_OUTPUT"
           dart run tool/install_cockpit.dart --output "$RUNNER_TEMP/cockpit-bin/cockpit"
           echo "$RUNNER_TEMP/cockpit-bin" >> "$GITHUB_PATH"
 
+      - name: Install AOT cockpit CLI (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          Set-Location $env:COCKPIT_WINDOWS_WORKSPACE
+          dart run tool/install_cockpit.dart --output 'C:\cbin\cockpit.exe'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'C:\cbin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: Start Cockpit daemon
+        shell: bash
         run: cockpit daemon start --yolo
 
       - name: Run Console regression suite via cockpit verify
-        working-directory: packages/cockpit_console
+        shell: bash
         run: |
+          set -euo pipefail
+          CONSOLE_DIR="$GITHUB_WORKSPACE/packages/cockpit_console"
+          if [[ "${{ matrix.platform }}" == "windows" ]]; then
+            CONSOLE_DIR="$COCKPIT_WINDOWS_WORKSPACE/packages/cockpit_console"
+          fi
+          cd "$CONSOLE_DIR"
           EXTRA_ARGS=()
-          if [[ "${{ matrix.platform }}" == "macos" ]]; then
-            # Unattended macOS runners cannot grant TCC Screen Recording
-            # permission required by consoleNativeSmoke (nativePreferred).
+          if [[ "${{ matrix.platform }}" == "macos" || "${{ matrix.platform }}" == "windows" ]]; then
+            # Unattended macOS runners lack TCC Screen Recording permission, and
+            # Windows Console E2E scopes to the Flutter-plane smoke case.
             EXTRA_ARGS=(--tag flutter)
           fi
           cockpit verify \
@@ -1277,19 +1665,16 @@ jobs:
             "${EXTRA_ARGS[@]}" \
             --platform "${{ matrix.platform }}" \
             --isolated \
-            --output-dir "$RUNNER_TEMP/console-e2e-reports"
+            --output-dir "$CONSOLE_OUTPUT"
 
       - name: Validate Console E2E JUnit XML
+        shell: bash
         run: |
-          python3 - <<'PY'
+          "${{ matrix.python }}" - <<'PY'
           import os
           import xml.etree.ElementTree as ET
 
-          junit_path = os.path.join(
-              os.environ['RUNNER_TEMP'],
-              'console-e2e-reports',
-              'junit.xml',
-          )
+          junit_path = os.path.join(os.environ['CONSOLE_OUTPUT'], 'junit.xml')
           tree = ET.parse(junit_path)
           junit_root = tree.getroot()
           suites = [junit_root] if junit_root.tag == 'testsuite' else list(junit_root.findall('testsuite'))
@@ -1307,6 +1692,7 @@ jobs:
 
       - name: Stop Cockpit daemon
         if: always()
+        shell: bash
         run: |
           if command -v cockpit >/dev/null 2>&1; then
             cockpit daemon stop || true
@@ -1314,6 +1700,7 @@ jobs:
 
       - name: Stop Linux display server
         if: always() && matrix.platform == 'linux'
+        shell: bash
         run: |
           if [[ -n "${XVFB_PID:-}" ]]; then kill "$XVFB_PID" 2>/dev/null || true; fi
 
@@ -1324,7 +1711,7 @@ jobs:
           name: cockpit-console-e2e-${{ matrix.platform }}
           retention-days: 14
           if-no-files-found: warn
-          path: ${{ runner.temp }}/console-e2e-reports
+          path: ${{ env.CONSOLE_OUTPUT }}
 
   release_gate:
     name: release gate
@@ -1336,6 +1723,7 @@ jobs:
       - flutter_tests
       - web_wasm_and_native_units
       - stateless_verify_and_sharding
+      - full_feature_e2e
       - performance_reports
       - console_e2e
       - publication
@@ -1351,6 +1739,7 @@ jobs:
           FLUTTER_TESTS: ${{ needs.flutter_tests.result }}
           WEB_WASM_AND_NATIVE_UNITS: ${{ needs.web_wasm_and_native_units.result }}
           STATELESS_VERIFY_AND_SHARDING: ${{ needs.stateless_verify_and_sharding.result }}
+          FULL_FEATURE_E2E: ${{ needs.full_feature_e2e.result }}
           PERFORMANCE_REPORTS: ${{ needs.performance_reports.result }}
           CONSOLE_E2E: ${{ needs.console_e2e.result }}
           PUBLICATION: ${{ needs.publication.result }}
@@ -1364,6 +1753,7 @@ jobs:
             "$FLUTTER_TESTS" \
             "$WEB_WASM_AND_NATIVE_UNITS" \
             "$STATELESS_VERIFY_AND_SHARDING" \
+            "$FULL_FEATURE_E2E" \
             "$PERFORMANCE_REPORTS" \
             "$CONSOLE_E2E" \
             "$PUBLICATION" \

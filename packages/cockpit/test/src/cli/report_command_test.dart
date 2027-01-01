@@ -406,6 +406,225 @@ void main() {
     },
   );
 
+  test(
+    'cockpit report merge copies physical shard artifacts and rejects traversal or symlink escapes',
+    () async {
+      final shard1Dir = Directory(p.join(tempDir.path, 'art_s1'))..createSync();
+      final shard2Dir = Directory(p.join(tempDir.path, 'art_s2'))..createSync();
+      final outDir = p.join(tempDir.path, 'art_merged');
+      final start = DateTime.utc(2026, 12, 30, 12, 0, 0);
+      final suite = CockpitTestSuite(
+        id: 'artifactCli',
+        cases: <CockpitTestSuiteEntry>[
+          CockpitTestSuiteEntry(
+            id: 'c1',
+            source: CockpitTestSuiteInlineCaseSource(testCase: _testCase('c1')),
+          ),
+          CockpitTestSuiteEntry(
+            id: 'c2',
+            source: CockpitTestSuiteInlineCaseSource(testCase: _testCase('c2')),
+          ),
+        ],
+      );
+
+      final png1 = <int>[137, 80, 78, 71, 13, 10, 26, 10, 11, 22, 33, 44];
+      final png2 = <int>[137, 80, 78, 71, 13, 10, 26, 10, 55, 66, 77, 88];
+      File(p.join(shard1Dir.path, 'cases', 'c1', 's1.png'))
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(png1);
+      File(p.join(shard2Dir.path, 'cases', 'c2', 'evidence', 's2.png'))
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(png2);
+
+      CockpitTestReportBundle shardBundle({
+        required int shardIndex,
+        required String runId,
+        required String entryId,
+        required String attemptId,
+        required String relativePath,
+        required int sizeBytes,
+        required String sha,
+      }) => CockpitTestReportBundle(
+        generatedAt: start,
+        report: CockpitTestSuiteReport(
+          projectId: 'proj_1',
+          workspaceId: 'ws_1',
+          runId: runId,
+          suiteId: suite.id,
+          definition: suite,
+          sourceSha256: 'a' * 64,
+          outcome: CockpitRunOutcome.passed,
+          stability: CockpitRunStability.stable,
+          startedAt: start,
+          finishedAt: start.add(const Duration(seconds: 1)),
+          durationMs: 1000,
+          execution: suite.execution,
+          reportPolicy: suite.report,
+          shard: CockpitTestReportShard(index: shardIndex, total: 2),
+          cases: <CockpitTestCaseReport>[
+            CockpitTestCaseReport(
+              entryId: entryId,
+              caseId: entryId,
+              definition: _testCase(entryId),
+              sourceSha256: sha,
+              outcome: CockpitRunOutcome.passed,
+              stability: CockpitRunStability.stable,
+              targetId: 'macos',
+              attempts: <CockpitTestAttemptReport>[
+                CockpitTestAttemptReport(
+                  attemptId: attemptId,
+                  number: 1,
+                  outcome: CockpitRunOutcome.passed,
+                  startedAt: start,
+                  finishedAt: start.add(const Duration(seconds: 1)),
+                  durationMs: 1000,
+                  targetId: 'macos',
+                ),
+              ],
+            ),
+          ],
+        ),
+        executions: <CockpitTestReportExecution>[
+          CockpitTestReportExecution(
+            role: CockpitTestReportExecutionRole.testCase,
+            entryId: entryId,
+            attemptNumber: 1,
+            result: CockpitTestAttemptResult(
+              context: CockpitTestRunContext(
+                projectId: 'proj_1',
+                workspaceId: 'ws_1',
+                runId: runId,
+                caseId: entryId,
+                attemptId: attemptId,
+                engineVersion: '5.0.0',
+              ),
+              lifecycle: CockpitTestLifecycle.completed,
+              outcome: CockpitTestOutcome.passed,
+              stability: CockpitTestStability.stable,
+              startedAt: start,
+              finishedAt: start,
+              durationMs: 0,
+              targetId: 'macos',
+              platform: 'macos',
+              requestedPlane: CockpitTestPlane.semantic,
+              steps: const <CockpitTestStepResult>[],
+            ),
+            artifacts: <CockpitTestReportArtifact>[
+              CockpitTestReportArtifact(
+                evidenceId: 'ev_$shardIndex',
+                resourceId: 'res_$shardIndex',
+                attemptId: attemptId,
+                kind: 'screenshot',
+                relativePath: relativePath,
+                mediaType: 'image/png',
+                sizeBytes: sizeBytes,
+                sha256: sha,
+                createdAt: start,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      final b1 = shardBundle(
+        shardIndex: 1,
+        runId: 'run_s1',
+        entryId: 'c1',
+        attemptId: 'at_1',
+        relativePath: 'cases/c1/s1.png',
+        sizeBytes: png1.length,
+        sha: '1' * 64,
+      );
+      final b2 = shardBundle(
+        shardIndex: 2,
+        runId: 'run_s2',
+        entryId: 'c2',
+        attemptId: 'at_2',
+        relativePath: 'cases/c2/evidence/s2.png',
+        sizeBytes: png2.length,
+        sha: '2' * 64,
+      );
+      File(
+        p.join(shard1Dir.path, 'report.json'),
+      ).writeAsStringSync(jsonEncode(b1.toJson()));
+      File(
+        p.join(shard2Dir.path, 'report.json'),
+      ).writeAsStringSync(jsonEncode(b2.toJson()));
+
+      final exitCode = await runReport(<String>[
+        'report',
+        'merge',
+        '--inputs',
+        '${shard1Dir.path},${shard2Dir.path}',
+        '--out',
+        outDir,
+      ], stdout: StringBuffer());
+      expect(exitCode, cockpitSuccessExitCode);
+      expect(
+        File(p.join(outDir, 'cases', 'c1', 's1.png')).readAsBytesSync(),
+        png1,
+      );
+      expect(
+        File(
+          p.join(outDir, 'cases', 'c2', 'evidence', 's2.png'),
+        ).readAsBytesSync(),
+        png2,
+      );
+      final html = File(p.join(outDir, 'index.html')).readAsStringSync();
+      expect(html, contains('cases/c1/s1.png'));
+      expect(html, contains('cases/c2/evidence/s2.png'));
+
+      // Crafted path-traversal relativePath in report.json is rejected.
+      final traversalDir = Directory(p.join(tempDir.path, 'art_traversal'))
+        ..createSync();
+      final traversalJson =
+          jsonDecode(jsonEncode(b1.toJson())) as Map<String, Object?>;
+      final executions = traversalJson['executions']! as List<Object?>;
+      final artifacts =
+          (executions.first! as Map<String, Object?>)['artifacts']!
+              as List<Object?>;
+      (artifacts.first! as Map<String, Object?>)['relativePath'] =
+          '../escape.png';
+      File(
+        p.join(traversalDir.path, 'report.json'),
+      ).writeAsStringSync(jsonEncode(traversalJson));
+      await expectLater(
+        () => runReport(<String>[
+          'report',
+          'merge',
+          '--inputs',
+          '${traversalDir.path},${shard2Dir.path}',
+          '--out',
+          p.join(tempDir.path, 'art_traversal_out'),
+        ], stdout: StringBuffer()),
+        throwsFormatException,
+      );
+      expect(File(p.join(tempDir.path, 'escape.png')).existsSync(), isFalse);
+
+      // Destination file symlink escaping outputDir is rejected without overwrite.
+      final outsideFile = File(p.join(tempDir.path, 'outside_untouched.png'))
+        ..writeAsBytesSync(const <int>[99]);
+      final symOut = Directory(p.join(tempDir.path, 'art_sym_out'))
+        ..createSync();
+      Directory(p.join(symOut.path, 'cases', 'c1')).createSync(recursive: true);
+      Link(
+        p.join(symOut.path, 'cases', 'c1', 's1.png'),
+      ).createSync(outsideFile.path);
+      await expectLater(
+        () => runReport(<String>[
+          'report',
+          'merge',
+          '--inputs',
+          '${shard1Dir.path},${shard2Dir.path}',
+          '--out',
+          symOut.path,
+        ], stdout: StringBuffer()),
+        throwsFormatException,
+      );
+      expect(outsideFile.readAsBytesSync(), const <int>[99]);
+    },
+  );
+
   test('cockpitSanitizeXmlText strips illegal XML 1.0 control characters', () {
     expect(
       cockpitSanitizeXmlText('ok\x00\x08\x0B\x0C\x1b[32m\x7f\n\t\r!'),

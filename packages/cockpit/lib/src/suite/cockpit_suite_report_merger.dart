@@ -185,6 +185,8 @@ final class CockpitSuiteReportMerger {
     }
     final reports = <CockpitTestSuiteReport>[];
     final executions = <CockpitTestReportExecution>[];
+    final executionSources =
+        <({Directory sourceDir, CockpitTestReportExecution execution})>[];
     for (final dir in shardDirs) {
       final reportFile = File(p.join(dir.path, 'report.json'));
       if (!await reportFile.exists()) {
@@ -198,6 +200,9 @@ final class CockpitSuiteReportMerger {
         final bundle = CockpitTestReportBundle.fromJson(decoded);
         reports.add(bundle.report);
         executions.addAll(bundle.executions);
+        for (final execution in bundle.executions) {
+          executionSources.add((sourceDir: dir, execution: execution));
+        }
       } else {
         reports.add(CockpitTestSuiteReport.fromJson(decoded));
       }
@@ -214,6 +219,11 @@ final class CockpitSuiteReportMerger {
       executions: matchingExecutions,
     );
     await outputDir.create(recursive: true);
+    await copyArtifactsForMergedExecutions(
+      shardReports: reports,
+      executions: executionSources,
+      outputDir: outputDir,
+    );
     await _writeFile(
       p.join(outputDir.path, 'report.json'),
       '${const JsonEncoder.withIndent('  ').convert(mergedBundle.toJson())}\n',
@@ -237,6 +247,73 @@ final class CockpitSuiteReportMerger {
       );
     }
     return merged;
+  }
+
+  /// Copies physical artifact files referenced by merged [executions] from each
+  /// execution's originating shard directory into [outputDir].
+  ///
+  /// Matches [mergeExecutions] selection semantics before `runId` re-homing,
+  /// rejects unsafe paths and symlinks on both source and destination, and
+  /// skips missing source files so metadata-only reports remain mergeable.
+  Future<void> copyArtifactsForMergedExecutions({
+    required List<CockpitTestSuiteReport> shardReports,
+    required List<({Directory sourceDir, CockpitTestReportExecution execution})>
+    executions,
+    required Directory outputDir,
+  }) async {
+    await outputDir.create(recursive: true);
+    final canonicalOutputRoot = p.normalize(
+      outputDir.resolveSymbolicLinksSync(),
+    );
+    final allowedRuns = <(String, String)>{
+      for (final report in shardReports) (report.workspaceId, report.runId),
+    };
+    final seenAttempts = <String>{};
+    for (final entry in executions) {
+      final context = entry.execution.result.context;
+      if (!allowedRuns.contains((context.workspaceId, context.runId))) {
+        continue;
+      }
+      if (!seenAttempts.add(context.attemptId)) {
+        continue;
+      }
+      if (entry.execution.artifacts.isEmpty) {
+        continue;
+      }
+      if (FileSystemEntity.typeSync(entry.sourceDir.path, followLinks: true) !=
+          FileSystemEntityType.directory) {
+        throw FileSystemException(
+          'Shard directory does not exist.',
+          entry.sourceDir.path,
+        );
+      }
+      final canonicalSourceRoot = p.normalize(
+        entry.sourceDir.resolveSymbolicLinksSync(),
+      );
+      for (final artifact in entry.execution.artifacts) {
+        final segments = _validateArtifactRelativePath(artifact.relativePath);
+        final sourcePath = _resolveConfinedSourceFile(
+          canonicalSourceRoot,
+          segments,
+          artifact.relativePath,
+        );
+        if (sourcePath == null) {
+          continue;
+        }
+        final targetPath = await _prepareConfinedTargetFile(
+          canonicalOutputRoot,
+          segments,
+          artifact.relativePath,
+        );
+        final canonicalSource = p.normalize(
+          File(sourcePath).resolveSymbolicLinksSync(),
+        );
+        if (p.equals(canonicalSource, targetPath)) {
+          continue;
+        }
+        await _copyFileAtomically(canonicalSource, targetPath);
+      }
+    }
   }
 
   /// Selects executions belonging to any input `(workspaceId, runId)` pair
@@ -323,6 +400,132 @@ CockpitRunOutcome _failureOutcome(CockpitFailure failure) =>
       CockpitErrorCategory.unsupported => CockpitRunOutcome.blocked,
       _ => CockpitRunOutcome.failed,
     };
+
+final RegExp _windowsDrivePrefix = RegExp(r'^[A-Za-z]:');
+final RegExp _controlCharPattern = RegExp(r'[\x00-\x1f\x7f]');
+
+List<String> _validateArtifactRelativePath(String relativePath) {
+  if (relativePath.trim().isEmpty || relativePath.length > 4096) {
+    throw const FormatException(
+      'Expected a bounded non-empty artifact relative path.',
+    );
+  }
+  if (_controlCharPattern.hasMatch(relativePath)) {
+    throw FormatException(
+      'Artifact path contains control characters: "$relativePath".',
+    );
+  }
+  final segments = relativePath.split('/');
+  if (relativePath.startsWith('/') ||
+      _windowsDrivePrefix.hasMatch(relativePath) ||
+      relativePath.contains(r'\') ||
+      segments.any(
+        (segment) => segment.isEmpty || segment == '.' || segment == '..',
+      )) {
+    throw FormatException(
+      'Artifact path must be a confined POSIX relative path: "$relativePath".',
+    );
+  }
+  return segments;
+}
+
+String? _resolveConfinedSourceFile(
+  String canonicalSourceRoot,
+  List<String> segments,
+  String relativePath,
+) {
+  var current = canonicalSourceRoot;
+  for (var i = 0; i < segments.length - 1; i += 1) {
+    current = p.join(current, segments[i]);
+    final type = FileSystemEntity.typeSync(current, followLinks: false);
+    if (type == FileSystemEntityType.notFound) {
+      return null;
+    }
+    if (type != FileSystemEntityType.directory) {
+      throw FormatException(
+        'Artifact source path "$relativePath" traverses a non-directory or symlink.',
+      );
+    }
+  }
+  final candidate = p.join(current, segments.last);
+  final type = FileSystemEntity.typeSync(candidate, followLinks: false);
+  if (type == FileSystemEntityType.notFound) {
+    return null;
+  }
+  if (type != FileSystemEntityType.file) {
+    throw FormatException(
+      'Artifact source path "$relativePath" must be a regular file, got $type.',
+    );
+  }
+  final canonicalFile = p.normalize(File(candidate).resolveSymbolicLinksSync());
+  if (!p.isWithin(canonicalSourceRoot, canonicalFile)) {
+    throw FormatException(
+      'Artifact source path "$relativePath" escapes shard directory.',
+    );
+  }
+  return canonicalFile;
+}
+
+Future<String> _prepareConfinedTargetFile(
+  String canonicalOutputRoot,
+  List<String> segments,
+  String relativePath,
+) async {
+  var current = canonicalOutputRoot;
+  for (var i = 0; i < segments.length - 1; i += 1) {
+    current = p.join(current, segments[i]);
+    final type = FileSystemEntity.typeSync(current, followLinks: false);
+    if (type == FileSystemEntityType.notFound) {
+      await Directory(current).create();
+      continue;
+    }
+    if (type != FileSystemEntityType.directory) {
+      throw FormatException(
+        'Artifact destination path "$relativePath" traverses a non-directory or symlink.',
+      );
+    }
+  }
+  final target = p.normalize(p.join(current, segments.last));
+  if (!p.isWithin(canonicalOutputRoot, target)) {
+    throw FormatException(
+      'Artifact destination path "$relativePath" escapes output directory.',
+    );
+  }
+  final type = FileSystemEntity.typeSync(target, followLinks: false);
+  if (type != FileSystemEntityType.notFound &&
+      type != FileSystemEntityType.file) {
+    throw FormatException(
+      'Artifact destination path "$relativePath" must be a regular file, got $type.',
+    );
+  }
+  if (type == FileSystemEntityType.file) {
+    final canonicalTarget = p.normalize(
+      File(target).resolveSymbolicLinksSync(),
+    );
+    if (!p.isWithin(canonicalOutputRoot, canonicalTarget)) {
+      throw FormatException(
+        'Artifact destination path "$relativePath" escapes output directory.',
+      );
+    }
+    return canonicalTarget;
+  }
+  return target;
+}
+
+Future<void> _copyFileAtomically(String sourcePath, String targetPath) async {
+  final temporary = File(
+    '$targetPath.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp',
+  );
+  try {
+    await File(sourcePath).copy(temporary.path);
+    await temporary.rename(targetPath);
+  } on Object {
+    if (await temporary.exists()) {
+      await temporary.delete();
+    }
+    rethrow;
+  }
+}
 
 Future<void> _writeFile(String path, String content) async {
   final target = File(path);

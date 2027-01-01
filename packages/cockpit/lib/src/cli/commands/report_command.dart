@@ -437,12 +437,18 @@ Future<CockpitReportMergeResult> _mergeCanonicalReports(
   const merger = CockpitSuiteReportMerger(renderer: renderer);
   final reports = <CockpitTestSuiteReport>[];
   final executions = <CockpitTestReportExecution>[];
+  final executionSources =
+      <({Directory sourceDir, CockpitTestReportExecution execution})>[];
 
   for (final item in loaded) {
+    final sourceDir = Directory(p.dirname(item.path));
     if (item.root['schemaVersion'] == 'cockpit.report.bundle/v2') {
       final bundle = CockpitTestReportBundle.fromJson(item.root);
       reports.add(bundle.report);
       executions.addAll(bundle.executions);
+      for (final execution in bundle.executions) {
+        executionSources.add((sourceDir: sourceDir, execution: execution));
+      }
     } else {
       reports.add(CockpitTestSuiteReport.fromJson(item.root));
     }
@@ -465,7 +471,13 @@ Future<CockpitReportMergeResult> _mergeCanonicalReports(
   );
   final redactedReport = redactedBundle.report;
 
-  await Directory(request.outputDirectory).create(recursive: true);
+  final outputDirectory = Directory(request.outputDirectory);
+  await outputDirectory.create(recursive: true);
+  await merger.copyArtifactsForMergedExecutions(
+    shardReports: reports,
+    executions: executionSources,
+    outputDir: outputDirectory,
+  );
   final jsonPath = p.join(request.outputDirectory, 'report.json');
   final junitPath = p.join(request.outputDirectory, 'junit.xml');
   final htmlPath = p.join(request.outputDirectory, 'index.html');

@@ -78,8 +78,6 @@ jobs:
             os: ubuntu-latest
           - platform: macos
             os: macos-latest
-    env:
-      COCKPIT_HOME: ${{ runner.temp }}/cockpit-console-release-e2e-home
     steps:
       - uses: actions/checkout@v6
         with:
@@ -90,13 +88,20 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
 
+      - name: Configure runtime paths
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/cockpit-console-release-e2e-home"
+          echo "COCKPIT_HOME=$RUNNER_TEMP/cockpit-console-release-e2e-home" >> "$GITHUB_ENV"
+
       - name: Install Linux runtime dependencies
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             xvfb x11-utils xdotool imagemagick ffmpeg clang cmake ninja-build \
-            pkg-config libgtk-3-dev liblzma-dev
+            pkg-config libgtk-3-dev liblzma-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev
 
       - name: Start Linux display server
         if: matrix.platform == 'linux'
@@ -223,7 +228,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 
       - name: Enable desktop target
         run: flutter config --enable-${{ matrix.platform }}-desktop

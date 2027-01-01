@@ -20,6 +20,15 @@ steps:
     action:
       type: waitFor
       condition: {type: route, route: /inbox}
+  - stepId: resetInboxTop
+    action:
+      type: navigate
+      path: /inbox
+      mode: reset
+  - stepId: waitForInboxReset
+    action:
+      type: waitFor
+      condition: {type: route, route: /inbox}
   - stepId: applyShowcaseWebWorld
     world: {file: worlds/showcase-web.world.yaml}
   - stepId: verifyDemoDbSeedHit

@@ -368,3 +368,14 @@ finally:
       type: appAction
       action: setThemeMode
       arguments: {mode: system}
+  - stepId: resetInboxRoot
+    timeoutMs: 12000
+    action:
+      type: navigate
+      path: /inbox
+      mode: reset
+  - stepId: verifyInboxReset
+    timeoutMs: 12000
+    action:
+      type: waitFor
+      condition: {type: route, route: /inbox}
