@@ -370,10 +370,10 @@ final class CockpitDemoAcceptanceRunner {
         throw const FormatException('Remote session status is unavailable.');
       }
       // Whether the app supports the HTTP deterministic world transport.
-      final rawWorldTransports = statusOutput['worldTransports'];
-      worldHttpSupported =
-          rawWorldTransports is List<Object?> &&
-          rawWorldTransports.contains('http');
+      worldHttpSupported = cockpitDemoWorldHttpSupported(
+        statusOutput,
+        platform: request.platform,
+      );
       final rawRecordingCapabilities = statusOutput['recordingCapabilities'];
       if (rawRecordingCapabilities is! Map<Object?, Object?>) {
         throw const FormatException(
@@ -607,7 +607,7 @@ final class CockpitDemoAcceptanceRunner {
         File(p.join(outputDirectory, 'artifacts.json')),
         <String, Object?>{'items': downloadedArtifacts},
       );
-      _verifyAcceptanceReport(
+      cockpitDemoVerifyAcceptanceReport(
         report,
         effectiveSuite,
         recordingSupported: unattendedRecordingSupported,
@@ -973,6 +973,27 @@ CockpitTestSuite _suiteForRuntime(
   return CockpitTestSuite.fromJson(json);
 }
 
+/// Resolves whether the running app advertises the HTTP world transport.
+///
+/// Native platforms must always advertise `http` so world-backed acceptance
+/// cases cannot silently degrade into skipped rows.
+bool cockpitDemoWorldHttpSupported(
+  Map<String, Object?> statusOutput, {
+  required String platform,
+}) {
+  final rawWorldTransports = statusOutput['worldTransports'];
+  final supported =
+      rawWorldTransports is List<Object?> &&
+      rawWorldTransports.contains('http');
+  if (platform != 'web' && !supported) {
+    throw FormatException(
+      'The $platform release target does not advertise the http world '
+      'transport. worldTransports=$rawWorldTransports',
+    );
+  }
+  return supported;
+}
+
 /// Returns only the native cases that are actually part of this iOS run.
 ///
 /// The semantic command coverage must run after native-plane coverage on iOS
@@ -1275,7 +1296,7 @@ bool _supportsUnattendedRecording(CockpitRecordingCapabilities capabilities) {
   });
 }
 
-void _verifyAcceptanceReport(
+void cockpitDemoVerifyAcceptanceReport(
   CockpitTestSuiteReport report,
   CockpitTestSuite effectiveSuite, {
   required bool recordingSupported,
@@ -1328,6 +1349,12 @@ void _verifyAcceptanceReport(
       1,
       recordingSupported ? CockpitRunOutcome.passed : CockpitRunOutcome.skipped,
     ),
+    'showcaseV5Coverage': (
+      1,
+      worldHttpSupported ? CockpitRunOutcome.passed : CockpitRunOutcome.skipped,
+    ),
+    'showcaseV5Web': (1, CockpitRunOutcome.passed),
+    'customControlsSelector2': (1, CockpitRunOutcome.passed),
   };
   for (final entry in expected.entries) {
     final rows = report.cases

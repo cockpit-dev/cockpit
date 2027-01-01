@@ -219,6 +219,65 @@ void main() {
 
       expect(capturedBaseUri.toString(), 'http://127.0.0.1:61331');
     });
+
+    test(
+      'preserves world, worldTransports, and phase in result and JSON',
+      () async {
+        final worldState = CockpitWorldState(
+          active: true,
+          world: 'showcase-full',
+          unmatchedCount: 2,
+        );
+        final service = CockpitReadRemoteStatusService(
+          readStatus: (_) async => _status(
+            snapshot: CockpitSnapshot(routeName: '/inbox'),
+            world: worldState,
+            worldTransports: const <String>{'ws', 'http', 'environment'},
+            phase: 'bootstrapping',
+          ),
+        );
+
+        final result = await service.read(
+          CockpitReadRemoteStatusRequest(
+            sessionHandle: _sessionHandle(),
+            resultProfile: const CockpitInteractiveResultProfile.minimal(),
+          ),
+        );
+
+        expect(result.world, worldState);
+        expect(result.worldTransports, const <String>{
+          'ws',
+          'http',
+          'environment',
+        });
+        expect(result.phase, 'bootstrapping');
+        final json = result.toJson();
+        expect(json['world'], worldState.toJson());
+        expect(json['worldTransports'], const <String>[
+          'environment',
+          'http',
+          'ws',
+        ]);
+        expect(json['phase'], 'bootstrapping');
+
+        final readyService = CockpitReadRemoteStatusService(
+          readStatus: (_) async => _status(
+            snapshot: CockpitSnapshot(routeName: '/inbox'),
+            worldTransports: const <String>{'http'},
+          ),
+        );
+        final readyResult = await readyService.read(
+          CockpitReadRemoteStatusRequest(
+            sessionHandle: _sessionHandle(),
+            resultProfile: const CockpitInteractiveResultProfile.minimal(),
+          ),
+        );
+        expect(readyResult.phase, 'ready');
+        expect(readyResult.toJson(), isNot(contains('phase')));
+        expect(readyResult.toJson(), isNot(contains('world')));
+        expect(readyResult.toJson()['worldTransports'], const <String>['http']);
+      },
+    );
   });
 }
 
@@ -226,6 +285,9 @@ CockpitRemoteSessionStatus _status({
   required CockpitSnapshot snapshot,
   CockpitPerformanceCaptureSession? activePerformance,
   bool performanceCapture = false,
+  CockpitWorldState? world,
+  Set<String> worldTransports = const <String>{},
+  String phase = 'ready',
   String? buildMode,
 }) {
   return CockpitRemoteSessionStatus(
@@ -250,6 +312,9 @@ CockpitRemoteSessionStatus _status({
     snapshot: snapshot,
     activePerformance: activePerformance,
     performanceCapture: performanceCapture,
+    world: world,
+    worldTransports: worldTransports,
+    phase: phase,
     buildMode: buildMode,
   );
 }

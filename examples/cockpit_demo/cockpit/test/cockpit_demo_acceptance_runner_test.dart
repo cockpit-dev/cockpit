@@ -150,6 +150,200 @@ void main() {
       );
     },
   );
+
+  test(
+    'world HTTP transport check fails loudly on native platforms when missing or incomplete',
+    () {
+      expect(
+        cockpitDemoWorldHttpSupported(const <String, Object?>{
+          'worldTransports': <Object?>['http', 'ws'],
+        }, platform: 'macos'),
+        isTrue,
+      );
+      expect(
+        cockpitDemoWorldHttpSupported(
+          const <String, Object?>{},
+          platform: 'web',
+        ),
+        isFalse,
+      );
+      for (final platform in const <String>[
+        'android',
+        'ios',
+        'linux',
+        'macos',
+        'windows',
+      ]) {
+        expect(
+          () => cockpitDemoWorldHttpSupported(
+            const <String, Object?>{},
+            platform: platform,
+          ),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              contains('worldTransports=null'),
+            ),
+          ),
+          reason: platform,
+        );
+        expect(
+          () => cockpitDemoWorldHttpSupported(const <String, Object?>{
+            'worldTransports': <Object?>['ws'],
+          }, platform: platform),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              contains('worldTransports=[ws]'),
+            ),
+          ),
+          reason: platform,
+        );
+      }
+    },
+  );
+
+  test(
+    'acceptance report verification requires showcaseV5Coverage, showcaseV5Web, and customControlsSelector2',
+    () async {
+      final root = _cockpitRoot();
+      final suiteFile = File(
+        p.join(root, 'e2e', 'suites', 'regression.suite.yaml'),
+      );
+      final suite = const CockpitTestDocumentCompiler()
+          .compile(await suiteFile.readAsString())
+          .requireSuite()
+          .suite;
+      final now = DateTime.utc(2027, 1, 1);
+      final baseEntries = <String, (int, CockpitRunOutcome)>{
+        'taskEditorValidation': (1, CockpitRunOutcome.passed),
+        'settingsNavigation': (1, CockpitRunOutcome.passed),
+        'visualRegression': (1, CockpitRunOutcome.passed),
+        'commandGestureCoverage': (1, CockpitRunOutcome.passed),
+        'commandSemanticCoverage': (1, CockpitRunOutcome.passed),
+        'mixedPlaneBlackBox': (1, CockpitRunOutcome.passed),
+        'locationTravel': (1, CockpitRunOutcome.skipped),
+        'matrixEvidence': (2, CockpitRunOutcome.passed),
+        'worldSyncHealth': (1, CockpitRunOutcome.passed),
+        'nativeBlackBox': (1, CockpitRunOutcome.skipped),
+        'recordingLifecycle': (1, CockpitRunOutcome.skipped),
+        'showcaseV5Coverage': (1, CockpitRunOutcome.passed),
+        'showcaseV5Web': (1, CockpitRunOutcome.passed),
+        'customControlsSelector2': (1, CockpitRunOutcome.passed),
+      };
+      CockpitTestSuiteReport buildReport(
+        Map<String, (int, CockpitRunOutcome)> entries,
+      ) {
+        final caseDefs = <String, CockpitTestCase>{
+          for (final entry in suite.cases)
+            if (entry.source case final CockpitTestSuiteFileCaseSource source)
+              entry.id: const CockpitTestDocumentCompiler()
+                  .compile(
+                    File(
+                      p.normalize(p.join(root, source.relativePath)),
+                    ).readAsStringSync(),
+                  )
+                  .requireCase()
+                  .testCase,
+        };
+        final cases = <CockpitTestCaseReport>[];
+        for (final entry in entries.entries) {
+          final caseDef = caseDefs[entry.key]!;
+          for (var i = 0; i < entry.value.$1; i += 1) {
+            cases.add(
+              CockpitTestCaseReport(
+                entryId: entry.key,
+                caseId: caseDef.id,
+                definition: caseDef,
+                sourceSha256: 'a' * 64,
+                targetId: 'target-1',
+                matrix: entry.key == 'matrixEvidence'
+                    ? <String, Object?>{
+                        'variant': i == 0 ? 'primary' : 'alternate',
+                      }
+                    : const <String, Object?>{},
+                outcome: entry.value.$2,
+                stability: CockpitRunStability.stable,
+                attempts: entry.value.$2 == CockpitRunOutcome.passed
+                    ? <CockpitTestAttemptReport>[
+                        CockpitTestAttemptReport(
+                          attemptId: 'att-${entry.key}-$i',
+                          number: 1,
+                          outcome: CockpitRunOutcome.passed,
+                          startedAt: now,
+                          finishedAt: now,
+                          durationMs: 10,
+                          targetId: 'target-1',
+                        ),
+                      ]
+                    : const <CockpitTestAttemptReport>[],
+              ),
+            );
+          }
+        }
+        return CockpitTestSuiteReport(
+          projectId: 'proj-1',
+          workspaceId: 'ws-1',
+          runId: 'run-1',
+          suiteId: suite.id,
+          definition: suite,
+          sourceSha256: 'b' * 64,
+          execution: suite.execution,
+          reportPolicy: suite.report,
+          matrixAxes: suite.matrix.axes,
+          outcome: CockpitRunOutcome.passed,
+          stability: CockpitRunStability.stable,
+          complete: true,
+          startedAt: now,
+          finishedAt: now,
+          durationMs: 100,
+          cases: cases,
+        );
+      }
+
+      cockpitDemoVerifyAcceptanceReport(
+        buildReport(baseEntries),
+        suite,
+        recordingSupported: false,
+        visualRegressionSupported: true,
+        locationTravelSupported: false,
+        nativeBlackBoxSupported: false,
+        worldHttpSupported: true,
+        platform: 'macos',
+      );
+
+      for (final key in const <String>[
+        'showcaseV5Coverage',
+        'showcaseV5Web',
+        'customControlsSelector2',
+      ]) {
+        final skipped = Map<String, (int, CockpitRunOutcome)>.of(baseEntries)
+          ..[key] = (1, CockpitRunOutcome.skipped);
+        expect(
+          () => cockpitDemoVerifyAcceptanceReport(
+            buildReport(skipped),
+            suite,
+            recordingSupported: false,
+            visualRegressionSupported: true,
+            locationTravelSupported: false,
+            nativeBlackBoxSupported: false,
+            worldHttpSupported: true,
+            platform: 'macos',
+          ),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              contains(key),
+            ),
+          ),
+          reason: key,
+        );
+      }
+    },
+  );
 }
 
 String _cockpitRoot() {

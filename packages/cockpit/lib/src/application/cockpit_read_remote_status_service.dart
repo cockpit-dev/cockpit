@@ -47,6 +47,9 @@ final class CockpitReadRemoteStatusResult {
     this.activeRecording,
     this.activePerformance,
     this.performanceCapture = false,
+    this.world,
+    this.worldTransports = const <String>{},
+    this.phase = 'ready',
     this.buildMode,
     this.environment,
     this.uiSummary,
@@ -66,6 +69,9 @@ final class CockpitReadRemoteStatusResult {
   final CockpitRecordingSession? activeRecording;
   final CockpitPerformanceCaptureSession? activePerformance;
   final bool performanceCapture;
+  final CockpitWorldState? world;
+  final Set<String> worldTransports;
+  final String phase;
   final String? buildMode;
   final CockpitEnvironment? environment;
   final CockpitInteractiveSnapshotSummary? uiSummary;
@@ -86,6 +92,10 @@ final class CockpitReadRemoteStatusResult {
     if (activePerformance != null)
       'activePerformance': activePerformance!.toJson(),
     if (performanceCapture) 'performanceCapture': true,
+    if (world != null) 'world': world!.toJson(),
+    if (worldTransports.isNotEmpty)
+      'worldTransports': worldTransports.toList(growable: false)..sort(),
+    if (phase != 'ready') 'phase': phase,
     if (buildMode != null) 'build': buildMode,
     if (environment != null) 'environment': environment!.toJson(),
     if (uiSummary != null) 'uiSummary': uiSummary!.toJson(),
@@ -180,6 +190,9 @@ final class CockpitReadRemoteStatusService {
       activeRecording: status.activeRecording,
       activePerformance: status.activePerformance,
       performanceCapture: status.performanceCapture,
+      world: status.world,
+      worldTransports: Set<String>.unmodifiable(status.worldTransports),
+      phase: status.phase,
       buildMode: status.buildMode,
       environment: status.environment,
       uiSummary: request.resultProfile.emitsUiSummary

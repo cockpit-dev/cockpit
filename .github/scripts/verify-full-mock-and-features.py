@@ -1122,6 +1122,8 @@ def _gate_e1_dev_commands(
 def _gate_e2_management_cli(
     cockpit_bin: str,
     demo_dir: Path,
+    platform: str,
+    device: str,
     output_dir: Path,
     env: dict[str, str],
 ) -> dict:
@@ -1365,6 +1367,75 @@ def _gate_e2_management_cli(
     if suite_val.get("valid") is not True:
         raise RuntimeError(f"suite validate failed: {suite_val}")
 
+    _run(
+        [
+            cockpit_bin,
+            "dev",
+            "start",
+            "--platform",
+            platform,
+            "--device",
+            device,
+        ],
+        cwd=demo_dir,
+        env=env,
+        label="Start dev session for Supervisor case run",
+    )
+    try:
+        run_accepted = _run_json(
+            cockpit_bin,
+            [
+                "case",
+                "run",
+                "--workspace-id",
+                str(workspace_id),
+                "--file",
+                "cockpit/e2e/cases/settings_navigation.case.yaml",
+                "--session",
+                "1",
+                "--isolated",
+                "--idempotency-key",
+                f"ci-e2-run-{os.getpid()}",
+            ],
+            cwd=demo_dir,
+            env=env,
+            label="case run settings_navigation.case.yaml via Supervisor",
+        )
+        accepted_run_id = str(run_accepted.get("run") or run_accepted.get("runId") or "")
+        if not accepted_run_id:
+            raise RuntimeError(f"case run did not return a runId: {run_accepted}")
+
+        deadline = time.monotonic() + 300.0
+        terminal_run = None
+        while time.monotonic() < deadline:
+            polled = _run_json(
+                cockpit_bin,
+                ["run", "get", "--run-id", accepted_run_id],
+                cwd=demo_dir,
+                env=env,
+                label=f"Poll run get {accepted_run_id}",
+            )
+            if polled.get("lifecycle") == "completed":
+                terminal_run = polled
+                break
+            time.sleep(2.0)
+        if terminal_run is None:
+            raise RuntimeError(
+                f"Supervisor run '{accepted_run_id}' did not complete within 300s."
+            )
+        if terminal_run.get("outcome") != "passed":
+            raise RuntimeError(
+                f"Supervisor run '{accepted_run_id}' did not pass: {terminal_run}"
+            )
+    finally:
+        subprocess.run(
+            [cockpit_bin, "dev", "stop"],
+            cwd=str(demo_dir),
+            env=env,
+            capture_output=True,
+            check=False,
+        )
+
     runs = _run_json(
         cockpit_bin,
         ["run", "list", "--workspace-id", str(workspace_id)],
@@ -1373,75 +1444,77 @@ def _gate_e2_management_cli(
         label="run list",
     )
     run_items = runs.get("items") or []
-    if not isinstance(run_items, list):
-        raise RuntimeError(f"Expected run list items array: {runs}")
-    run_checks = "skipped-no-supervisor-runs"
-    if run_items:
-        run_id = str(run_items[0].get("run") or run_items[0].get("runId") or "")
-        if not run_id:
-            raise RuntimeError(f"Run entry missing id: {run_items[0]}")
-        _run_json(
-            cockpit_bin, ["run", "get", "--run-id", run_id], cwd=demo_dir, env=env, label="run get"
+    if not isinstance(run_items, list) or not run_items:
+        raise RuntimeError(
+            f"Expected non-empty run list after Supervisor case run '{accepted_run_id}': {runs}"
         )
-        _run_json(
+    run_id = accepted_run_id
+    if not any(
+        isinstance(item, dict)
+        and str(item.get("run") or item.get("runId") or "") == run_id
+        for item in run_items
+    ):
+        raise RuntimeError(
+            f"Submitted run '{run_id}' missing from run list: {run_items}"
+        )
+    run_events = _run_json(
+        cockpit_bin,
+        ["run", "events", "--run-id", run_id, "--max-events", "5"],
+        cwd=demo_dir,
+        env=env,
+        label="run events",
+    )
+    event_items = run_events.get("items") or []
+    if not isinstance(event_items, list) or not event_items:
+        raise RuntimeError(
+            f"Expected non-empty run events for run '{run_id}': {run_events}"
+        )
+    artifacts = _run_json(
+        cockpit_bin,
+        ["artifact", "list", "--run-id", run_id],
+        cwd=demo_dir,
+        env=env,
+        label="artifact list",
+    )
+    art_items = artifacts.get("items") or []
+    if not art_items:
+        raise RuntimeError(f"Expected non-empty artifacts for run '{run_id}': {artifacts}")
+    art = art_items[0]
+    art_id = str(art.get("artifact") or art.get("artifactId") or "")
+    if not art_id:
+        raise RuntimeError(f"Artifact entry missing id: {art}")
+    art_out = output_dir / "artifact-read-sample"
+    _run(
+        [
             cockpit_bin,
-            ["run", "events", "--run-id", run_id, "--max-events", "5"],
-            cwd=demo_dir,
-            env=env,
-            label="run events",
+            "artifact",
+            "read",
+            "--run-id",
+            run_id,
+            "--artifact-id",
+            art_id,
+            "--output",
+            str(art_out),
+        ],
+        cwd=demo_dir,
+        env=env,
+        label="artifact read",
+    )
+    if not art_out.is_file() or art_out.stat().st_size == 0:
+        raise RuntimeError(f"artifact read produced missing or empty file: {art_out}")
+    expected_size = art.get("sizeBytes") or art.get("bytes")
+    if isinstance(expected_size, int) and art_out.stat().st_size != expected_size:
+        raise RuntimeError(
+            f"artifact read size mismatch: got {art_out.stat().st_size}, expected {expected_size}"
         )
-        artifacts = _run_json(
-            cockpit_bin,
-            ["artifact", "list", "--run-id", run_id],
-            cwd=demo_dir,
-            env=env,
-            label="artifact list",
-        )
-        art_items = artifacts.get("items") or []
-        if not art_items:
-            raise RuntimeError(f"Expected non-empty artifacts for run '{run_id}': {artifacts}")
-        art = art_items[0]
-        art_id = str(art.get("artifact") or art.get("artifactId") or "")
-        if not art_id:
-            raise RuntimeError(f"Artifact entry missing id: {art}")
-        art_out = output_dir / "artifact-read-sample"
-        _run(
-            [
-                cockpit_bin,
-                "artifact",
-                "read",
-                "--run-id",
-                run_id,
-                "--artifact-id",
-                art_id,
-                "--output",
-                str(art_out),
-            ],
-            cwd=demo_dir,
-            env=env,
-            label="artifact read",
-        )
-        if not art_out.is_file() or art_out.stat().st_size == 0:
-            raise RuntimeError(f"artifact read produced missing or empty file: {art_out}")
-        expected_size = art.get("sizeBytes") or art.get("bytes")
-        if isinstance(expected_size, int) and art_out.stat().st_size != expected_size:
+    expected_sha = art.get("sha256")
+    if isinstance(expected_sha, str) and expected_sha:
+        actual_sha = hashlib.sha256(art_out.read_bytes()).hexdigest()
+        if actual_sha != expected_sha:
             raise RuntimeError(
-                f"artifact read size mismatch: got {art_out.stat().st_size}, expected {expected_size}"
+                f"artifact read sha256 mismatch: got {actual_sha}, expected {expected_sha}"
             )
-        expected_sha = art.get("sha256")
-        if isinstance(expected_sha, str) and expected_sha:
-            actual_sha = hashlib.sha256(art_out.read_bytes()).hexdigest()
-            if actual_sha != expected_sha:
-                raise RuntimeError(
-                    f"artifact read sha256 mismatch: got {actual_sha}, expected {expected_sha}"
-                )
-        run_checks = "passed"
-    else:
-        print(
-            "==> NOTE: run list returned 0 Supervisor runs (verify runs in-process); "
-            "skipping run get/events/artifact read.",
-            flush=True,
-        )
+    run_checks = "passed"
 
     restarted = _run_json(
         cockpit_bin,
@@ -1624,7 +1697,7 @@ def main() -> int:
             args.cockpit_bin, demo_dir, args.platform, args.device, output_dir, env
         )
         gate_e2 = _gate_e2_management_cli(
-            args.cockpit_bin, demo_dir, output_dir, env
+            args.cockpit_bin, demo_dir, args.platform, args.device, output_dir, env
         )
     finally:
         subprocess.run(
