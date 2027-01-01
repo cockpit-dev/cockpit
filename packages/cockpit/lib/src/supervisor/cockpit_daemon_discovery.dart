@@ -6,6 +6,7 @@ import 'package:cockpit_protocol/cockpit_protocol.dart';
 import '../foundation/cockpit_home.dart';
 import '../foundation/cockpit_locked_json_store.dart';
 import '../foundation/cockpit_permissions.dart';
+import 'cockpit_windows_process_identity.dart';
 
 const cockpitDaemonDiscoverySchema = 'cockpit.daemon/v3';
 
@@ -227,22 +228,17 @@ final class CockpitSystemProcessIdentityProbe
   @override
   Future<String?> readStartIdentity(int processId) async {
     if (processId <= 1) return null;
-    final result = Platform.isWindows
-        ? await Process.run(
-            'powershell.exe',
-            <String>[
-              '-NoProfile',
-              '-NonInteractive',
-              '-Command',
-              r'$p = Get-Process -Id ([int]$env:COCKPIT_PROCESS_ID) -ErrorAction SilentlyContinue; if ($p) { $p.StartTime.ToUniversalTime().ToFileTimeUtc() }',
-            ],
-            environment: <String, String>{'COCKPIT_PROCESS_ID': '$processId'},
-          )
-        : await Process.run(
-            'ps',
-            <String>['-o', 'lstart=', '-p', '$processId'],
-            environment: const <String, String>{'LANG': 'C', 'LC_ALL': 'C'},
-          );
+    if (Platform.isWindows) {
+      final value = readWindowsProcessStartIdentity(processId);
+      return value == null || value.isEmpty || value.length > 512
+          ? null
+          : value;
+    }
+    final result = await Process.run(
+      'ps',
+      <String>['-o', 'lstart=', '-p', '$processId'],
+      environment: const <String, String>{'LANG': 'C', 'LC_ALL': 'C'},
+    );
     if (result.exitCode != 0) return null;
     final value = '${result.stdout}'.trim();
     return value.isEmpty || value.length > 512 ? null : value;

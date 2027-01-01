@@ -8,6 +8,8 @@ List<String> cockpitWindowsPowerShellCommand(
   return <String>[
     '-NoProfile',
     '-NonInteractive',
+    '-InputFormat',
+    'None',
     '-EncodedCommand',
     cockpitEncodeWindowsPowerShellCommand(
       cockpitWindowsPowerShellBody(script, arguments: arguments),

@@ -108,6 +108,8 @@ final class CockpitPlatformAppReachability {
     final result = await _processRunner('powershell', <String>[
       '-NoProfile',
       '-NonInteractive',
+      '-InputFormat',
+      'None',
       '-Command',
       'Get-Process -Id $pid -ErrorAction SilentlyContinue | '
           'Select-Object -ExpandProperty Id',
