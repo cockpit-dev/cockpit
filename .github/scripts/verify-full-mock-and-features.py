@@ -900,8 +900,12 @@ def _gate_e1_dev_commands(
     )
     tree_state = dev_tree.get("state") if isinstance(dev_tree, dict) else None
     tree_path = tree_state.get("path") if isinstance(tree_state, dict) else None
-    if dev_tree.get("ok") is not True or not isinstance(tree_state, dict):
-        raise RuntimeError(f"Expected ok dev tree state dict, got: {dev_tree}")
+    if (
+        dev_tree.get("action") != "tree"
+        or dev_tree.get("ok") is False
+        or not isinstance(tree_state, dict)
+    ):
+        raise RuntimeError(f"Expected successful dev tree state dict, got: {dev_tree}")
     if tree_path:
         if not Path(tree_path).is_file() or Path(tree_path).stat().st_size == 0:
             raise RuntimeError(f"dev tree artifact missing or empty: {dev_tree}")
@@ -916,7 +920,8 @@ def _gate_e1_dev_commands(
     )
     net_state = dev_net.get("state") if isinstance(dev_net, dict) else None
     if (
-        dev_net.get("ok") is not True
+        dev_net.get("action") != "network"
+        or dev_net.get("ok") is False
         or not isinstance(net_state, dict)
         or not isinstance(net_state.get("summary"), dict)
         or not isinstance(net_state.get("entries"), list)
@@ -932,7 +937,8 @@ def _gate_e1_dev_commands(
     )
     watch_state = dev_watch.get("state") if isinstance(dev_watch, dict) else None
     if (
-        dev_watch.get("ok") is not True
+        dev_watch.get("action") != "watch"
+        or dev_watch.get("ok") is False
         or not isinstance(watch_state, dict)
         or not isinstance(watch_state.get("samples"), int)
         or watch_state["samples"] < 1
@@ -954,7 +960,8 @@ def _gate_e1_dev_commands(
     )
     vp_state = dev_vp.get("state") if isinstance(dev_vp, dict) else None
     if (
-        dev_vp.get("ok") is not True
+        dev_vp.get("action") != "viewport"
+        or dev_vp.get("ok") is False
         or not isinstance(vp_state, dict)
         or vp_state.get("available") is not True
     ):
