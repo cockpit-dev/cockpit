@@ -418,6 +418,9 @@ void main() {
           final events = run['events']! as List<Object?>;
           final event = events.single! as Map<String, Object?>;
           event['projectId'] = 'projectOther';
+          if (run['runningEvent'] case final Map<String, Object?> running) {
+            running['projectId'] = 'projectOther';
+          }
           final canonicalEvent = CockpitRunEvent.fromJson(event);
           final index = run['eventIndex']! as Map<String, Object?>;
           final indexed = index['1']! as Map<String, Object?>;
